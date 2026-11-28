@@ -43,3 +43,6 @@ config.json
 /net-debug/
 /tools/icon-backup/
 /tools/*.txt
+
+# ---- 私密外置凭据（应用 ID 等，不进源码仓 / 源码包，仅分发包注入） ----
+/.secret/

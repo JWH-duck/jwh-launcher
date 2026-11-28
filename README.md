@@ -1,10 +1,10 @@
-# JWH Launcher — 类似 PCL / HMCL 的 Minecraft 启动器
+# JWH Launcher — Minecraft Java 版启动器
 
 Java + JavaFX 编写的 Minecraft Java 版启动器，功能对齐主流第三方启动器：
 
 - **正版登录**：Microsoft 官方 OAuth 流程（内嵌浏览器授权，自动刷新令牌）
 - **离线登录**：任意用户名，官方一致的离线 UUID 生成规则
-- **版本隔离**：开关式——开启后每个版本独立的 saves / mods / config（类似 PCL 的“版本隔离”）
+- **版本隔离**：开关式——开启后每个版本独立的 saves / mods / config
 - **游戏版本下载**：官方版本清单，正式版 / 快照一键安装（jar + 依赖库 + 资源文件）
 - **加载器安装**：Fabric / Quilt / Forge / NeoForge
 - **Mod 下载**：Modrinth 官方 API 搜索，按 MC 版本 + 加载器过滤，自动放入 mods
@@ -95,19 +95,19 @@ java -jar target\JWH-Launcher.jar
 
 | 内容 | 来源 |
 |---|---|
-| 游戏版本元数据 / 主程序 / 依赖库 / 资源文件 | 官方：Mojang（piston-meta / libraries.minecraft.net / resources.download.minecraft.net / piston-data）；国内可切 **BMCLAPI 镜像**（设置页下载源切换，PCL/HMCL 同款） |
+| 游戏版本元数据 / 主程序 / 依赖库 / 资源文件 | 官方：Mojang（piston-meta / libraries.minecraft.net / resources.download.minecraft.net / piston-data）；国内可切 **BMCLAPI 镜像**（设置页下载源切换） |
 | Fabric / Quilt | 官方 meta 接口（meta.fabricmc.net / meta.quiltmc.org） |
 | Forge / NeoForge | 官方 promotions 清单 + 官方 installer jar |
 | Mod / 光影包 / 材质包 | 默认 Modrinth 官方 API；可在 Tab 内切换到 CurseForge 官方 API |
 | CurseForge | 需要免费开发者 Key：登录 https://console.curseforge.com → My API Key 生成，粘贴到设置页。未填 Key 时自动打开网页搜索兜底 |
-| OptiFine | **官方下载页含浏览器校验、没有开放 API**，社区统一采用 BMCLAPI 镜像获取安装包（HMCL 等同样做法），下载后弹出官方安装器 GUI 完成安装 |
+| OptiFine | **官方下载页含浏览器校验、没有开放 API**，社区统一采用 BMCLAPI 镜像获取安装包，下载后弹出官方安装器 GUI 完成安装 |
 
 国内网络访问官方源较慢属正常现象。**下载慢 / 下载失败时，在设置页把「下载源」切到「BMCLAPI 国内镜像」，保存后再点主页的「修复版本」即可自动补全**；版本下载支持断点续传与失败重试。
 
 ## 常见问题
 
 - **启动失败提示 Java 版本不符**：1.16.5 及更早需 Java 8；1.17–1.20.4 需 17+；1.20.5+ 需 21。主页会给出推荐提示，在主页“选择其他 Java…”指定正确的 java。
-- **正版登录无响应**：确保网络能访问 login.live.com；公共 client_id（`00000000-402b-4cd3-a82b-c45ab2f1d3f7`）为社区通用，若被微软回收需在 `auth/MicrosoftAuthenticator.java` 替换为自有 Azure 应用 client_id。
+- **正版登录无响应**：确保网络能访问 login.live.com；若微软回收公共客户端标识，需在 `auth/MicrosoftAuthenticator.java` 替换为自有 Azure 应用 client_id。
 - **Forge 安装失败**：官方安装器需联网下载大量依赖，耐心等待；失败时按提示手动运行 installer jar（GUI）。
 - **Mod 下载后游戏里看不到**：确认版本与加载器匹配（例如 Fabric 模组不能用于 Forge 版本）。
 

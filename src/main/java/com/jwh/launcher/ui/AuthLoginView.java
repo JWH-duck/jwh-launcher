@@ -57,12 +57,29 @@ public class AuthLoginView {
     private VBox lsPanel;
 
     private TextField offlineName;
+    private Button offlineAddBtn;
+    private Button offlineSwitchBtn;
+    private Button offlineDelBtn;
+    private ImageView centralAvatar;
+    private Label centralName;
+    private javafx.scene.image.Image catImage;
     private TextField msAccount;
     private PasswordField msPassword;
     private CheckBox msRemember;
+    private HBox msOptRow;
+    private Button msLoginBtn;
+    private Hyperlink msRegister;
+    private Button msSwitchBtn;
+    private Button msDelBtn;
     private TextField lsAccount;
     private PasswordField lsPassword;
     private CheckBox lsRemember;
+    private HBox lsOptRow;
+    private Button lsLoginBtn;
+    private Hyperlink lsRegister;
+    private Button lsSwitchBtn;
+    private Button lsDelBtn;
+    private int currentTab = 0;
 
     public AuthLoginView(LauncherApp app) {
         this.app = app;
@@ -149,18 +166,26 @@ public class AuthLoginView {
     // ------------------------------------------------------------------ 中央表单区
 
     private VBox buildCenter() {
-        ImageView cat = new ImageView();
-        try (java.io.InputStream in = getClass().getResourceAsStream("/icons/login_cat.png")) {
-            if (in != null) cat.setImage(new Image(in));
-        } catch (Exception ignored) {
-        }
-        cat.setFitWidth(78);
-        cat.setFitHeight(78);
-        cat.setSmooth(true);
+        centralAvatar = new ImageView();
+        centralAvatar.setFitWidth(78);
+        centralAvatar.setFitHeight(78);
+        centralAvatar.setPreserveRatio(true);
+        centralAvatar.setSmooth(false);
+        StackPane avatarBox = new StackPane(centralAvatar);
+        avatarBox.setAlignment(Pos.CENTER);
+        avatarBox.setMinSize(78, 78);
+        avatarBox.setPrefSize(78, 78);
+        avatarBox.setMaxSize(78, 78);
+
+        centralName = new Label();
+        centralName.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:16px; -fx-font-weight:bold;");
+        centralName.setAlignment(Pos.CENTER);
+        centralName.setMaxWidth(Double.MAX_VALUE);
 
         intro = new Label();
         intro.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
         intro.setAlignment(Pos.CENTER);
+        intro.setMaxWidth(Double.MAX_VALUE);
 
         buildOfflinePanel();
         buildMicrosoftPanel();
@@ -169,9 +194,10 @@ public class AuthLoginView {
         formPane = new StackPane(offlinePanel, msPanel, lsPanel);
         formPane.setMaxWidth(FORM_W);
 
-        VBox center = new VBox(14, cat, intro, formPane);
+        VBox center = new VBox(14, avatarBox, centralName, intro, formPane);
         center.setAlignment(Pos.CENTER);
         center.setMaxWidth(Double.MAX_VALUE);
+        refreshCentralAccount();
         return center;
     }
 
@@ -181,18 +207,21 @@ public class AuthLoginView {
         offlineName.setPromptText("输入离线用户名");
         styleField(offlineName);
 
-        Button addBtn = mainButton("添加离线账户");
-        addBtn.setOnAction(e -> doAddOffline());
+        offlineAddBtn = mainButton("添加离线账户");
+        offlineAddBtn.setOnAction(e -> doAddOffline());
 
-        Hyperlink del = link("删除当前账户", ACCENT_LIGHT);
-        del.setOnAction(e -> doDeleteCurrent());
+        offlineSwitchBtn = secondaryButton("切换此账号");
+        offlineSwitchBtn.setOnAction(e -> doSwitchType(0));
+
+        offlineDelBtn = mainButton("删除当前账户");
+        offlineDelBtn.setOnAction(e -> doDeleteCurrent());
 
         Label note = new Label("离线账户仅用于单人与局域网，无法进入正版服务器");
         note.setWrapText(true);
         note.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
         note.setAlignment(Pos.CENTER);
 
-        offlinePanel = formBox(offlineName, addBtn, centerWrap(del), note);
+        offlinePanel = formBox(offlineName, offlineAddBtn, offlineSwitchBtn, offlineDelBtn, note);
     }
 
     // ---- 微软正版 ----
@@ -209,16 +238,22 @@ public class AuthLoginView {
         styleCheck(msRemember);
         Hyperlink forgot = link("忘记密码？", ACCENT_LIGHT);
         forgot.setOnAction(e -> app.openUrl("https://account.microsoft.com/"));
-        HBox optRow = new HBox(10, msRemember, spacer(), forgot);
-        optRow.setAlignment(Pos.CENTER_LEFT);
+        msOptRow = new HBox(10, msRemember, spacer(), forgot);
+        msOptRow.setAlignment(Pos.CENTER_LEFT);
 
-        Button loginBtn = mainButton("登录");
-        loginBtn.setOnAction(e -> doMicrosoftLogin());
+        msLoginBtn = mainButton("登录");
+        msLoginBtn.setOnAction(e -> doMicrosoftLogin());
 
-        Hyperlink register = link("没有账号？去 Microsoft 账号中心注册", ACCENT_LIGHT);
-        register.setOnAction(e -> app.openUrl("https://signup.live.com/"));
+        msRegister = link("没有账号？去 Microsoft 账号中心注册", ACCENT_LIGHT);
+        msRegister.setOnAction(e -> app.openUrl("https://signup.live.com/"));
 
-        msPanel = formBox(msAccount, msPassword, optRow, loginBtn, centerWrap(register));
+        msSwitchBtn = secondaryButton("切换此账号");
+        msSwitchBtn.setOnAction(e -> doSwitchType(1));
+
+        msDelBtn = mainButton("删除当前账户");
+        msDelBtn.setOnAction(e -> doDeleteCurrent());
+
+        msPanel = formBox(msAccount, msPassword, msOptRow, msLoginBtn, centerWrap(msRegister), msSwitchBtn, msDelBtn);
     }
 
     // ---- LittleSkin ----
@@ -239,19 +274,184 @@ public class AuthLoginView {
         lsRemember.setSelected(app.config.lsSavedUser != null && !app.config.lsSavedUser.isBlank());
         Hyperlink site = link("访问皮肤站", ACCENT_LIGHT);
         site.setOnAction(e -> app.openUrl(LittleSkinAuth.HOME));
-        HBox optRow = new HBox(10, lsRemember, spacer(), site);
-        optRow.setAlignment(Pos.CENTER_LEFT);
+        lsOptRow = new HBox(10, lsRemember, spacer(), site);
+        lsOptRow.setAlignment(Pos.CENTER_LEFT);
 
-        Button loginBtn = mainButton("登录");
-        loginBtn.setOnAction(e -> doLittleSkinLogin());
+        lsLoginBtn = mainButton("登录");
+        lsLoginBtn.setOnAction(e -> doLittleSkinLogin());
 
-        Hyperlink register = link("没有账号？去 LittleSkin 皮肤站官网注册", ACCENT_LIGHT);
-        register.setOnAction(e -> app.openUrl(LittleSkinAuth.REGISTER));
+        lsRegister = link("没有账号？去 LittleSkin 皮肤站官网注册", ACCENT_LIGHT);
+        lsRegister.setOnAction(e -> app.openUrl(LittleSkinAuth.REGISTER));
 
-        lsPanel = formBox(lsAccount, lsPassword, optRow, loginBtn, centerWrap(register));
+        lsSwitchBtn = secondaryButton("切换此账号");
+        lsSwitchBtn.setOnAction(e -> doSwitchType(2));
+
+        lsDelBtn = mainButton("删除当前账户");
+        lsDelBtn.setOnAction(e -> doDeleteCurrent());
+
+        lsPanel = formBox(lsAccount, lsPassword, lsOptRow, lsLoginBtn, centerWrap(lsRegister), lsSwitchBtn, lsDelBtn);
     }
 
     // ------------------------------------------------------------------ 动作
+
+    /** 刷新中央账户区：已登录则显示真实头像与 id；未登录回退猫头占位并隐藏名称。 */
+    private void refreshCentralAccount() {
+        LauncherConfig.Account acc = accountForCurrentTab();
+        ensureCat();
+        if (acc != null) {
+            String name = acc.displayName == null || acc.displayName.isBlank()
+                    ? (acc.userName == null ? "" : acc.userName) : acc.displayName;
+            centralName.setText(name);
+            centralName.setVisible(true);
+            app.renderAvatar(acc, centralAvatar, 78, catImage);
+            offlineName.setVisible(false);
+            offlineName.setManaged(false);
+            offlineAddBtn.setVisible(false);
+            offlineAddBtn.setManaged(false);
+            offlineDelBtn.setVisible(true);
+            offlineDelBtn.setManaged(true);
+            msAccount.setVisible(false);
+            msAccount.setManaged(false);
+            msPassword.setVisible(false);
+            msPassword.setManaged(false);
+            msOptRow.setVisible(false);
+            msOptRow.setManaged(false);
+            msLoginBtn.setVisible(false);
+            msLoginBtn.setManaged(false);
+            msRegister.setVisible(false);
+            msRegister.setManaged(false);
+            msDelBtn.setVisible(true);
+            msDelBtn.setManaged(true);
+            lsAccount.setVisible(false);
+            lsAccount.setManaged(false);
+            lsPassword.setVisible(false);
+            lsPassword.setManaged(false);
+            lsOptRow.setVisible(false);
+            lsOptRow.setManaged(false);
+            lsLoginBtn.setVisible(false);
+            lsLoginBtn.setManaged(false);
+            lsRegister.setVisible(false);
+            lsRegister.setManaged(false);
+            lsDelBtn.setVisible(true);
+            lsDelBtn.setManaged(true);
+            if (acc.type == LauncherConfig.Account.Type.OFFLINE) {
+                offlineName.setText(name);
+            } else {
+                offlineName.clear();
+            }
+        } else {
+            centralName.setText("");
+            centralName.setVisible(false);
+            centralAvatar.setImage(catImage);
+            offlineName.setVisible(true);
+            offlineName.setManaged(true);
+            offlineAddBtn.setVisible(true);
+            offlineAddBtn.setManaged(true);
+            offlineDelBtn.setVisible(false);
+            offlineDelBtn.setManaged(false);
+            msAccount.setVisible(true);
+            msAccount.setManaged(true);
+            msPassword.setVisible(true);
+            msPassword.setManaged(true);
+            msOptRow.setVisible(true);
+            msOptRow.setManaged(true);
+            msLoginBtn.setVisible(true);
+            msLoginBtn.setManaged(true);
+            msRegister.setVisible(true);
+            msRegister.setManaged(true);
+            msDelBtn.setVisible(false);
+            msDelBtn.setManaged(false);
+            lsAccount.setVisible(true);
+            lsAccount.setManaged(true);
+            lsPassword.setVisible(true);
+            lsPassword.setManaged(true);
+            lsOptRow.setVisible(true);
+            lsOptRow.setManaged(true);
+            lsLoginBtn.setVisible(true);
+            lsLoginBtn.setManaged(true);
+            lsRegister.setVisible(true);
+            lsRegister.setManaged(true);
+            lsDelBtn.setVisible(false);
+            lsDelBtn.setManaged(false);
+            offlineName.clear();
+        }
+        refreshSwitchButtons();
+    }
+
+    /** 刷新各登录方式面板内的"切换此账号"：该方式有有效账户且不是当前在用时才显示。 */
+    private void refreshSwitchButtons() {
+        Button[] sws = {offlineSwitchBtn, msSwitchBtn, lsSwitchBtn};
+        for (int i = 0; i < 3; i++) {
+            LauncherConfig.Account.Type type = typeForTab(i);
+            LauncherConfig.Account a = accountForType(type);
+            boolean current = a != null && app.config.selectedAccount >= 0
+                    && app.config.selectedAccount < app.config.accounts.size()
+                    && app.config.accounts.get(app.config.selectedAccount) == a;
+            boolean show = a != null && !current;
+            sws[i].setVisible(show);
+            sws[i].setManaged(show);
+        }
+    }
+
+    /** 点击标签上的"切换此账号"：选中该类型有效账户并刷新，留在登录页。 */
+    private void doSwitchType(int tab) {
+        LauncherConfig.Account.Type type = typeForTab(tab);
+        LauncherConfig.Account a = accountForType(type);
+        int idx = indexOfAccount(a);
+        if (idx < 0) {
+            app.showToast("账户已失效，请重新登录。");
+            refreshCentralAccount();
+            return;
+        }
+        app.auth.selectAccount(idx);
+        app.refreshAll();
+        app.showToast("已切换到账户：" + (a.displayName == null ? "" : a.displayName));
+        switchTab(tab);
+    }
+
+    private int indexOfAccount(LauncherConfig.Account a) {
+        if (a == null) return -1;
+        for (int i = 0; i < app.config.accounts.size(); i++) {
+            if (app.config.accounts.get(i) == a) return i;
+        }
+        return -1;
+    }
+
+    /** 标签序号对应账户类型：0 离线 / 1 微软正版 / 2 LittleSkin。 */
+    private LauncherConfig.Account.Type typeForTab(int tab) {
+        return switch (tab) {
+            case 1 -> LauncherConfig.Account.Type.MICROSOFT;
+            case 2 -> LauncherConfig.Account.Type.LITTLESKIN;
+            default -> LauncherConfig.Account.Type.OFFLINE;
+        };
+    }
+
+    /** 取当前标签对应类型的有效账户。 */
+    private LauncherConfig.Account accountForCurrentTab() {
+        return accountForType(typeForTab(currentTab));
+    }
+
+    /** 取指定类型的有效账户：优先当前选中账户（类型匹配且会话有效），否则取该类型第一条有效账户。 */
+    private LauncherConfig.Account accountForType(LauncherConfig.Account.Type type) {
+        int sel = app.config.selectedAccount;
+        if (sel >= 0 && sel < app.config.accounts.size()) {
+            LauncherConfig.Account a = app.config.accounts.get(sel);
+            if (a.type == type && a.sessionValid()) return a;
+        }
+        for (LauncherConfig.Account a : app.config.accounts) {
+            if (a.type == type && a.sessionValid()) return a;
+        }
+        return null;
+    }
+
+    /** 懒加载猫头占位图（未登录 / 本地无皮肤时回填）。 */
+    private void ensureCat() {
+        if (catImage != null) return;
+        try (java.io.InputStream in = getClass().getResourceAsStream("/icons/login_cat.png")) {
+            if (in != null) catImage = new Image(in);
+        } catch (Exception ignored) {
+        }
+    }
 
     private void doAddOffline() {
         String name = offlineName.getText() == null ? "" : offlineName.getText().trim();
@@ -267,14 +467,19 @@ public class AuthLoginView {
     }
 
     private void doDeleteCurrent() {
-        int idx = app.config.selectedAccount;
-        if (idx < 0 || idx >= app.config.accounts.size()) {
+        LauncherConfig.Account.Type type = typeForTab(currentTab);
+        int idx = -1;
+        for (int i = 0; i < app.config.accounts.size(); i++) {
+            if (app.config.accounts.get(i).type == type) { idx = i; break; }
+        }
+        if (idx < 0) {
             app.showToast("当前没有可删除的账户。");
             return;
         }
         LauncherConfig.Account acc = app.config.accounts.get(idx);
         app.auth.removeAccount(idx);
         app.refreshAll();
+        refreshCentralAccount();
         app.showToast("已删除账户：" + (acc == null ? "" : acc.displayName));
     }
 
@@ -327,6 +532,7 @@ public class AuthLoginView {
         lsPassword.clear();
         msRemember.setSelected(false);
         lsRemember.setSelected(app.config.lsSavedUser != null && !app.config.lsSavedUser.isBlank());
+        refreshCentralAccount();
     }
 
     private void switchTab(int index) {
@@ -349,6 +555,8 @@ public class AuthLoginView {
             panels[i].setManaged(active[i]);
         }
         intro.setText(intros[index]);
+        currentTab = index;
+        refreshCentralAccount();
     }
 
     // ------------------------------------------------------------------ 样式辅助
@@ -385,6 +593,22 @@ public class AuthLoginView {
         b.setOnMouseExited(e -> b.setStyle("-fx-background-color:linear-gradient(to bottom, " + ACCENT_LIGHT + " 0%, " + ACCENT + " 100%);"
                 + " -fx-text-fill:#ffffff; -fx-font-size:14px; -fx-font-weight:bold;"
                 + " -fx-background-radius:14; -fx-border-width:0; -fx-cursor:hand;"));
+        return b;
+    }
+
+    private Button secondaryButton(String text) {
+        Button b = new Button(text);
+        b.setMaxWidth(Double.MAX_VALUE);
+        b.setPrefHeight(42);
+        b.setStyle("-fx-background-color:transparent; -fx-text-fill:" + ACCENT_LIGHT + ";"
+                + " -fx-border-color:" + ACCENT + "; -fx-border-radius:14; -fx-background-radius:14;"
+                + " -fx-padding:0 16; -fx-cursor:hand; -fx-font-size:13px; -fx-font-weight:bold;");
+        b.setOnMouseEntered(e -> b.setStyle("-fx-background-color:rgba(217,126,194,0.18); -fx-text-fill:" + TITLE + ";"
+                + " -fx-border-color:" + ACCENT_LIGHT + "; -fx-border-radius:14; -fx-background-radius:14;"
+                + " -fx-padding:0 16; -fx-cursor:hand; -fx-font-size:13px; -fx-font-weight:bold;"));
+        b.setOnMouseExited(e -> b.setStyle("-fx-background-color:transparent; -fx-text-fill:" + ACCENT_LIGHT + ";"
+                + " -fx-border-color:" + ACCENT + "; -fx-border-radius:14; -fx-background-radius:14;"
+                + " -fx-padding:0 16; -fx-cursor:hand; -fx-font-size:13px; -fx-font-weight:bold;"));
         return b;
     }
 

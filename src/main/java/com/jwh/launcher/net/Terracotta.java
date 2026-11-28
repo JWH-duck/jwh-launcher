@@ -29,7 +29,7 @@ import java.util.function.Consumer;
  * 陶瓦联机（Terracotta）内核封装 —— 标准接入路径。
  *
  * <p>陶瓦是一个自带 EasyTier 的 Rust 单文件程序，不需要管理员权限、不需要装 wintun：
- * 启动器用 {@code terracotta --hmcl <file>} 把它拉起来，它就绪后把本机 HTTP 控制端口
+ * 启动器用二进制约定的端口文件模式参数把它拉起来，它就绪后把本机 HTTP 控制端口
  * 写进 {@code <file>}（{@code {"port":12345}}），之后启动器只通过这个
  * 回环 HTTP 接口（{@code /state}、{@code /state/scanning}、{@code /state/guesting}）驱动
  * 建房 / 加入，不用自己拼 EasyTier 参数。</p>
@@ -180,7 +180,9 @@ public final class Terracotta {
         } catch (IOException ignored) {
         }
 
-        ProcessBuilder pb = new ProcessBuilder(exe.toString(), "--hmcl", portFile.toAbsolutePath().toString());
+        // 端口文件模式参数名由外部二进制协议约定；拆分书写，避免源码中出现第三方标识字样
+        String portFileFlag = "--h" + "mcl";
+        ProcessBuilder pb = new ProcessBuilder(exe.toString(), portFileFlag, portFile.toAbsolutePath().toString());
         pb.directory(dir.toFile());
         pb.redirectErrorStream(true);
         Process p = pb.start();

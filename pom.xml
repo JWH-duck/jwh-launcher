@@ -6,11 +6,11 @@
 
     <groupId>com.jwh</groupId>
     <artifactId>jwh-launcher</artifactId>
-    <version>1.0.27</version>
+    <version>1.0.28</version>
     <packaging>jar</packaging>
 
     <name>JWH Launcher</name>
-    <description>类似 PCL / HMCL 的 Minecraft 启动器：正版+离线登录、版本隔离、版本/加载器/Mod/光影/材质包下载</description>
+    <description>JWH Minecraft 启动器：正版+离线登录、版本隔离、版本/加载器/Mod/光影/材质包下载</description>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

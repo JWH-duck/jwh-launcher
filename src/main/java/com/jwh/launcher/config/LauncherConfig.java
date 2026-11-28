@@ -308,6 +308,39 @@ public class LauncherConfig {
             return type == Type.MICROSOFT && System.currentTimeMillis() > expiresAt - 300_000;
         }
 
+        /**
+         * 当前会话是否仍可视为“已登录”：离线账户恒有效；在线类型（微软 / LittleSkin）
+         * 必须持有未过期的令牌。令牌过期或为空时返回 false，登录页应回退到登录表单。
+         */
+        public boolean sessionValid() {
+            if (type == Type.OFFLINE) return true;
+            if (type == Type.MICROSOFT) return !isExpired();
+            if (accessToken == null || accessToken.isBlank()) return false;
+            long exp = expiresAt > 0 ? expiresAt : jwtExpiryMs(accessToken);
+            if (exp <= 0) return true; // 解析不到过期时间，保守视为有效，避免误杀
+            return System.currentTimeMillis() < exp - 300_000;
+        }
+
+        /** 解析 JWT payload 中的 exp（秒），返回毫秒时间戳；解析失败返回 0。 */
+        public static long jwtExpiryMs(String token) {
+            try {
+                String[] parts = token.split("\\.");
+                if (parts.length < 2) return 0;
+                String payload = parts[1].replace('-', '+').replace('_', '/');
+                switch (payload.length() % 4) {
+                    case 2: payload += "=="; break;
+                    case 3: payload += "="; break;
+                    default: break;
+                }
+                byte[] bytes = java.util.Base64.getDecoder().decode(payload);
+                JSONObject o = new JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+                long exp = o.optLong("exp", 0);
+                return exp > 0 ? exp * 1000L : 0;
+            } catch (Exception e) {
+                return 0;
+            }
+        }
+
         public JSONObject toJson() {
             JSONObject o = new JSONObject();
             o.put("type", type.name());

@@ -14,7 +14,7 @@ NEW_METHOD = r'''    private Tab buildVersionTab() {
         // ===== 类型筛选胶囊（正式版 / 快照 / 愚人节 / 远古版 / 全部） =====
         ComboBox<String> filter = new ComboBox<>();
         filter.getItems().addAll("全部", "正式版", "快照", "愚人节", "远古版");
-        // 默认选中「正式版」（HMCL 同款分类：正式版 / 快照 / 愚人节 / 远古版）
+        // 默认选中「正式版」（分类：正式版 / 快照 / 愚人节 / 远古版）
         filter.getSelectionModel().select(1);
         filter.getStyleClass().add("jwh-capsule");
 
@@ -84,7 +84,7 @@ NEW_METHOD = r'''    private Tab buildVersionTab() {
                     boolean installed = app.localVersions.exists(v.id());
                     idLabel.setText(v.id() + "   [" + v.typeLabel() + "]" + (installed ? "  ✓已安装" : ""));
                     metaLabel.setText(fmtTime(v.releaseTime()));
-                    // 类型图标：愚人节→粘液块、远古版→工作台、其余→草方块（HMCL 同款效果）
+                    // 类型图标：愚人节→粘液块、远古版→工作台、其余→草方块
                     icon.setImage(iconFor(v));
                     setGraphic(row);
                     setText(null);

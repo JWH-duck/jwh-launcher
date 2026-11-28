@@ -124,6 +124,15 @@ foreach ($f in @(Get-ChildItem -LiteralPath $resSrc -Filter "neoform-*.jar")) { 
 foreach ($f in @(Get-ChildItem -LiteralPath $resSrc -Filter "neoforge-*.jar")) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $resRoot $f.Name) -Force }
 Copy-Item -LiteralPath (Join-Path $resSrc "authlib-injector.jar") -Destination (Join-Path $resRoot "authlib-injector.jar") -Force
 
+# 私密外置凭据（不进源码仓 / 源码包）：存在则注入到 jar 旁，供正版登录运行时读取
+$authJson = Join-Path $projDir ".secret\microsoft-auth.json"
+if (Test-Path -LiteralPath $authJson) {
+    Copy-Item -LiteralPath $authJson -Destination (Join-Path $appRoot "app\microsoft-auth.json") -Force
+    Write-Output "AUTH-JSON injected to app dir"
+} else {
+    Write-Output "AUTH-JSON missing (bundle built-in client id absent)"
+}
+
 $relayN = @(Get-ChildItem (Join-Path $resRoot "relay") -File).Count
 $teraN  = @(Get-ChildItem (Join-Path $resRoot "terracotta") -File).Count
 $musicN = @(Get-ChildItem (Join-Path $resRoot "music") -File).Count
@@ -184,7 +193,7 @@ $zj.Dispose()
 
 # ---------- STEP6 打源码 zip ----------
 Write-Output "STEP6 zip source"
-robocopy $projDir $srcStage /E /NFL /NDL /NJH /NJS /NP /XD target dist .minecraft logs .creative-design .git CustomSkinLoader music ui-preview /XF *.log *.bak *.bak_* *.bak-* | Out-Null
+robocopy $projDir $srcStage /E /NFL /NDL /NJH /NJS /NP /XD target dist .minecraft logs .creative-design .git CustomSkinLoader music ui-preview .secret /XF *.log *.bak *.bak_* *.bak-* | Out-Null
 Get-ChildItem -LiteralPath $srcStage -Filter "*.png" -File | Remove-Item -Force
 if (Test-Path -LiteralPath $RoomService) {
     robocopy $RoomService (Join-Path $srcStage "jwh-room-service") /E /NFL /NDL /NJH /NJS /NP /XD node_modules __pycache__ | Out-Null

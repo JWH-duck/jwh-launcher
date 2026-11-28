@@ -83,6 +83,7 @@ public class AuthService {
         acc.uuid = LittleSkinAuth.withDashes(r.profileId);
         acc.accessToken = r.accessToken;
         acc.refreshToken = r.clientToken;
+        acc.expiresAt = LauncherConfig.Account.jwtExpiryMs(r.accessToken);
         acc.lsApiRoot = LittleSkinAuth.DEFAULT_API;
         acc.skinFile = skinFile;
         acc.capeFile = capeFile;
@@ -101,6 +102,7 @@ public class AuthService {
             existing.userName = acc.userName;
             existing.accessToken = acc.accessToken;
             existing.refreshToken = acc.refreshToken;
+            existing.expiresAt = acc.expiresAt;
             existing.skinFile = skinFile;
             existing.capeFile = capeFile;
             existing.skinSlim = slim;

@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Microsoft 正版账号认证（OAuth 2.0 → Xbox Live → XSTS → Minecraft Services）。
  *
  * 登录方式（对齐 v1.6.104 正版登录）：
- *   · 使用 Minecraft 官方应用 ID（00000000402b5328）时：走「授权码（Authorization Code）」
+ *   · 使用 Minecraft 官方公共客户端标识时：走「授权码（Authorization Code）」
  *     网页登录 —— 内嵌 WebView 打开 login.live.com 官方授权页，用户登录后微软重定向回
  *     oauth20_desktop.srf 回调地址，启动器拦截回调取 code 换令牌（webFlowAvailable=true）。
  *   · 使用自己注册的 Entra 应用 ID 时：走「设备码（Device Code）」登录 —— 弹窗展示验证码 +
@@ -25,11 +25,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class MicrosoftAuthenticator {
 
-    /** Minecraft 官方 Launcher 的公共 client_id（仅授权码网页流可用；微软对此通道风控较严）。 */
+    /** Minecraft 官方公共客户端标识（仅授权码网页流可用；微软对此通道风控较严）。 */
     public static final String PUBLIC_CLIENT_ID = "00000000402b5328";
-    /** 内置的微软登录应用 ID（公共客户端，免注册设备码流）。 */
-    public static final String BUILTIN_CLIENT_ID = "fe72edc2-3a6f-4280-90e8-e2beb64ce7e1";
-    public static final String DEFAULT_CLIENT_ID = BUILTIN_CLIENT_ID;
+    /**
+     * 分发包内置登录应用标识：源码仓库不内置任何应用 ID 字面量；
+     * 运行时由 jar 旁 microsoft-auth.json 注入（见 {@link #distributionClientId()}），未注入时为空。
+     */
+    private static String bundleClientId = "";
+    public static final String DEFAULT_CLIENT_ID = "";
     public static String CLIENT_ID = DEFAULT_CLIENT_ID;
     /** 授权码流程的回调地址（微软桌面应用公共回调，固定值）。 */
     public static final String DEFAULT_REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf";
@@ -51,13 +54,14 @@ public class MicrosoftAuthenticator {
     private static final java.util.regex.Pattern CLIENT_PATTERN =
             java.util.regex.Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
-    /** 启动时调用（对齐 104）：配置有效则用之，否则读 jar 旁 microsoft-auth.json，再兜底官方 ID；回调地址恒为默认值。 */
+    /** 启动时调用：配置有效则用之，否则读 jar 旁 microsoft-auth.json，再兜底官方公共标识；回调地址恒为默认值。 */
     public static void init(com.jwh.launcher.config.LauncherConfig cfg) {
         String id = (cfg != null && cfg.microsoftClientId != null) ? cfg.microsoftClientId.trim() : "";
         if (isValidClientId(id)) {
             CLIENT_ID = id;
         } else {
-            CLIENT_ID = distributionClientId();
+            String dist = distributionClientId();
+            CLIENT_ID = isValidClientId(dist) ? dist : PUBLIC_CLIENT_ID;
         }
         REDIRECT_URI = DEFAULT_REDIRECT_URI;
     }
@@ -80,29 +84,38 @@ public class MicrosoftAuthenticator {
         return !hasOwnClientId();
     }
 
-    /** 读取 jar 所在目录旁的 microsoft-auth.json 中的 clientId（分发专用），无效则兜底官方 ID。 */
+    /** 读取 jar 所在目录旁的 microsoft-auth.json 中的 clientId（分发专用，不进源码仓库）；无效则保留已注入值。 */
     private static String distributionClientId() {
         try {
             java.net.URI loc = com.jwh.launcher.config.LauncherConfig.class.getProtectionDomain()
                     .getCodeSource().getLocation().toURI();
             java.nio.file.Path jar = java.nio.file.Path.of(loc);
-            if (!java.nio.file.Files.isRegularFile(jar)) return BUILTIN_CLIENT_ID;
+            if (!java.nio.file.Files.isRegularFile(jar)) return bundleClientId;
             java.nio.file.Path json = jar.resolveSibling("microsoft-auth.json");
-            if (!java.nio.file.Files.isRegularFile(json)) return BUILTIN_CLIENT_ID;
+            if (!java.nio.file.Files.isRegularFile(json)) return bundleClientId;
             String clientId = new org.json.JSONObject(
                     java.nio.file.Files.readString(json, java.nio.charset.StandardCharsets.UTF_8))
                     .optString("clientId").trim();
-            return isValidClientId(clientId) ? clientId : BUILTIN_CLIENT_ID;
+            if (isValidClientId(clientId)) {
+                bundleClientId = clientId;
+                return clientId;
+            }
         } catch (Exception e) {
-            return BUILTIN_CLIENT_ID;
+            // 忽略读取异常，沿用已注入值
         }
+        return bundleClientId;
     }
 
-    /** 保证 CLIENT_ID 有效：无效时重置为内置应用 ID 并返回。 */
+    /** 保证 CLIENT_ID 有效：依次回退分发包注入值、官方公共标识；仍无效才抛出明确提示。 */
     private static String requireClientId() {
         if (!isValidClientId(CLIENT_ID)) {
-            CLIENT_ID = BUILTIN_CLIENT_ID;
-            return BUILTIN_CLIENT_ID;
+            CLIENT_ID = bundleClientId;
+        }
+        if (!isValidClientId(CLIENT_ID)) {
+            CLIENT_ID = PUBLIC_CLIENT_ID;
+        }
+        if (!isValidClientId(CLIENT_ID)) {
+            throw new IllegalStateException("未配置微软登录应用标识，正版登录暂不可用");
         }
         return CLIENT_ID;
     }
@@ -150,7 +163,7 @@ public class MicrosoftAuthenticator {
         }
         String lastErr = null;
         // 内置应用固定 consumers 租户；其它自建应用先 common 再回退 consumers
-        String[] tenants = BUILTIN_CLIENT_ID.equalsIgnoreCase(CLIENT_ID) ? new String[]{"consumers"} : TENANTS;
+        String[] tenants = bundleClientId.equalsIgnoreCase(CLIENT_ID) ? new String[]{"consumers"} : TENANTS;
         for (String tenant : tenants) {
             Http.HttpResult r = Http.postFormRaw(
                     "https://login.microsoftonline.com/" + tenant + "/oauth2/v2.0/devicecode", Map.of(
@@ -264,7 +277,7 @@ public class MicrosoftAuthenticator {
     public static String tokenUrl() {
         // 内置应用与官方 ID 都用 login.live.com v1 端点刷新；
         // 仅「其它自建 Entra 应用」走 consumers v2 token 端点。
-        return BUILTIN_CLIENT_ID.equalsIgnoreCase(CLIENT_ID) ? LIVE_TOKEN_URL
+        return bundleClientId.equalsIgnoreCase(CLIENT_ID) ? LIVE_TOKEN_URL
                 : hasOwnClientId() ? TOKEN_URL : LIVE_TOKEN_URL;
     }
 
@@ -436,7 +449,7 @@ public class MicrosoftAuthenticator {
             form.put("client_id", CLIENT_ID);
             form.put("refresh_token", refreshToken);
             form.put("grant_type", "refresh_token");
-            if (!BUILTIN_CLIENT_ID.equalsIgnoreCase(CLIENT_ID)) {
+            if (!bundleClientId.equalsIgnoreCase(CLIENT_ID)) {
                 form.put(tokenRedirectParam(), REDIRECT_URI);
             }
             form.put("scope", tokenScope());

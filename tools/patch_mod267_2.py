@@ -15,7 +15,7 @@ new_method = '''    public Tab asTab() {
         VBox box = new VBox(10);
         box.setPadding(new Insets(12));
 
-        // 目标版本（本地已装实例，HMCL 式：加载器实例显示合并名，被继承的原版隐藏）
+        // 目标版本（本地已装实例：加载器实例显示合并名，被继承的原版隐藏）
         versionBox.setPromptText("安装到的版本（必选）");
         versionBox.setCellFactory(c -> new ListCell<>() {
             @Override
