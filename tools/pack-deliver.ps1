@@ -69,7 +69,7 @@ $appZip   = Join-Path $OutDir "JWH-Launcher-v$ver.zip"
 $srcZip   = Join-Path $OutDir "JWH-Launcher-src-v$ver.zip"
 $dist     = Join-Path $env:TEMP "jwh-pack-dist"
 $inputDir = Join-Path $env:TEMP "jwh-pack-input"
-$srcStage = Join-Path $env:TEMP "jwh-pack-src-stage"
+$srcStage = Join-Path $env:TEMP "JWH-Launcher-src"
 
 # ---------- STEP1 离线构建 ----------
 if (-not $SkipBuild) {
@@ -193,7 +193,7 @@ $zj.Dispose()
 
 # ---------- STEP6 打源码 zip ----------
 Write-Output "STEP6 zip source"
-robocopy $projDir $srcStage /E /NFL /NDL /NJH /NJS /NP /XD target dist .minecraft logs .creative-design .git CustomSkinLoader music ui-preview .secret /XF *.log *.bak *.bak_* *.bak-* | Out-Null
+robocopy $projDir $srcStage /E /NFL /NDL /NJH /NJS /NP /XD target dist .minecraft logs .creative-design .git CustomSkinLoader music ui-preview .secret (Join-Path $projDir "com") (Join-Path $projDir "net-debug") /XF *.log *.class *.bak *.bak_* *.bak-* | Out-Null
 Get-ChildItem -LiteralPath $srcStage -Filter "*.png" -File | Remove-Item -Force
 if (Test-Path -LiteralPath $RoomService) {
     robocopy $RoomService (Join-Path $srcStage "jwh-room-service") /E /NFL /NDL /NJH /NJS /NP /XD node_modules __pycache__ | Out-Null
