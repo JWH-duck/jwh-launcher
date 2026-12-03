@@ -143,12 +143,19 @@ public class MicrosoftAuthenticator {
         return "https://login.microsoftonline.com/" + ACTIVE_TENANT + "/oauth2/v2.0/token";
     }
 
-    /** 判断响应是否为「应用未找到 / 租户不匹配」（AADSTS700016 或 7000218），用于租户回退。 */
+    /**
+     * 判断响应是否属于「这个 client_id 不该用当前租户」，用于换租户重试。
+     * 覆盖：700016（应用不在该租户）、7000218（公共客户端流未开启）、9002346（应用仅允许个人账户，必须走
+     * /consumers）、50059（租户缺失）以及 unauthorized_client。
+     */
     static boolean isTenantMismatch(int status, String body) {
         if (body == null) return false;
         String lower = body.toLowerCase();
         return lower.contains("aadsts700016") || lower.contains("aadsts7000218")
-                || lower.contains("unauthorized_client");
+                || lower.contains("aadsts9002346") || lower.contains("aadsts50059")
+                || lower.contains("unauthorized_client")
+                || lower.contains("configured for use by microsoft account users only")
+                || lower.contains("please use the /consumers endpoint");
     }
 
     /**

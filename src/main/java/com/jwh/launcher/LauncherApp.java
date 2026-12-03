@@ -900,13 +900,20 @@ public class LauncherApp extends Application {
 
     /** 拖入整合包：弹窗确认名字后，后台解压并合并到游戏目录。 */
     private void importModpack(java.io.File zipFile) {
-        boolean go = Ui.confirm("导入整合包",
-                "检测到整合包：\n" + zipFile.getName() + "\n\n是否导入？\n"
-                        + "将自动解压合并到游戏目录：" + config.minecraftDir + "\n"
-                        + "（同名文件会被覆盖，导入前建议先备份存档/世界）");
-        if (!go) return;
         String lowerName = zipFile.getName().toLowerCase();
-        if (lowerName.endsWith(".mrpack")) {
+        // 不只看后缀：网盘 / 国内站常把 Modrinth 包压成 .zip，内部仍是 modrinth.index.json。
+        // 按包内清单识别格式，避免 .zip 形式的 mrpack 被当成普通压缩包只铺 overrides。
+        boolean mrpack = lowerName.endsWith(".mrpack")
+                || ModpackImporter.looksLikeMrpack(zipFile.toPath());
+        String confirmMsg = mrpack
+                ? "检测到 Modrinth 整合包：\n" + zipFile.getName() + "\n\n是否导入？\n"
+                        + "将创建独立实例，自动安装所需加载器并下载 / 释放全部 Mod 与配置。"
+                : "检测到整合包：\n" + zipFile.getName() + "\n\n是否导入？\n"
+                        + "将自动解压合并到游戏目录：" + config.minecraftDir + "\n"
+                        + "（同名文件会被覆盖，导入前建议先备份存档/世界）";
+        boolean go = Ui.confirm("导入整合包", confirmMsg);
+        if (!go) return;
+        if (mrpack) {
             // Modrinth 整合包：完整安装（装依赖加载器 + 建独立实例 + 在线下载全部 mods + 合并配置）
             setStatus("正在解析整合包…");
             Ui.async2(() -> {

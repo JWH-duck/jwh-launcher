@@ -6,8 +6,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
 /**
@@ -51,6 +53,31 @@ public final class ModpackImporter {
             }
         }
         return tmp;
+    }
+
+    /** 压缩包内是否含 Modrinth 清单 modrinth.index.json（兼容单层包裹目录）；非 zip / 损坏返回 false。 */
+    public static boolean looksLikeMrpack(Path file) {
+        return hasEntrySuffix(file, "modrinth.index.json");
+    }
+
+    /** 压缩包内是否含 CurseForge 清单 manifest.json（兼容单层包裹目录）；非 zip / 损坏返回 false。 */
+    public static boolean looksLikeCurseForge(Path file) {
+        return hasEntrySuffix(file, "manifest.json");
+    }
+
+    /** 遍历中央目录，找名称等于或以 {@code /suffix} 结尾的条目；只读目录不读文件内容，大包也很快。 */
+    private static boolean hasEntrySuffix(Path file, String suffix) {
+        if (file == null || !Files.isRegularFile(file)) return false;
+        try (ZipFile zf = new ZipFile(file.toFile())) {
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                String n = en.nextElement().getName().replace('\\', '/');
+                if (n.equals(suffix) || n.endsWith("/" + suffix)) return true;
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
     }
 
     /** 识别整合包结构类型（用于提示）。 */

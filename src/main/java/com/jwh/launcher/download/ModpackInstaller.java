@@ -119,7 +119,7 @@ public class ModpackInstaller {
     public String installLocal(Path mrpackFile, Listener listener) throws Exception {
         String packId = null;
         try (ZipFile zf = new ZipFile(mrpackFile.toFile())) {
-            ZipEntry idx = zf.getEntry("modrinth.index.json");
+            ZipEntry idx = findEntry(zf, "modrinth.index.json");
             if (idx == null) {
                 throw new IllegalStateException("整合包格式损坏（缺少 modrinth.index.json）。");
             }
@@ -152,17 +152,24 @@ public class ModpackInstaller {
         JSONObject index = null;
         java.util.Map<String, byte[]> overrides = new java.util.LinkedHashMap<>();
         try (ZipFile zf = new ZipFile(mrpack.toFile())) {
+            String wrap = commonWrapPrefix(zf);
             for (java.util.Enumeration<? extends ZipEntry> en = zf.entries(); en.hasMoreElements(); ) {
                 ZipEntry e = en.nextElement();
                 if (e.isDirectory()) continue;
-                String n = e.getName();
+                String n = e.getName().replace('\\', '/');
+                if (!wrap.isEmpty() && n.startsWith(wrap)) n = n.substring(wrap.length());
                 if ("modrinth.index.json".equals(n)) {
                     try (InputStream in = zf.getInputStream(e)) {
                         index = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
                     }
-                } else if (n.startsWith("overrides/")) {
+                } else if (n.startsWith("overrides/") || n.startsWith("client-overrides/")) {
+                    // 标准 mrpack：overrides 与 client-overrides 都铺到实例目录；
+                    // client-overrides 在后，同名覆盖前者。key 存归一化后的相对路径。
+                    String rel = n.startsWith("client-overrides/")
+                            ? n.substring("client-overrides/".length())
+                            : n.substring("overrides/".length());
                     try (InputStream in = zf.getInputStream(e)) {
-                        overrides.put(n, in.readAllBytes());
+                        overrides.put(rel, in.readAllBytes());
                     }
                 }
             }
@@ -248,7 +255,7 @@ public class ModpackInstaller {
         int ovTotal = overrides.size();
         int ovDone = 0;
         for (java.util.Map.Entry<String, byte[]> e : overrides.entrySet()) {
-            Path out = vd.resolve(e.getKey().substring("overrides/".length())).normalize();
+            Path out = vd.resolve(e.getKey()).normalize();
             if (!out.startsWith(vd)) continue;
             Files.createDirectories(out.getParent());
             Files.write(out, e.getValue());
@@ -372,6 +379,35 @@ public class ModpackInstaller {
     private static String sanitize(String slug) {
         if (slug == null) return "";
         return slug.toLowerCase().replaceAll("[^a-z0-9._-]", "_");
+    }
+
+    /** 在压缩包内查找名称等于或以 {@code /suffix} 结尾的条目（兼容单层包裹目录）。 */
+    private static ZipEntry findEntry(ZipFile zf, String suffix) {
+        Enumeration<? extends ZipEntry> en = zf.entries();
+        while (en.hasMoreElements()) {
+            String n = en.nextElement().getName().replace('\\', '/');
+            if (n.equals(suffix) || n.endsWith("/" + suffix)) return zf.getEntry(n);
+        }
+        return null;
+    }
+
+    /**
+     * 若所有非目录条目都落在同一个单层子目录下（二次压包常见的包裹层），返回该目录前缀（含结尾 /）；
+     * 根级存在文件或分属多个首目录时返回空串（标准 mrpack 无包裹层）。
+     */
+    private static String commonWrapPrefix(ZipFile zf) {
+        String prefix = null;
+        Enumeration<? extends ZipEntry> en = zf.entries();
+        while (en.hasMoreElements()) {
+            String n = en.nextElement().getName().replace('\\', '/');
+            if (n.isEmpty() || n.endsWith("/")) continue;
+            int slash = n.indexOf('/');
+            if (slash < 0) return ""; // 根级有文件 → 无包裹层
+            String first = n.substring(0, slash + 1);
+            if (prefix == null) prefix = first;
+            else if (!prefix.equals(first)) return "";
+        }
+        return prefix == null ? "" : prefix;
     }
 
     private static void copyDir(Path src, Path dst) throws IOException {
