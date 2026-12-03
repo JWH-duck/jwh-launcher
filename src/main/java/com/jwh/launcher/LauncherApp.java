@@ -1242,11 +1242,16 @@ public class LauncherApp extends Application {
     public void showSkins() {
         exitSub();
         hideFullPage();
-        SkinsView v = ensureSkins();
-        setContent(v.root());
-        v.refresh();
-        if (skinsNavBtn != null) setNavActive(skinsNavBtn);
-        setStatus("皮肤库");
+        try {
+            SkinsView v = ensureSkins();
+            setContent(v.root());
+            v.refresh();
+            if (skinsNavBtn != null) setNavActive(skinsNavBtn);
+            setStatus("皮肤库");
+        } catch (Exception e) {
+            // 页面构造/刷新失败时给出明确提示，不再表现为「点了没反应」
+            Ui.error("皮肤库页面打开失败", e);
+        }
     }
 
     /** 主页「多人游戏」：已有房主/房客会话则直接进房间内页；无会话才弹创建/加入两栏窗。 */

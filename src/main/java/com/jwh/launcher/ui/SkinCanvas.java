@@ -238,6 +238,16 @@ public class SkinCanvas extends Canvas {
         }
     }
 
+    /** 从 jar 内资源载入皮肤（主页小人兜底用，保证任何时候都有小人可看）。 */
+    public boolean setSkinResource(String resource) {
+        try (InputStream in = SkinCanvas.class.getResourceAsStream(resource)) {
+            if (in == null) return false;
+            return setSkin(new Image(in));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public boolean setSkin(Image img) {
         if (img == null || img.isError()) return false;
         int iw = (int) Math.round(img.getWidth());
@@ -325,7 +335,18 @@ public class SkinCanvas extends Canvas {
     /** 移除披风。 */
     public void clearCape() {
         capePx = null;
-        buildModel();
+        // 还没有任何皮肤贴图时没有模型可重建（重建会去查 pixels），直接跳过。
+        if (pixels != null) buildModel();
+    }
+
+    /** 清空预览（切到没有皮肤的账号时用，避免停在上一个账号的小人）。 */
+    public void clearSkin() {
+        pixels = null;
+        fillPx = null;
+        tex = null;
+        capePx = null;
+        faces.clear();
+        render();
     }
 
     public boolean hasCape() {
@@ -497,6 +518,7 @@ public class SkinCanvas extends Canvas {
 
     /** 统计一个贴图区域里不透明像素的占比，用于判断外层皮肤该不该整块绘制。 */
     private double opaqueRatio(int u, int v, int w, int h) {
+        if (pixels == null) return 0.0;
         int total = 0, solid = 0;
         for (int y = v; y < v + h; y++) {
             for (int x = u; x < u + w; x++) {
@@ -509,6 +531,9 @@ public class SkinCanvas extends Canvas {
     }
 
     private boolean hasOpaque(int u, int v, int w, int h) {
+        // 还没载入皮肤时 pixels 为 null：这时候问"这块有没有像素"只能回答没有，
+        // 不能直接下标访问，否则皮肤库页面一打开就 NPE。
+        if (pixels == null) return false;
         for (int y = v; y < v + h; y++) {
             for (int x = u; x < u + w; x++) {
                 if (x < 0 || y < 0 || x >= TEX || y >= TEX) continue;

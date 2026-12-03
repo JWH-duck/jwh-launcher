@@ -728,6 +728,9 @@ public class SkinsView {
     private void previewSkin(Path p) {
         this.selected = p;
         if (p == null) {
+            // 没有可预览的皮肤（皮肤库为空 / 未选账号）时把预览清干净，
+            // 否则会残留上一个账号的小人，而且 3D 模型没有贴图时重建会崩。
+            this.preview.clearSkin();
             this.nameTag.setVisible(false);
             this.updateActionState();
             return;

@@ -1999,15 +1999,45 @@ public class HomeView {
         if (idx >= 0 && idx < this.app.config.accounts.size()) {
             acc = this.app.config.accounts.get(idx);
         }
+
+        Path dir = Path.of(this.app.config.minecraftDir).resolve("skins");
+        Path lib = dir.resolve("library");
+
+        // ① 皮肤库「使用这张」写出的当前皮肤
+        Path found = null;
         if (acc != null && acc.uuid != null && !acc.uuid.isBlank()) {
-            Path p = Path.of(this.app.config.minecraftDir)
-                    .resolve("skins")
-                    .resolve(acc.uuid.replace("-", "") + ".png");
-            if (Files.isRegularFile(p)) {
-                this.homeSkin.setSkin(p);
-            }
+            Path p = dir.resolve(acc.uuid.replace("-", "") + ".png");
+            if (Files.isRegularFile(p)) found = p;
+        }
+        // ② 账号绑定的皮肤文件（本地导入 / 皮肤站同步都可能落在这儿）
+        if (found == null && acc != null && acc.skinFile != null && !acc.skinFile.isBlank()) {
+            Path p = dir.resolve(acc.skinFile);
+            if (!Files.isRegularFile(p)) p = lib.resolve(acc.skinFile);
+            if (Files.isRegularFile(p)) found = p;
+        }
+        // ③ 皮肤库里任意一张，避免账号还没绑定皮肤时小人空白
+        if (found == null) found = firstLibrarySkin(lib);
+
+        // ④ 都没有就用内置 Steve 兜底：主页小人任何时候都不应该消失
+        if (found == null || !this.homeSkin.setSkin(found)) {
+            this.homeSkin.setSkinResource("/skins/builtin/steve.png");
         }
         this.homeSkin.render();
+    }
+
+    /** 皮肤库目录里第一张 PNG（按文件名排序，结果稳定）。 */
+    private Path firstLibrarySkin(Path lib) {
+        if (!Files.isDirectory(lib)) return null;
+        try (java.util.stream.Stream<Path> s = Files.list(lib)) {
+            return s.filter(p -> {
+                        String n = p.getFileName().toString().toLowerCase();
+                        return n.endsWith(".png") && Files.isRegularFile(p);
+                    })
+                    .sorted(java.util.Comparator.comparing(p -> p.getFileName().toString()))
+                    .findFirst().orElse(null);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**
