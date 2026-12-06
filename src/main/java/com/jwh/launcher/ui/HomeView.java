@@ -74,7 +74,7 @@ import java.util.concurrent.CompletionException;
  */
 public class HomeView {
 
-    /** 「多人游戏」入口按钮：底色、圆角、投影与右侧绿色「启动游戏」完全一致，只是文案不同。 */
+    /** 「联机大厅」入口按钮：底色、圆角、投影与右侧绿色「启动游戏」完全一致，只是文案不同。 */
     private static final String MULTI_BTN_STYLE =
             "-fx-background-color:#7ED957; -fx-background-radius:8;"
                     + "-fx-font-size:16px; -fx-font-weight:bold; -fx-text-fill:white;"
@@ -393,8 +393,8 @@ public class HomeView {
             }
         });
 
-        // ===== 底部：多人游戏 + 启动游戏 =====
-        Button multiplayerBtn = new Button("多人游戏");
+        // ===== 底部：联机大厅 + 启动游戏 =====
+        Button multiplayerBtn = new Button("联机大厅");
         multiplayerBtn.setPrefSize(188, 56);
         multiplayerBtn.setStyle("-fx-background-color:#733e6f; -fx-text-fill:#ffffff; -fx-background-radius:12;"
                 + " -fx-font-size:16px; -fx-font-weight:bold; -fx-cursor:hand;");
@@ -2110,7 +2110,7 @@ public class HomeView {
         app.setCenterTitle("当前暂无游戏版本");
     }
 
-    /** 主页「多人游戏」入口：进入内置联机页（房间号联机，不用填服务器地址、不用邀请码）。 */
+    /** 主页「联机大厅」入口：进入内置联机大厅（公开房 / 密码房列表、房号搜索、创建房间）。 */
     private void multiplayer() {
         LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
         if (v == null) {

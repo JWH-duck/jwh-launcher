@@ -40,7 +40,9 @@ import java.util.function.Consumer;
 public final class Terracotta {
 
     /** 节点列表改由我们自己的发号服务下发，以后换节点不用重新发版。 */
-    private static final String NODE_LIST_URL = "https://jwhl.top/api/nodes";
+    private static final String NODE_LIST_URL = "https://room.jwhl.top/api/nodes";
+    /** 子域不可达时的回退：裸域反代同一份列表。 */
+    private static final String NODE_LIST_FALLBACK_URL = "https://jwhl.top/api/nodes";
 
     /**
      * 远程列表拉不到（或拉到的全是废节点）时用的兜底节点。
@@ -460,16 +462,20 @@ public final class Terracotta {
         List<String> cached = nodes;
         if (cached != null) return cached;
         List<String> list = new ArrayList<>();
-        try {
-            String txt = Http.getText(NODE_LIST_URL);
-            JSONArray arr = new JSONArray(txt);
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                String u = o.optString("url", "");
-                if (!u.isBlank()) list.add(u);
+        // 先走发号子域，拉空再退回裸域反代：子树挂了也不至于直接掉到单节点兜底。
+        for (String url : new String[]{NODE_LIST_URL, NODE_LIST_FALLBACK_URL}) {
+            try {
+                String txt = Http.getText(url);
+                JSONArray arr = new JSONArray(txt);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String u = o.optString("url", "");
+                    if (!u.isBlank()) list.add(u);
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
+            if (!list.isEmpty()) break;
         }
         // 拉到空表就等于什么都没拉到：再让陶瓦用自己那套死节点，双方必然卡在「穿透 NAT」。
         if (list.isEmpty()) {

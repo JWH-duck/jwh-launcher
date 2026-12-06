@@ -100,8 +100,18 @@ public class LauncherConfig {
      */
     public String microsoftRedirectUri = "";
 
-    /** 内置发号服务（Cloudflare Workers）：装好即用，玩家不用自己填地址。 */
-    public static final String DEFAULT_ROOM_SERVER = "https://jwhl.top";
+    /**
+     * 内置发号服务：装好即用，玩家不用自己填地址。
+     *
+     * <p>与官网分开走子域：官网是静态站（{@code jwhl.top}），发号 / 中继节点走
+     * {@code room.jwhl.top}，两套 Nginx server 块、两张证书，互不影响（官网挂掉不影响联机，
+     * 发号被打也不影响官网）。裸域 {@code jwhl.top/api/*} 仍保留同源反代，老版本照旧能用。</p>
+     */
+    public static final String DEFAULT_ROOM_SERVER = "https://room.jwhl.top";
+    /** 发号服务回退基址：子域解析 / 证书异常时自动退回裸域反代，联机不至于整体不可用。 */
+    public static final String FALLBACK_ROOM_SERVER = "https://jwhl.top";
+    /** 1.0.32 及以前的内置地址；读旧配置时用它判断"玩家有没有自己改过"。 */
+    public static final String LEGACY_ROOM_SERVER = "https://jwhl.top";
     /** 内置服务的访问口令。 */
     public static final String DEFAULT_ROOM_TOKEN = "jwh-room-2026";
 
@@ -243,7 +253,12 @@ public class LauncherConfig {
         // 旧配置里为空（= 没有发号服务）时自动升级成内置服务，老用户升级后也能直接拿 6 位短号。
         if (o.has("roomServer")) {
             String v = o.optString("roomServer", DEFAULT_ROOM_SERVER).trim();
-            c.roomServer = v.isEmpty() ? DEFAULT_ROOM_SERVER : v;
+            // 老版本把内置地址写进了配置文件，这里把「原样等于旧内置地址」的值视作未自定义，
+            // 跟着升级到新内置地址；玩家自己填的其它地址一律原样保留。
+            if (v.isEmpty() || v.equalsIgnoreCase(LEGACY_ROOM_SERVER)) {
+                v = DEFAULT_ROOM_SERVER;
+            }
+            c.roomServer = v;
         }
         if (o.has("roomToken")) {
             String v = o.optString("roomToken", DEFAULT_ROOM_TOKEN).trim();

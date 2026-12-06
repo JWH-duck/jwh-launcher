@@ -2,6 +2,7 @@ package com.jwh.launcher.ui;
 
 import com.jwh.launcher.LauncherApp;
 import com.jwh.launcher.net.RelayService;
+import com.jwh.launcher.net.RoomCodeService;
 
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -157,7 +158,14 @@ public class MultiplayerRoomView {
         roomBottomStartBtn = new Button("踢出成员");
         stylePrimary(roomBottomStartBtn);
         roomBottomStartBtn.setMaxWidth(Double.MAX_VALUE);
-        roomBottomStartBtn.setOnAction(e -> enterKickMode());
+        roomBottomStartBtn.setOnAction(e -> {
+            RelayService.State cur = RelayService.state();
+            if (cur != null && cur.isGuest()) {
+                app.showMultiplayerLobby();
+            } else {
+                enterKickMode();
+            }
+        });
 
         confirmKickBtn = new Button("确认踢出");
         stylePrimary(confirmKickBtn);
@@ -203,8 +211,8 @@ public class MultiplayerRoomView {
         Button backBtn = new Button("‹ 返回");
         backBtn.setStyle("-fx-background-color:transparent; -fx-text-fill:" + DIM
                 + "; -fx-border-width:0; -fx-font-size:13px; -fx-cursor:hand; -fx-padding:2 4;");
-        backBtn.setOnAction(e -> app.showHome());
-        Label pageTitle = new Label("多人游戏");
+        backBtn.setOnAction(e -> app.showMultiplayerLobby());
+        Label pageTitle = new Label("联机大厅");
         pageTitle.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:15px; -fx-font-weight:bold;");
         HBox titleRow = new HBox(12, backBtn, pageTitle);
         titleRow.setAlignment(Pos.CENTER_LEFT);
@@ -214,16 +222,22 @@ public class MultiplayerRoomView {
         root.setFillWidth(true);
         root.setMinSize(0, 0);
 
-        // 操作绑定
-        Runnable startGame = () -> {
+        // 操作绑定：房主开本地世界，房客直连房主。版式与内容完全一致，只有按钮语义按角色切换。
+        roomStartBtn.setOnAction(e -> {
+            RelayService.State cur = RelayService.state();
             app.showHome();
-            home.launchToServer(null);
-        };
-        roomStartBtn.setOnAction(e -> startGame.run());
+            home.launchToServer(cur != null && cur.isGuest() ? cur.url : null);
+        });
         confirmKickBtn.setOnAction(e -> confirmKick());
         roomLeaveBtn.setOnAction(e -> {
-            MultiplayerView.stopHost();
-            app.showHome();
+            RelayService.State cur = RelayService.state();
+            if (cur != null && cur.isGuest()) {
+                RelayService.idle();
+                app.showMultiplayerLobby();
+            } else {
+                MultiplayerView.stopHost();
+                app.showHome();
+            }
         });
     }
 
@@ -236,11 +250,21 @@ public class MultiplayerRoomView {
 
     private void refresh(RelayService.State s) {
         if (roomShortLabel == null || s == null) return;
+        boolean guest = s.isGuest();
         String shortNo = MultiplayerView.activeShort.isEmpty() ? "------" : MultiplayerView.activeShort;
         roomShortLabel.setText("房间号：" + shortNo);
         String full = s.room.isEmpty() ? MultiplayerView.expectedCode : s.room;
         roomFullLabel.setText(full.isEmpty() ? "U/---- ---- ---- ----" : full);
         countNumText.setText("1 人");
+
+        // 同一套版式按角色切换按钮语义：房主开本地世界 / 房客直连房主。
+        roomStartBtn.setText(guest ? "启动游戏" : "开始游戏");
+        roomLeaveBtn.setText(guest ? "退出房间" : "断开联机");
+        roomBottomStartBtn.setText(guest ? "返回大厅" : "踢出成员");
+        // 房主晚开局域网时补登记端口，大厅列表才能把「等待」变成「可加入」。
+        if (!guest && RelayService.hostPort() > 0) {
+            RoomCodeService.updatePort(RelayService.hostPort());
+        }
 
         // 日志区：本机真实联机状态（当前通道不广播他人进出，故暂无他人进出行）。
         logBox.getChildren().clear();
@@ -254,7 +278,7 @@ public class MultiplayerRoomView {
         }
 
         playerGrid.getChildren().clear();
-        playerGrid.add(buildCard("self", true), 0, 0);
+        playerGrid.add(buildCard("self", !guest), 0, 0);
     }
 
     private String currentFullCode() {
@@ -272,6 +296,12 @@ public class MultiplayerRoomView {
                         ? "现在启动游戏 → 进存档 → 按 Esc →「对局域网开放」。" : s.detail);
             case "host-ready":
                 return "房间已就绪！朋友报这个房间号就能进你的世界。";
+            case "guest-starting":
+                return s.detail.isEmpty() ? "正在建立联机通道（大约 5–15 秒）…" : s.detail;
+            case "guest-connecting":
+                return s.detail.isEmpty() ? "正在连接房主…" : s.detail;
+            case "guest-ready":
+                return "已连上房主的游戏，点「启动游戏」进入世界。";
             case "error":
                 return "联机中断：" + (s.error.isEmpty() ? "未知错误。" : s.error);
             default:

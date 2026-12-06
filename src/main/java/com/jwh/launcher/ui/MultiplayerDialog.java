@@ -1,6 +1,7 @@
 package com.jwh.launcher.ui;
 
 import com.jwh.launcher.LauncherApp;
+import com.jwh.launcher.net.RelayService;
 
 import javafx.scene.Scene;
 import javafx.scene.paint.Color;
@@ -36,7 +37,18 @@ public final class MultiplayerDialog {
         }
     }
 
+    /** 非 Windows 平台点击「联机大厅」时的统一提示。 */
+    public static void notSupported() {
+        Ui.info("联机大厅", "房间联机目前只随 Windows 版本分发内核。\n\n"
+                + "在 macOS / Linux 上，下载安装、加载器与整合包、启动游戏都正常可用，"
+                + "只有联机房间需要 Windows 端启动器。");
+    }
+
     public static void show(LauncherApp app, HomeView home) {
+        if (!RelayService.supported()) {
+            notSupported();
+            return;
+        }
         Stage dlg = new Stage(StageStyle.TRANSPARENT);
         dlg.initModality(Modality.WINDOW_MODAL);
         current = dlg;

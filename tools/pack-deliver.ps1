@@ -193,14 +193,16 @@ $zj.Dispose()
 
 # ---------- STEP6 打源码 zip ----------
 Write-Output "STEP6 zip source"
-robocopy $projDir $srcStage /E /NFL /NDL /NJH /NJS /NP /XD target dist .minecraft logs .creative-design .git CustomSkinLoader music ui-preview .secret (Join-Path $projDir "com") (Join-Path $projDir "net-debug") /XF *.log *.class *.bak *.bak_* *.bak-* | Out-Null
+robocopy $projDir $srcStage /E /NFL /NDL /NJH /NJS /NP /XD target dist build-multiplatform .minecraft logs .creative-design .git CustomSkinLoader music ui-preview .secret (Join-Path $projDir "com") (Join-Path $projDir "net-debug") /XF *.log *.class *.bak *.bak_* *.bak-* .dev.vars | Out-Null
 Get-ChildItem -LiteralPath $srcStage -Filter "*.png" -File | Remove-Item -Force
 if (Test-Path -LiteralPath $RoomService) {
     robocopy $RoomService (Join-Path $srcStage "jwh-room-service") /E /NFL /NDL /NJH /NJS /NP /XD node_modules __pycache__ | Out-Null
 }
 if (Test-Path -LiteralPath $RoomCloudflare) {
-    robocopy $RoomCloudflare (Join-Path $srcStage "jwh-room-cloudflare") /E /NFL /NDL /NJH /NJS /NP /XD node_modules .wrangler | Out-Null
+    robocopy $RoomCloudflare (Join-Path $srcStage "jwh-room-cloudflare") /E /NFL /NDL /NJH /NJS /NP /XD node_modules .wrangler .dev.vars | Out-Null
 }
+# 兜底：源码包绝不允许带出真实密钥文件
+foreach ($leak in @(Get-ChildItem -LiteralPath $srcStage -Recurse -Force -Filter ".dev.vars" -File)) { Remove-Item -LiteralPath $leak.FullName -Force }
 if (Test-Path -LiteralPath $srcZip) { Remove-Item -LiteralPath $srcZip -Force }
 $sw2 = [Diagnostics.Stopwatch]::StartNew()
 [IO.Compression.ZipFile]::CreateFromDirectory($srcStage, $srcZip, [IO.Compression.CompressionLevel]::Optimal, $true)

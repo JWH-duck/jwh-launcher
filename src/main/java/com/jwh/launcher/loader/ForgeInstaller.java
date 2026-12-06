@@ -23,8 +23,8 @@ import java.util.function.Consumer;
  * Forge / NeoForge 加载器安装。
  * 原理：官方 promotions 清单获取版本号 → 下载官方 installer jar。
  * 1.21+ NeoForge 走免安装器解析（installNeoForgeFast）；
- * 1.20.2+ NeoForge（20.2.x）安装器注册了 --installClient <目录>，无头直接装客户端并锁定实例目录；
- * 老 Forge（47.x）与 1.20.1 过渡包无此参数，客户端只能在官方 GUI 窗口里点 Install Client。
+ * Forge / NeoForge 官方安装器都注册了 --installClient &lt;目录&gt;：默认无头装到实例目录、不弹 GUI，
+ * 只有极老安装器不认该参数时才回退到官方窗口让玩家点 Install Client。
  */
 public class ForgeInstaller {
 
@@ -482,8 +482,10 @@ public class ForgeInstaller {
                     + String.join("、", prefetchMiss));
         }
 
-        // 1.20.2+ NeoForge 安装器支持无头 --installClient <目录>，直接装客户端并锁定实例目录，
-        // 不弹 GUI、不会把默认目录指到 .minecraft；老 Forge 与 1.20.1 过渡包无此参数，保持 GUI。
+        // 官方安装器（Forge 1.7.10 起、NeoForge 全系）都支持 --installClient <目录>：无头装到
+        // 指定游戏目录，不弹 GUI。旧逻辑只给 NeoForge 加这个参数，Forge 一律裸跑 java -jar，
+        // 于是每次装 Forge 都会弹出官方安装器窗口，逼玩家自己选目录点 Install Client。
+        // 现在统一先无头安装，无头没产出（极老安装器不认该参数）再回退官方窗口。
         // 预热兼容补丁：老安装器在域名解析失败时 getIps 返回 null，预热日志未判空触发 NPE，
         // 窗口在弹出前崩溃。补丁副本把失败分支改为空列表；补丁不可用时回退原包。
         Path runnableJar = InstallerPatcher.patch(installerJar);
@@ -491,27 +493,23 @@ public class ForgeInstaller {
             log.accept("已对官方安装器应用本地兼容补丁（规避预热解析空指针）");
         }
 
-        // 预热域名 DNS 预检：仅作诊断提示，不阻断（补丁后空列表也能进入安装窗口）。
+        // 预热域名 DNS 预检：仅作诊断提示，不阻断（补丁后空列表也能继续无头安装）。
         List<String> unreachable = preflightDns();
         if (!unreachable.isEmpty()) {
             log.accept("[提示] 当前网络暂时无法解析：" + String.join("、", unreachable)
-                    + "；若安装窗口内下载失败，请开启加速器或切换网络后重试。");
+                    + "；若安装失败，请开启加速器或切换网络后重试。");
         }
 
-        boolean headlessClient = p == Platform.NEOFORGE && neoforgeSupported(mc);
         log.accept("游戏目录：" + config.minecraftDir);
-        if (headlessClient) {
-            if (listener != null) listener.onProgress("无头安装 NeoForge 客户端到「" + config.minecraftDir + "」", 0, 1);
-        } else if (listener != null) {
-            listener.onProgress("已启动官方安装器窗口：请在弹窗中选择目录「" + config.minecraftDir + "」并点击 Install Client", 0, 1);
-        }
         List<String> cmd = new ArrayList<>();
         cmd.add(java.toString());
         cmd.add("-jar");
         cmd.add(runnableJar.toString());
-        if (headlessClient) {
-            cmd.add("--installClient");
-            cmd.add(config.minecraftDir);
+        cmd.add("--installClient");
+        cmd.add(config.minecraftDir);
+        if (listener != null) {
+            listener.onProgress("无头安装 " + (p == Platform.FORGE ? "Forge" : "NeoForge")
+                    + " 客户端到「" + config.minecraftDir + "」", 0, 1);
         }
         log.accept("> " + String.join(" ", cmd));
 
@@ -524,6 +522,25 @@ public class ForgeInstaller {
         boolean jsonOk = Files.exists(vd.resolve(versionId + ".json"));
         Path rtJar = runtimeJar(p, mc, loaderVersion);
         boolean installed = jsonOk && rtJar != null;
+
+        // 回退：极老安装器不认 --installClient（参数报错或照样弹窗口），此时退回官方窗口模式，
+        // 由玩家在窗口里完成；提示给出确切目录，避免装到默认游戏目录。
+        if (exit != 0 || !installed) {
+            if (listener != null) {
+                listener.onProgress("无头安装未完成，回退官方安装器窗口：请选择目录「"
+                        + config.minecraftDir + "」并点击 Install Client", 0, 1);
+            }
+            log.accept("[提示] 无头安装未完成（退出码 " + exit + "），改为打开官方安装器窗口。"
+                    + "请在窗口中选择目录「" + config.minecraftDir + "」并点击 Install Client。");
+            cmd = new ArrayList<>(cmd.subList(0, 3)); // java -jar <installer>，不带参数即 GUI 模式
+            log.accept("> " + String.join(" ", cmd));
+            installerTail.clear();
+            exit = runProcess(cmd, log, installerTail);
+            jsonOk = Files.exists(vd.resolve(versionId + ".json"));
+            rtJar = runtimeJar(p, mc, loaderVersion);
+            installed = jsonOk && rtJar != null;
+        }
+
         if (exit != 0 || !installed) {
             List<String> missing = new ArrayList<>();
             if (!jsonOk) missing.add("版本配置文件 " + versionId + ".json");
@@ -531,8 +548,8 @@ public class ForgeInstaller {
             String miss = missing.isEmpty() ? "" : "；缺少：" + String.join("、", missing);
             String tail = installerTail.isEmpty() ? "" : " 安装器输出末尾：" + String.join(" | ", installerTail);
             throw new java.io.IOException("官方安装器未完成客户端安装（退出码 " + exit + "）" + miss + "。"
-                    + "请在弹出的安装器窗口中选择本启动器游戏目录「" + config.minecraftDir + "」并点击 Install Client；"
-                    + "若窗口未出现或持续失败，可手动运行：java -jar " + runnableJar + tail);
+                    + "已尝试无头安装（--installClient）并回退官方窗口；可手动运行：java -jar "
+                    + runnableJar + " --installClient \"" + config.minecraftDir + "\"" + tail);
         }
 
         // 3. 补齐 libraries / assets（安装器可能没下全资源）

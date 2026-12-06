@@ -1,6 +1,7 @@
 package com.jwh.launcher.net;
 
 import com.jwh.launcher.config.ConfigManager;
+import com.jwh.launcher.config.LauncherConfig;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -56,6 +57,34 @@ public final class RoomCodeService {
         }
     }
 
+    /** 联机大厅列表里的一间房（服务端从不下发密码明文）。 */
+    public static final class RoomInfo {
+        public final String shortCode;
+        public final String player;
+        /** public / password */
+        public final String visibility;
+        public final int port;
+        public final long expires;
+
+        RoomInfo(String shortCode, String player, String visibility, int port, long expires) {
+            this.shortCode = shortCode == null ? "" : shortCode;
+            this.player = player == null ? "" : player;
+            this.visibility = visibility == null || visibility.isBlank() ? "public" : visibility;
+            this.port = port;
+            this.expires = expires;
+        }
+
+        /** 房主已经开局域网，房客可以真正连进去。 */
+        public boolean ready() {
+            return port > 0;
+        }
+
+        /** 非公开密码房：从列表进入要 4 位入房密码。 */
+        public boolean locked() {
+            return "password".equals(visibility);
+        }
+    }
+
     private static final Pattern SHORT_RE = Pattern.compile("^\\d{6}$");
 
     /** 发号请求在连接超时/瞬时 IO 错误时的尝试次数（首试 + 2 次重试），扛住单次丢包。 */
@@ -99,11 +128,25 @@ public final class RoomCodeService {
 
     // ---------------------------------------------------------------- 业务
 
-    /** 房主取号：服务器分配一个没被占用的短号和对应的合法完整码。 */
+    /** 房主取号：服务器分配一个没被占用的短号和对应的合法完整码（私密房，不进联机大厅）。 */
     public static Ticket alloc(String player) throws IOException, InterruptedException {
+        return alloc(player, "private", "");
+    }
+
+    /**
+     * 房主取号（带房间可见性）。
+     *
+     * @param visibility {@code private}（只靠房号加入，不进大厅）/ {@code public}（公开房）/
+     *                   {@code password}（非公开密码房，需 4 位入房密码）
+     * @param password   4 位数字入房密码，仅 {@code password} 房需要
+     */
+    public static Ticket alloc(String player, String visibility, String password)
+            throws IOException, InterruptedException {
         requireConfigured();
         JSONObject body = new JSONObject();
         body.put("player", player == null ? "" : player);
+        body.put("visibility", visibility == null || visibility.isBlank() ? "private" : visibility);
+        if (password != null && !password.isBlank()) body.put("password", password);
         JSONObject r = post("/api/alloc", body);
         String shortCode = r.optString("short", "");
         String code = r.optString("code", "");
@@ -188,6 +231,50 @@ public final class RoomCodeService {
             }
         }
         return new Target(normalized, port, player);
+    }
+
+    /**
+     * 拉取联机大厅房间列表：服务端只返回公开房与非公开密码房（私密房不在其中），
+     * 且永远不下发入房密码。
+     */
+    public static java.util.List<RoomInfo> rooms() throws IOException, InterruptedException {
+        if (!configured()) return java.util.List.of();
+        JSONObject r = get("/api/rooms?limit=120");
+        org.json.JSONArray arr = r.optJSONArray("rooms");
+        if (arr == null) return java.util.List.of();
+        java.util.List<RoomInfo> out = new java.util.ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String s = o.optString("short", "");
+            if (s.isBlank()) continue;
+            out.add(new RoomInfo(s, o.optString("player", ""),
+                    o.optString("visibility", "public"), o.optInt("port", 0),
+                    o.optLong("expires", 0)));
+        }
+        return out;
+    }
+
+    /**
+     * 从大厅列表进入房间：公开房直接放行，密码房由服务端校验 4 位入房密码。
+     *
+     * <p>与搜索框输入房号直进（{@link #target(String)}）的区别：列表点击必须带密码，
+     * 搜索框搜到的房号视为房主主动告知，直接解析、不再校验。</p>
+     */
+    public static Target enter(String shortCode, String password) throws IOException, InterruptedException {
+        if (!configured()) {
+            throw new IOException("发号服务已关闭（设置 → 联机房间号），无法从大厅进入房间。");
+        }
+        JSONObject body = new JSONObject();
+        body.put("short", shortCode == null ? "" : shortCode.trim());
+        body.put("password", password == null ? "" : password.trim());
+        JSONObject r = post("/api/enter", body);
+        String code = r.optString("code", "");
+        if (code.isBlank() || !Terracotta.isRoomComplete(code)) {
+            throw new IOException("这个房间的完整码无效，可能已被房主关闭。");
+        }
+        cachePut(shortCode, code);
+        return new Target(code, r.optInt("port", 0), r.optString("player", ""));
     }
 
     /** 释放短号（房主点「断开联机」时调用）。 */
@@ -299,20 +386,57 @@ public final class RoomCodeService {
     }
 
     private static JSONObject get(String path) throws IOException, InterruptedException {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path))
-                .timeout(Duration.ofSeconds(10))
-                .GET();
-        if (!token.isEmpty()) b.header("X-Token", token);
-        return send(b.build());
+        return call(path, null, true);
     }
 
     private static JSONObject post(String path, JSONObject body) throws IOException, InterruptedException {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path))
-                .timeout(Duration.ofSeconds(10))
-                .header("Content-Type", "application/json; charset=utf-8")
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
+        return call(path, body, false);
+    }
+
+    /**
+     * 按当前基址发一次请求；内置地址连不上时自动退回裸域反代。
+     *
+     * <p>子域解析、证书、单机故障都可能让 {@code room.jwhl.top} 暂时不可达。裸域
+     * {@code jwhl.top/api/*} 是同源反代，能顶上同一个后端，所以内置地址失败时退一次
+     * 就能把「拿不到短号」降级成「换条路拿短号」；回退成功后本次运行一直用它，避免
+     * 每个心跳都先撞一次超时。</p>
+     */
+    private static JSONObject call(String path, JSONObject body, boolean isGet)
+            throws IOException, InterruptedException {
+        String primary = base;
+        try {
+            return send(build(primary, path, body, isGet));
+        } catch (IOException e) {
+            String fb = LauncherConfig.FALLBACK_ROOM_SERVER;
+            // 只有"压根没拿到响应"才换路；服务端已经明确回了 403/500，换基址也没用。
+            boolean canFallback = !(e instanceof StatusException)
+                    && primary.equalsIgnoreCase(LauncherConfig.DEFAULT_ROOM_SERVER)
+                    && !fb.equalsIgnoreCase(primary);
+            if (!canFallback) {
+                throw e;
+            }
+            JSONObject r = send(build(fb, path, body, isGet));
+            base = fb;
+            return r;
+        }
+    }
+
+    private static HttpRequest build(String host, String path, JSONObject body, boolean isGet) {
+        String url = host + path;
+        HttpRequest.Builder b;
+        if (isGet) {
+            b = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(10))
+                    .GET();
+        } else {
+            b = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .POST(HttpRequest.BodyPublishers.ofString(
+                            body == null ? "{}" : body.toString(), StandardCharsets.UTF_8));
+        }
         if (!token.isEmpty()) b.header("X-Token", token);
-        return send(b.build());
+        return b.build();
     }
 
     private static JSONObject send(HttpRequest req) throws IOException, InterruptedException {
@@ -344,12 +468,19 @@ public final class RoomCodeService {
             String err = o.optString("error", "");
             if (r.statusCode() == 403) err = "发号服务拒绝访问，口令（Token）不对。";
             if (err.isBlank()) err = "发号服务返回 HTTP " + r.statusCode();
-            throw new IOException(err);
+            throw new StatusException(err);
         }
         if (!o.optBoolean("ok", false)) {
-            throw new IOException(o.optString("error", "发号服务返回失败。"));
+            throw new StatusException(o.optString("error", "发号服务返回失败。"));
         }
         return o;
+    }
+
+    /** 服务端明确回了错误（HTTP 非 2xx 或 ok=false）：换基址重试没有意义，直接上抛。 */
+    private static final class StatusException extends IOException {
+        StatusException(String msg) {
+            super(msg);
+        }
     }
 
     private static String describe(IOException e) {

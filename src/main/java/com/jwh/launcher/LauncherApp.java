@@ -248,6 +248,7 @@ public class LauncherApp extends Application {
     private DownloadView downloadView;
     private CommunityView communityView;
     private com.jwh.launcher.ui.MultiplayerRoomView multiplayerRoomView;
+    private com.jwh.launcher.ui.MultiplayerLobbyView multiplayerLobbyView;
     private LoginView loginView;
     private SkinsView skinsView;
     private SettingsView settingsView;
@@ -266,6 +267,12 @@ public class LauncherApp extends Application {
     @Override
     public void start(Stage stage) {
         this.stage = stage;
+        // 自更新脚本收尾后可能残留（cmd 正在读取 bat 时无法自删）：启动时顺手清掉。
+        try {
+            java.nio.file.Files.deleteIfExists(appDir().resolve("jwh-update.bat"));
+            java.nio.file.Files.deleteIfExists(appDir().resolve("jwh-update.vbs"));
+        } catch (Exception ignored) {
+        }
         // 加载页先顶上：这里立刻返回，让 JavaFX 先把加载页画出来，
         // 再照下面的加载项一项一项往下做——玩家看到的第一帧是加载页而不是白屏/未响应。
         com.jwh.launcher.ui.Splash.show();
@@ -1254,14 +1261,33 @@ public class LauncherApp extends Application {
         }
     }
 
-    /** 主页「多人游戏」：已有房主/房客会话则直接进房间内页；无会话才弹创建/加入两栏窗。 */
+    /** 主页「联机大厅」：已有房主/房客会话则直接回房间内页；没有会话就进大厅列表页。 */
     public void showMultiplayer() {
+        if (!com.jwh.launcher.net.RelayService.supported()) {
+            com.jwh.launcher.ui.MultiplayerDialog.notSupported();
+            return;
+        }
         com.jwh.launcher.net.RelayService.State s = com.jwh.launcher.net.RelayService.state();
         if (s != null && (s.isHost() || s.isGuest())) {
             showMultiplayerRoom();
             return;
         }
-        com.jwh.launcher.ui.MultiplayerDialog.show(this, homeView);
+        showMultiplayerLobby();
+    }
+
+    /**
+     * 切换到联机大厅（内置页面）：公开房 / 非公开密码房两列卡片、房号搜索、创建房间。
+     * 取代原来的「创建房间 / 加入房间」两栏弹窗。
+     */
+    public void showMultiplayerLobby() {
+        exitSub();
+        hideFullPage();
+        if (multiplayerLobbyView == null) {
+            multiplayerLobbyView = new com.jwh.launcher.ui.MultiplayerLobbyView(this, homeView);
+        }
+        setContent(multiplayerLobbyView.root());
+        multiplayerLobbyView.refresh();
+        setStatus("联机大厅");
     }
 
     /**
@@ -1276,7 +1302,7 @@ public class LauncherApp extends Application {
         }
         setContent(multiplayerRoomView.root());
         multiplayerRoomView.refresh();
-        setStatus("多人游戏");
+        setStatus("联机大厅");
     }
 
     /**

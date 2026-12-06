@@ -38,6 +38,11 @@ public final class InstallerPatcher {
 
     private static final String TARGET_CLASS = "net/minecraftforge/installer/DownloadUtils.class";
 
+    /** 官方安装器带 JAR 签名；改写过的条目会让签名校验失败，必须连同摘要一起剥掉。 */
+    private static final java.util.regex.Pattern SIGNATURE_FILE = java.util.regex.Pattern.compile(
+            "^META-INF/(?:[^/]+\\.(?:SF|RSA|DSA|EC)|SIG-[^/]+)$",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
     private InstallerPatcher() {
     }
 
@@ -54,12 +59,13 @@ public final class InstallerPatcher {
             Path patched = installerJar.resolveSibling(
                     installerJar.getFileName().toString().replaceAll("\\.jar$", "") + "-jwhpatched.jar");
 
-            // 幂等复用：副本已存在、体积正常、不比原包旧，且仍是合法 zip。
+            // 幂等复用：副本已存在、体积正常、不比原包旧，且已是「去签名」的合法补丁包。
+            // 旧版本补丁保留了 .SF/.RSA（会导致 SHA-384 digest error），这里判不过会自动重做。
             if (Files.isRegularFile(patched)
                     && Files.size(patched) > 100_000L
                     && Files.getLastModifiedTime(patched).toMillis()
                             >= Files.getLastModifiedTime(installerJar).toMillis()
-                    && isValidZip(patched)) {
+                    && isPatchedUsable(patched)) {
                 return patched;
             }
 
@@ -79,9 +85,15 @@ public final class InstallerPatcher {
                 }
             }, 0);
             entries.put(TARGET_CLASS, cw.toByteArray());
+            // 改了字节就必须去掉签名：否则 JVM 抛 SecurityException: SHA-384 digest error，
+            // 安装器在创建窗口之前就退出（表现为"装 Forge 没反应/失败"）。
+            byte[] mf = entries.get("META-INF/MANIFEST.MF");
+            if (mf != null) {
+                entries.put("META-INF/MANIFEST.MF", stripDigests(mf));
+            }
 
             writeEntries(patched, entries);
-            if (!isValidZip(patched)) {
+            if (!isPatchedUsable(patched)) {
                 Files.deleteIfExists(patched);
                 return installerJar;
             }
@@ -98,12 +110,69 @@ public final class InstallerPatcher {
             Enumeration<? extends ZipEntry> en = zf.entries();
             while (en.hasMoreElements()) {
                 ZipEntry e = en.nextElement();
+                // 签名块（.SF/.RSA/.DSA/.EC）一律丢弃：类被改写过，原签名必然对不上。
+                if (SIGNATURE_FILE.matcher(e.getName()).matches()) continue;
                 try (InputStream s = zf.getInputStream(e)) {
                     entries.put(e.getName(), s.readAllBytes());
                 }
             }
         }
         return entries;
+    }
+
+    /** 去掉清单里的摘要属性（*-Digest / Digest-Manifest 等），避免残留自校验信息。 */
+    private static byte[] stripDigests(byte[] manifest) {
+        String text = new String(manifest, java.nio.charset.StandardCharsets.UTF_8);
+        String[] lines = text.split("\r\n|\n|\r", -1);
+        StringBuilder sb = new StringBuilder();
+        boolean skip = false;
+        for (String line : lines) {
+            if (line.startsWith(" ") || line.startsWith("\t")) { // 属性续行
+                if (!skip) sb.append(line).append("\r\n");
+                continue;
+            }
+            skip = false;
+            String t = line.trim();
+            if (t.isEmpty()) {
+                sb.append("\r\n");
+                continue;
+            }
+            int colon = t.indexOf(':');
+            String key = colon > 0 ? t.substring(0, colon).trim().toLowerCase(java.util.Locale.ROOT) : "";
+            if (key.endsWith("-digest") || key.equals("digest-manifest")
+                    || key.equals("digest-manifest-main-attributes")) {
+                skip = true;
+                continue;
+            }
+            sb.append(line).append("\r\n");
+        }
+        return sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** 补丁包是否可用：合法 zip、没有签名块、清单里没有残留摘要。 */
+    private static boolean isPatchedUsable(Path p) {
+        try (ZipFile zf = new ZipFile(p.toFile())) {
+            boolean hasEntry = false;
+            boolean hasTarget = false;
+            String manifest = null;
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                hasEntry = true;
+                String n = e.getName();
+                if (SIGNATURE_FILE.matcher(n).matches()) return false;
+                if (TARGET_CLASS.equals(n)) hasTarget = true;
+                if ("META-INF/MANIFEST.MF".equalsIgnoreCase(n)) {
+                    try (InputStream s = zf.getInputStream(e)) {
+                        manifest = new String(s.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                    }
+                }
+            }
+            if (!hasEntry || !hasTarget || manifest == null) return false;
+            return !manifest.toLowerCase(java.util.Locale.ROOT).contains("-digest");
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static void writeEntries(Path out, Map<String, byte[]> entries) throws Exception {
@@ -113,14 +182,6 @@ public final class InstallerPatcher {
                 zo.write(e.getValue());
                 zo.closeEntry();
             }
-        }
-    }
-
-    private static boolean isValidZip(Path p) {
-        try (ZipFile zf = new ZipFile(p.toFile())) {
-            return zf.entries().hasMoreElements();
-        } catch (Exception e) {
-            return false;
         }
     }
 

@@ -484,6 +484,11 @@ public class Updater {
 
     /** 该层关键文件是否都已在外置目录就位；无外置根（直跑/开发态）时不强制判定。 */
     private boolean keyFilesPresent(LayerInfo layer) {
+        // relay / terracotta 只随 Windows 版分发，其它平台无需补齐，直接视为已就位。
+        if (("relay".equals(layer.name()) || "terracotta".equals(layer.name()))
+                && !com.jwh.launcher.util.OSUtil.isWindows()) {
+            return true;
+        }
         Path root = resourcesRoot();
         if (!Files.isDirectory(root)) return false;
         if ("music".equals(layer.name())) {
@@ -916,7 +921,31 @@ public class Updater {
     private void launchJarUpdateScript(String version, Path tmp, Path mainJar) throws IOException {
         Path script = appDir.resolve("jwh-update.bat");
         Files.writeString(script, buildJarBat(version), StandardCharsets.UTF_8);
-        new ProcessBuilder("cmd.exe", "/c", "start", "", "/min", script.toAbsolutePath().toString()).start();
+        launchHiddenBat(script);
+    }
+
+    /**
+     * 以「完全无窗口」方式运行更新脚本。
+     *
+     * <p>旧实现是 {@code cmd /c start /min jwh-update.bat}：{@code /min} 只是最小化，
+     * 控制台窗口仍然真实存在，所以更新时会闪出黑窗、脚本收尾时窗口还会滞留。
+     * 这里改为生成一个只做「隐藏运行」的 VBS，用 GUI 子系统的 wscript.exe 启动：
+     * {@code Run(..., 0, False)} 的窗口样式 0 = 隐藏，父进程也不会附加任何控制台。
+     * VBS 内容全部为 ASCII，路径在运行时从脚本自身位置取，中文安装目录同样可用。</p>
+     */
+    private static void launchHiddenBat(Path bat) throws IOException {
+        Path vbs = bat.resolveSibling("jwh-update.vbs");
+        String text = "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n"
+                + "Set sh = CreateObject(\"WScript.Shell\")\r\n"
+                + "dir = fso.GetParentFolderName(WScript.ScriptFullName)\r\n"
+                + "sh.CurrentDirectory = dir\r\n"
+                + "q = Chr(34)\r\n"
+                + "sh.Run \"cmd.exe /c \" & q & q & dir & \"\\jwh-update.bat\" & q & q, 0, False\r\n";
+        Files.writeString(vbs, text, StandardCharsets.US_ASCII);
+        String sys = System.getenv("SystemRoot");
+        if (sys == null || sys.isBlank()) sys = "C:\\Windows";
+        new ProcessBuilder(sys + "\\System32\\wscript.exe", "//nologo",
+                vbs.toAbsolutePath().toString()).start();
     }
 
     /** 生成 jar 增量替换脚本文本（抽成静态方法便于离线审查路径与命令，不启动进程）。 */
@@ -939,12 +968,12 @@ public class Updater {
                 + "  copy /y /b \"" + relPrev + "\" \"" + relJar + "\" >> \"%TEMP%\\jwh-update.log\" 2>&1\r\n"
                 + "  rd /s /q \".jwh-update\" >> \"%TEMP%\\jwh-update.log\" 2>&1\r\n"
                 + "  start \"\" \"JWH-Launcher.exe\"\r\n"
-                + "  del \"%~f0\"\r\n"
+                + "  del /f /q \"%~dp0jwh-update.vbs\" >nul 2>&1\r\n"
                 + "  exit /b 1\r\n"
                 + ")\r\n"
                 + "rd /s /q \".jwh-update\" >> \"%TEMP%\\jwh-update.log\" 2>&1\r\n"
                 + "start \"\" \"JWH-Launcher.exe\"\r\n"
-                + "del \"%~f0\"\r\n"
+                + "del /f /q \"%~dp0jwh-update.vbs\" >nul 2>&1\r\n"
                 + "exit /b 0\r\n";
     }
 
@@ -952,7 +981,7 @@ public class Updater {
     private void launchFullUpdateScript(String version, Path extract) throws IOException {
         Path script = appDir.resolve("jwh-update.bat");
         Files.writeString(script, buildFullBat(version), StandardCharsets.UTF_8);
-        new ProcessBuilder("cmd.exe", "/c", "start", "", "/min", script.toAbsolutePath().toString()).start();
+        launchHiddenBat(script);
     }
 
     /** 生成全量覆盖脚本文本（抽成静态方法便于离线审查）。 */
@@ -967,7 +996,7 @@ public class Updater {
                 + "xcopy /e /y /q /h \".jwh-update\\extract-" + version + "\\*\" \".\" >> \"%TEMP%\\jwh-update.log\" 2>&1\r\n"
                 + "rd /s /q \".jwh-update\" >> \"%TEMP%\\jwh-update.log\" 2>&1\r\n"
                 + "start \"\" \"JWH-Launcher.exe\"\r\n"
-                + "del \"%~f0\"\r\n"
+                + "del /f /q \"%~dp0jwh-update.vbs\" >nul 2>&1\r\n"
                 + "exit /b 0\r\n";
     }
 

@@ -169,6 +169,11 @@ public class GameLauncher {
         }
     }
 
+    /** 是否 NeoForge 21.9+ 新启动架构（mainClass = net.neoforged.fml.startup.*，纯 classpath 直启）。 */
+    private static boolean isStartupNeoForge(JSONObject v) {
+        return v != null && v.optString("mainClass", "").startsWith("net.neoforged.fml.startup.");
+    }
+
     /** 直达服务器（多人游戏）用：本线程本次组装是否带 quickPlay，影响 version.json 里 rules 的 features 判定。 */
     private final ThreadLocal<Boolean> quickPlayActive = ThreadLocal.withInitial(() -> false);
 
@@ -203,7 +208,9 @@ public class GameLauncher {
         // NeoForge 1.21+（inheritsFrom 1.21+，version.json 无自带库/jvm）走官方 bootstraplauncher
         // 内置清单 JPMS 结构；1.20.2 及更早（version.json 自带依赖库与完整 jvm 模块参数）走下方
         // version.json 驱动的老模块模式，避免误用 21.x 内置库清单造成跨版本错配。
-        if (versionId.startsWith("neoforge-") && isModernNeoForge(v)) {
+        // NeoForge 21.9+ 换了启动架构（mainClass = net.neoforged.fml.startup.*）：版本 json 自带
+        // 完整 mainClass/arguments/libraries，classpath 直启，不再走 BootstrapLauncher 模块模式。
+        if (versionId.startsWith("neoforge-") && isModernNeoForge(v) && !isStartupNeoForge(v)) {
             return buildNeoForgeCommand(versionId, account, javaExe, skin, quickPlay);
         }
 

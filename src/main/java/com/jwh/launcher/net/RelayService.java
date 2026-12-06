@@ -205,16 +205,20 @@ public final class RelayService {
     /** 中继节点：优先线上列表（换节点不用重新发版），拉不到用兜底。 */
     private static List<String> nodes() {
         List<String> list = new ArrayList<>();
-        try {
-            String txt = com.jwh.launcher.util.Http.getText("https://jwhl.top/api/nodes");
-            org.json.JSONArray arr = new org.json.JSONArray(txt);
-            for (int i = 0; i < arr.length(); i++) {
-                org.json.JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                String u = o.optString("url", "");
-                if (!u.isBlank()) list.add(u);
+        // 发号子域优先，拉空再退回裸域反代（同一份列表），最后才用内置兜底。
+        for (String url : new String[]{"https://room.jwhl.top/api/nodes", "https://jwhl.top/api/nodes"}) {
+            try {
+                String txt = com.jwh.launcher.util.Http.getText(url);
+                org.json.JSONArray arr = new org.json.JSONArray(txt);
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String u = o.optString("url", "");
+                    if (!u.isBlank()) list.add(u);
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
+            if (!list.isEmpty()) break;
         }
         if (list.isEmpty()) {
             for (String s : FALLBACK_NODES) list.add(s);

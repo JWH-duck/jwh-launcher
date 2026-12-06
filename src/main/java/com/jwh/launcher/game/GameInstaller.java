@@ -251,25 +251,37 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
             throw new IOException("缺少基础版本 " + mcVersion + "，请先在下载中心下载/安装该游戏版本");
         }
 
-        // === 1. 获取官方 win_args（installer.jar 内 data/win_args.txt） ===
+        // === 1. 获取官方安装器 ===
         String winArgs = null;
         Path inst = config.minecraftPath().resolve("jwh-cache")
                 .resolve("neoforge-" + loaderVersion + "-installer.jar");
+        boolean haveInstaller;
         if (!com.jwh.launcher.download.ArtifactProbe.check(inst,
                 com.jwh.launcher.download.ArtifactProbe.Kind.INSTALLER, -1).ok()) {
             if (listener != null) listener.onProgress("下载 NeoForge 安装器", 0, 1);
             String rel = "net/neoforged/neoforge/" + loaderVersion + "/neoforge-" + loaderVersion + "-installer.jar";
             // 统一入口：BMCL 该路径对部分版本回 404 HTML，会被结构校验当场识破并自动切官方 maven
-            boolean ok = com.jwh.launcher.download.Downloader.fetch(inst, -1,
+            haveInstaller = com.jwh.launcher.download.Downloader.fetch(inst, -1,
                     com.jwh.launcher.download.ArtifactProbe.Kind.INSTALLER,
                     "neoforge-installer", null,
                     com.jwh.launcher.download.Downloader.Policy.of(180, 300),
                     "https://bmclapi2.bangbang93.com/maven/" + rel,
                     "https://maven.neoforged.net/releases/" + rel);
-            if (ok) winArgs = readWinArgsFromJar(inst);
         } else {
-            winArgs = readWinArgsFromJar(inst);
+            haveInstaller = true;
         }
+
+        // NeoForge 21.9+ 换了启动架构：安装器内 version.json 的 mainClass 为
+        // net.neoforged.fml.startup.Client，win_args 用标准 -classpath（库列表在下一行）、
+        // 既没有 -p 模块路径也没有 -DlegacyClassPath，公开 maven 也不再发布 -client.jar。
+        // 旧解析路径必然抛出「库清单解析失败」，导致装完安装器就再无任何下载。这类版本改走
+        // 官方 version.json + 镜像下载依赖 + installertools 本机生成 MC 补丁层的新流水线。
+        if (haveInstaller && isStartupInstaller(inst)) {
+            installNeoForgeStartup(mcVersion, loaderVersion, inst, vd, jsonPath, listener);
+            return;
+        }
+
+        if (haveInstaller) winArgs = readWinArgsFromJar(inst);
 
         // === 2. 解析清单（win_args 优先，内置 21.1.264 兜底） ===
         List<String> lcpRels, moduleRels, nativesRels;
@@ -438,6 +450,347 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
                 }
             }
         }
+    }
+
+    // ============ NeoForge 21.9+（net.neoforged.fml.startup 新启动架构） ============
+
+    /** 安装器是否属于新启动架构：jar 内 version.json 的主类为 net.neoforged.fml.startup.*。 */
+    private static boolean isStartupInstaller(Path installer) {
+        try {
+            JSONObject v = new JSONObject(readZipText(installer, "version.json"));
+            return v.optString("mainClass", "").startsWith("net.neoforged.fml.startup.");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** 读取 zip 内指定条目的文本（允许条目带目录前缀）。 */
+    private static String readZipText(Path zip, String name) throws IOException {
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(zip.toFile())) {
+            ZipEntry hit = zf.getEntry(name);
+            if (hit == null) {
+                Enumeration<? extends ZipEntry> en = zf.entries();
+                while (en.hasMoreElements()) {
+                    ZipEntry e = en.nextElement();
+                    if (!e.isDirectory() && e.getName().endsWith("/" + name)) { hit = e; break; }
+                }
+            }
+            if (hit == null) throw new IOException("安装器内缺少 " + name);
+            try (InputStream in = zf.getInputStream(hit)) {
+                return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            }
+        }
+    }
+
+    /** 取库的 maven 相对路径（downloads.artifact.path；缺失时按坐标拼）。 */
+    private static String artifactRel(JSONObject lib) {
+        if (lib == null) return null;
+        JSONObject dl = Json.optObj(lib, "downloads");
+        JSONObject art = dl == null ? null : Json.optObj(dl, "artifact");
+        String p = art == null ? "" : art.optString("path", "");
+        if (!p.isBlank()) return p.startsWith("libraries/") ? p.substring("libraries/".length()) : p;
+        String name = lib.optString("name", "");
+        String[] parts = name.split(":");
+        if (parts.length < 3) return null;
+        String ver = parts[2];
+        String classifier = "";
+        String ext = "jar";
+        if (parts.length > 3) {
+            String extra = parts[3];
+            int at = extra.indexOf('@');
+            if (at >= 0) {
+                ext = extra.substring(at + 1);
+                classifier = "-" + extra.substring(0, at);
+            } else {
+                classifier = "-" + extra;
+            }
+        }
+        String file = parts[1] + "-" + ver + classifier + "." + ext;
+        return parts[0].replace('.', '/') + "/" + parts[1] + "/" + ver + "/" + file;
+    }
+
+    /** 在安装器 install_profile 的 libraries 里按坐标前缀查找。 */
+    private static JSONObject findProfileLib(JSONObject profile, String prefix) {
+        JSONArray libs = Json.optArr(profile, "libraries");
+        if (libs == null) return null;
+        for (int i = 0; i < libs.length(); i++) {
+            JSONObject l = libs.optJSONObject(i);
+            if (l != null && l.optString("name", "").startsWith(prefix)) return l;
+        }
+        return null;
+    }
+
+    /**
+     * NeoForge 21.9+ 安装：官方 installer 的 version.json 就是完整客户端清单（主类、arguments、
+     * libraries 全都有），依赖走 BMCLAPI 镜像；公开 maven 已不再发布 neoforge-&lt;ver&gt;-client.jar，
+     * MC 补丁层改由官方 installertools 在本机生成（原版 client.jar 去混淆 + 应用 binpatch）。
+     */
+    private void installNeoForgeStartup(String mcVersion, String loaderVersion, Path installer,
+                                        Path vd, Path jsonPath, InstallListener listener) throws Exception {
+        String id = "neoforge-" + loaderVersion;
+        JSONObject versionJson = new JSONObject(readZipText(installer, "version.json"));
+        JSONObject profile = new JSONObject(readZipText(installer, "install_profile.json"));
+
+        // 依赖库 = version.json 的 libraries ∪ install_profile 里的 universal（NeoForge 本体）
+        // 与 lwjgl（客户端渲染必需）；installertools / neoform mappings 只用于本机补丁，不进 classpath。
+        // 官方 installer 装出来的版本 json 之所以能启动，就是因为把这些库合并进了 libraries，
+        // 这里必须同样并入（否则 classpath 上没有 NeoForge 类，FML 找不到 neoforge 模块）。
+        java.util.LinkedHashSet<String> rels = new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<String> libNames = new java.util.LinkedHashSet<>();
+        JSONArray vLibs = Json.optArr(versionJson, "libraries");
+        if (vLibs == null) {
+            vLibs = new JSONArray();
+            versionJson.put("libraries", vLibs);
+        }
+        for (int i = 0; i < vLibs.length(); i++) {
+            JSONObject l = vLibs.optJSONObject(i);
+            if (l != null) libNames.add(l.optString("name", ""));
+            String rel = artifactRel(l);
+            if (rel != null && !rel.isBlank()) rels.add(rel);
+        }
+        JSONArray pLibs = Json.optArr(profile, "libraries");
+        if (pLibs != null) {
+            for (int i = 0; i < pLibs.length(); i++) {
+                JSONObject l = pLibs.optJSONObject(i);
+                if (l == null) continue;
+                String n = l.optString("name", "");
+                if (n.startsWith("net.neoforged.installertools:") || n.startsWith("net.neoforged:neoform:")) continue;
+                String rel = artifactRel(l);
+                if (rel != null && !rel.isBlank()) rels.add(rel);
+                if (!n.isBlank() && libNames.add(n)) vLibs.put(l);
+            }
+        }
+        // 合并后的清单落盘：启动器按普通加载器版本（inheritsFrom 基础版本）合并 classpath 启动。
+        Files.writeString(jsonPath, versionJson.toString(2), StandardCharsets.UTF_8);
+
+        List<DownloadManager.Task> tasks = new ArrayList<>();
+        for (String rel : rels) {
+            if (!platformNeeded(rel)) continue;
+            tasks.add(mavenTask(rel));
+        }
+        runTasks(tasks, "下载 NeoForge 依赖库", listener, 8);
+
+        Path patched = vd.resolve(id + ".jar");
+        if (!isPatchedClientReady(patched)) {
+            buildPatchedClient(mcVersion, loaderVersion, installer, profile, patched, listener);
+        } else if (listener != null) {
+            listener.onProgress("MC 补丁层已就绪", 1, 1);
+        }
+        if (!isPatchedClientReady(patched)) {
+            throw new IOException("NeoForge " + loaderVersion + " 的客户端补丁层生成失败，请重试或换用其他版本");
+        }
+    }
+
+    /** 补丁层是否可用：体积足够且清单带 Minecraft-Dists（FML 校验该属性，缺失会拒绝启动）。 */
+    private static boolean isPatchedClientReady(Path jar) {
+        if (jar == null || !Files.isRegularFile(jar)) return false;
+        try {
+            if (Files.size(jar) < 20_000_000L) return false;
+            try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(jar.toFile())) {
+                ZipEntry mf = zf.getEntry("META-INF/MANIFEST.MF");
+                if (mf == null) return false;
+                try (InputStream in = zf.getInputStream(mf)) {
+                    String txt = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    return txt.contains("Minecraft-Dists");
+                }
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 用官方 installertools 生成客户端补丁层（去混淆 + binpatch），并补上 FML 要求的清单属性。 */
+    private void buildPatchedClient(String mcVersion, String loaderVersion, Path installer,
+                                    JSONObject profile, Path out, InstallListener listener) throws Exception {
+        Path baseDir = config.versionsPath().resolve(mcVersion);
+        Path mcJar = baseDir.resolve(mcVersion + ".jar");
+        if (!Files.isRegularFile(mcJar)) {
+            throw new IOException("缺少基础版本主程序 " + mcVersion + ".jar，请先安装该游戏版本");
+        }
+        Path cache = config.minecraftPath().resolve("jwh-cache");
+        Files.createDirectories(cache);
+
+        // 1) installertools（官方补丁工具，BMCLAPI 镜像）
+        JSONObject itLib = findProfileLib(profile, "net.neoforged.installertools:installertools");
+        String itRel = itLib == null
+                ? "net/neoforged/installertools/installertools/4.0.6/installertools-4.0.6-fatjar.jar"
+                : artifactRel(itLib);
+        Path itJar = config.librariesPath().resolve(itRel.replace('/', java.io.File.separatorChar));
+        if (!Files.isRegularFile(itJar) || Files.size(itJar) < 100_000) {
+            if (listener != null) listener.onProgress("下载 NeoForge 补丁工具", 0, 1);
+            boolean ok = com.jwh.launcher.download.Downloader.fetch(itJar, -1,
+                    com.jwh.launcher.download.ArtifactProbe.Kind.JAR, "neoforge-installertools", null,
+                    com.jwh.launcher.download.Downloader.Policy.of(60, 180),
+                    "https://bmclapi2.bangbang93.com/maven/" + itRel,
+                    "https://maven.neoforged.net/releases/" + itRel);
+            if (!ok) throw new IOException("NeoForge 补丁工具 installertools 下载失败（镜像不可用）");
+        }
+
+        // 2) 官方混淆映射（client.txt，来自 Mojang 版本清单的 client_mappings）
+        String mojUrl = null;
+        long mojSize = -1;
+        try {
+            JSONObject baseJson = new JSONObject(Files.readString(
+                    baseDir.resolve(mcVersion + ".json"), StandardCharsets.UTF_8));
+            JSONObject cm = Json.optObj(Json.optObj(baseJson, "downloads"), "client_mappings");
+            if (cm != null) {
+                mojUrl = cm.optString("url", "");
+                mojSize = cm.optLong("size", -1);
+            }
+        } catch (Exception ignored) {
+        }
+        if (mojUrl == null || mojUrl.isBlank()) {
+            throw new IOException("基础版本 " + mcVersion + " 缺少 client_mappings（官方映射），无法生成 NeoForge 补丁层");
+        }
+        Path mojMaps = cache.resolve("neoforge-" + mcVersion + "-client-mappings.txt");
+        if (!Files.isRegularFile(mojMaps) || Files.size(mojMaps) < 1_000_000L) {
+            if (listener != null) listener.onProgress("下载官方混淆映射", 0, 1);
+            boolean ok = com.jwh.launcher.download.Downloader.fetch(mojMaps, mojSize,
+                    com.jwh.launcher.download.ArtifactProbe.Kind.BINARY, "client-mappings", null,
+                    com.jwh.launcher.download.Downloader.Policy.of(60, 240), mojUrl);
+            if (!ok || Files.size(mojMaps) < 1_000_000L) {
+                throw new IOException("官方混淆映射下载失败（piston-data 不可达）");
+            }
+        }
+
+        // 3) NeoForm 映射（tsrg.lzma，install_profile 内声明）
+        JSONObject neoLib = findProfileLib(profile, "net.neoforged:neoform:");
+        String tsrgRel = neoLib == null ? null : artifactRel(neoLib);
+        if (tsrgRel == null) throw new IOException("安装器内缺少 NeoForm 映射声明");
+        Path tsrg = config.librariesPath().resolve(tsrgRel.replace('/', java.io.File.separatorChar));
+        if (!Files.isRegularFile(tsrg) || Files.size(tsrg) < 100_000) {
+            if (listener != null) listener.onProgress("下载 NeoForm 映射", 0, 1);
+            boolean ok = com.jwh.launcher.download.Downloader.fetch(tsrg, -1,
+                    com.jwh.launcher.download.ArtifactProbe.Kind.BINARY, "neoform-mappings", null,
+                    com.jwh.launcher.download.Downloader.Policy.of(60, 180),
+                    "https://bmclapi2.bangbang93.com/maven/" + tsrgRel,
+                    "https://maven.neoforged.net/releases/" + tsrgRel);
+            if (!ok) throw new IOException("NeoForm 映射下载失败（镜像不可用）");
+        }
+
+        // 4) 补丁包 data/client.lzma（安装器内自带）
+        Path patches = cache.resolve("neoforge-" + loaderVersion + "-client-patches.lzma");
+        if (!Files.isRegularFile(patches) || Files.size(patches) < 100_000) {
+            try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(installer.toFile())) {
+                ZipEntry e = zf.getEntry("data/client.lzma");
+                if (e == null) {
+                    Enumeration<? extends ZipEntry> en = zf.entries();
+                    while (en.hasMoreElements()) {
+                        ZipEntry c = en.nextElement();
+                        if (!c.isDirectory() && c.getName().endsWith("data/client.lzma")) { e = c; break; }
+                    }
+                }
+                if (e == null) throw new IOException("安装器内缺少 data/client.lzma 补丁包");
+                try (InputStream in = zf.getInputStream(e)) {
+                    Files.copy(in, patches, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+
+        // 5) 跑官方补丁任务
+        Path javaExe = resolveInstallJava();
+        Path tmp = out.resolveSibling(out.getFileName() + ".part");
+        Files.deleteIfExists(tmp);
+        if (listener != null) listener.onProgress("生成 MC 补丁层（官方 installertools）", 0, 0);
+        List<String> cmd = new ArrayList<>(List.of(
+                javaExe.toString(), "-jar", itJar.toString(),
+                "--task", "PROCESS_MINECRAFT_JAR",
+                "--input", mcJar.toString(),
+                "--input-mappings", mojMaps.toString(),
+                "--output", tmp.toString(),
+                "--extract-libraries-to", config.librariesPath().toString(),
+                "--neoform-data", tsrg.toString(),
+                "--apply-patches", patches.toString()));
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.redirectErrorStream(true);
+        Process proc = pb.start();
+        StringBuilder tail = new StringBuilder();
+        Thread reader = new Thread(() -> {
+            try (var br = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    synchronized (tail) {
+                        tail.append(line).append('\n');
+                        if (tail.length() > 8000) tail.delete(0, tail.length() - 4000);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }, "jwh-neoforge-patch");
+        reader.setDaemon(true);
+        reader.start();
+        boolean done = proc.waitFor(600, java.util.concurrent.TimeUnit.SECONDS);
+        if (!done) {
+            proc.destroyForcibly();
+            throw new IOException("生成 NeoForge 补丁层超时（600 秒），已中止");
+        }
+        reader.join(3000);
+        if (proc.exitValue() != 0 || !Files.isRegularFile(tmp)) {
+            String detail = tail.toString().trim();
+            if (detail.length() > 400) detail = detail.substring(detail.length() - 400);
+            throw new IOException("官方补丁工具执行失败（exit=" + proc.exitValue() + "）：" + detail);
+        }
+
+        // 6) 补 Minecraft-Dists 清单属性（FML 用它识别客户端产物，缺失会直接拒绝启动）
+        stampClientManifest(tmp, mcVersion);
+        Files.move(tmp, out, StandardCopyOption.REPLACE_EXISTING);
+        if (listener != null) listener.onProgress("MC 补丁层生成完成", 1, 1);
+    }
+
+    /** 重写 jar 清单，写入 FML 必需的 Minecraft-Dists / Minecraft-Version。 */
+    private static void stampClientManifest(Path jar, String mcVersion) throws IOException {
+        Path tmp = jar.resolveSibling(jar.getFileName() + ".mf");
+        String mf = "Manifest-Version: 1.0\r\n"
+                + "Minecraft-Dists: client\r\n"
+                + "Minecraft-Version: " + (mcVersion == null ? "unknown" : mcVersion) + "\r\n\r\n";
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(jar.toFile());
+             java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(
+                     new java.io.BufferedOutputStream(Files.newOutputStream(tmp)))) {
+            boolean wroteMf = false;
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                String name = e.getName();
+                if (name.equalsIgnoreCase("META-INF/MANIFEST.MF")) {
+                    out.putNextEntry(new ZipEntry("META-INF/MANIFEST.MF"));
+                    out.write(mf.getBytes(StandardCharsets.UTF_8));
+                    out.closeEntry();
+                    wroteMf = true;
+                    continue;
+                }
+                // 旧签名在改动清单后必然失效，直接丢弃
+                if (name.startsWith("META-INF/") && (name.endsWith(".SF") || name.endsWith(".RSA")
+                        || name.endsWith(".DSA"))) {
+                    continue;
+                }
+                out.putNextEntry(new ZipEntry(name));
+                try (InputStream in = zf.getInputStream(e)) {
+                    in.transferTo(out);
+                }
+                out.closeEntry();
+            }
+            if (!wroteMf) {
+                out.putNextEntry(new ZipEntry("META-INF/MANIFEST.MF"));
+                out.write(mf.getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+        }
+        Files.move(tmp, jar, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** 安装期使用的 Java：优先 21+（installertools 需要），否则取本机最高版本。 */
+    private static Path resolveInstallJava() {
+        try {
+            List<JavaFinder.JavaRuntime> all = JavaFinder.find();
+            for (JavaFinder.JavaRuntime r : all) {
+                if (r.javaExe() != null && r.major() >= 21) return r.javaExe();
+            }
+            if (!all.isEmpty() && all.get(0).javaExe() != null) return all.get(0).javaExe();
+        } catch (Exception ignored) {
+        }
+        return Path.of(System.getProperty("java.home"), "bin",
+                OSUtil.isWindows() ? "java.exe" : "java");
     }
 
     /** 内置 21.1.264 模块路径（win_args 不可用时的回退清单）。 */
