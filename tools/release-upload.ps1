@@ -233,6 +233,21 @@ function Upload-Attachment([string]$file) {
     return $obj.browser_download_url
 }
 
+# 上传前先清掉同名旧 manifest：Gitee 的 releases/download/<tag>/<file> 在同一个 Release
+# 存在多个同名附件时会固定指向其中一个（实测指向最早上传的那个）。不删旧清单的话，
+# 客户端读到的永远是上一版的 version，与本机版本相同就判定「已是最新」，更新窗永远不弹。
+try {
+    $existing = Invoke-RestMethod -Uri "$apiBase/releases/$releaseId/attach_files?access_token=$GiteeToken&per_page=100" -TimeoutSec 60
+    foreach ($f in @($existing)) {
+        if ($f -and $f.name -eq 'manifest.json') {
+            Invoke-RestMethod -Uri "$apiBase/releases/$releaseId/attach_files/$($f.id)?access_token=$GiteeToken" -Method Delete -TimeoutSec 60 | Out-Null
+            Write-Output "  prune old manifest attachment id=$($f.id)"
+        }
+    }
+} catch {
+    Write-Output "  WARN 清理旧 manifest 失败（不影响本次上传）：$($_.Exception.Message)"
+}
+
 Write-Output "==> 上传附件到 Release latest"
 $uploaded = @()
 
