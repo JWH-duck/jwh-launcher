@@ -61,6 +61,11 @@ public final class MultiplayerView {
         return activeShort;
     }
 
+    /** 是否还记着一次联机的房间码（房主的 6 位短号或房客的完整码）。 */
+    public static boolean hasRememberedRoom() {
+        return !activeShort.isEmpty() || !expectedCode.isEmpty();
+    }
+
     private static boolean guestAutoLaunched;
     private static String lastRoom = "";
     /** 弹窗关闭回调：房主进入 host 态切到内置房间页时由 render 触发。 */
@@ -262,14 +267,20 @@ public final class MultiplayerView {
     }
 
     static void stopHost() {
-        RoomCodeService.release(activeShort);
+        // 发号服务的释放请求是同步 HTTP，不能压在 JavaFX 事件线程上，否则界面会定住几秒。
+        RoomCodeService.releaseAsync(activeShort);
         RelayService.idle();
         guestAutoLaunched = false;
         lastRoom = "";
         activeShort = "";
         expectedCode = "";
         clearCodes();
-        statusLabel.setText("已断开联机。");
+        // 起始两栏弹窗（MultiplayerView.panel）在当前流程里已不再打开，
+        // statusLabel 可能为 null；这里若不判空会抛 NPE，把调用方（断开联机 → 回主页）整段打断。
+        if (statusLabel != null) {
+            statusLabel.setText("已断开联机。");
+            stableStatus = statusLabel.getText();
+        }
     }
 
     // ------------------------------------------------------------------ 加入

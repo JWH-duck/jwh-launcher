@@ -1277,12 +1277,26 @@ public class LauncherApp extends Application {
             com.jwh.launcher.ui.MultiplayerDialog.notSupported();
             return;
         }
-        com.jwh.launcher.net.RelayService.State s = com.jwh.launcher.net.RelayService.state();
-        if (s != null && (s.isHost() || s.isGuest())) {
+        if (hasRoomSession()) {
             showMultiplayerRoom();
             return;
         }
         showMultiplayerLobby();
+    }
+
+    /**
+     * 是否还处在一个联机房间里。
+     *
+     * <p>只看 {@code state} 前缀不够：联机过程中一旦出现 error / offline（内核退出、日志写失败、
+     * 提示超时回退等），kind 就不再是 host-* / guest-*，用户点「联机大厅」会掉进大厅列表，
+     * 看起来像是「房间丢了」，其实房间码还记着。所以这里再兜一层：只要还留着房间码，
+     * 就回房间内页（内页会把错误原因和「断开联机」摆在眼前）。</p>
+     */
+    private boolean hasRoomSession() {
+        com.jwh.launcher.net.RelayService.State s = com.jwh.launcher.net.RelayService.state();
+        if (s != null && (s.isHost() || s.isGuest())) return true;
+        if (s != null && s.room != null && !s.room.isEmpty()) return true;
+        return com.jwh.launcher.ui.MultiplayerView.hasRememberedRoom();
     }
 
     /**

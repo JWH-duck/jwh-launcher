@@ -291,6 +291,22 @@ public final class RoomCodeService {
     }
 
     /**
+     * 异步释放短号：给「断开联机」按钮用。
+     *
+     * <p>{@link #release(String)} 里的 {@code /api/release} 是同步 HTTP 请求，直接在 JavaFX 事件线程上
+     * 调用会把界面冻住（网络慢时玩家体感就是「点了断开没反应」，还会顺手多戳几下）。这里先本地停心跳，
+     * 请求交给守护线程去发，界面立刻就能回到主页。</p>
+     */
+    public static void releaseAsync(String shortCode) {
+        stopHeartbeat();
+        if (!configured() || shortCode == null || shortCode.isBlank()) return;
+        final String s = shortCode;
+        Thread t = new Thread(() -> release(s), "jwh-room-release");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
      * 启动器退出前释放房号：房主关窗口后房间立刻从大厅消失，不用等心跳超时。
      *
      * <p>关闭窗口是同步流程，这里最多等 {@code waitMillis} 让请求发出去；发不出去也不影响退出，

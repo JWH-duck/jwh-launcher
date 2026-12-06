@@ -220,7 +220,9 @@ $zj.Dispose()
 
 # ---------- STEP6 打源码 zip ----------
 Write-Output "STEP6 zip source"
-robocopy $projDir $srcStage /E /NFL /NDL /NJH /NJS /NP /XD target dist build-multiplatform .minecraft logs .creative-design .git CustomSkinLoader music ui-preview .secret (Join-Path $projDir "com") (Join-Path $projDir "net-debug") /XF *.log *.class *.bak *.bak_* *.bak-* .dev.vars | Out-Null
+# 工程根 resources/ 是 build-multiplatform 抽层脚本留下的副产物（与 src\main\resources 重复的上百 MB 二进制），
+# 不属于源码，必须排除，否则源码包会凭空大一倍。
+robocopy $projDir $srcStage /E /NFL /NDL /NJH /NJS /NP /XD target dist build-multiplatform .minecraft logs .creative-design .git CustomSkinLoader music ui-preview .secret (Join-Path $projDir "com") (Join-Path $projDir "net-debug") (Join-Path $projDir "resources") /XF *.log *.class *.bak *.bak_* *.bak-* .dev.vars | Out-Null
 Get-ChildItem -LiteralPath $srcStage -Filter "*.png" -File | Remove-Item -Force
 if (Test-Path -LiteralPath $RoomService) {
     robocopy $RoomService (Join-Path $srcStage "jwh-room-service") /E /NFL /NDL /NJH /NJS /NP /XD node_modules __pycache__ | Out-Null

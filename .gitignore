@@ -2,6 +2,8 @@
 target/
 dist/
 build-multiplatform/
+# build-multiplatform 抽层脚本会往工程根吐一份和 src/main/resources 重复的二进制，不是源码
+/resources/
 *.class
 dependency-reduced-pom.xml
 
