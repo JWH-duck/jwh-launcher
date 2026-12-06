@@ -250,10 +250,14 @@ public class SettingsView {
 
     // ------------------------------------------------------------------ 根布局
 
+    /** 设置页背景色（深紫黑，取自设计稿 #1F1529）。 */
+    private static final String PAGE_BG = "#1f1529";
+
     public VBox root() {
         VBox box = new VBox(0);
         box.setPadding(new Insets(20));
-        box.setStyle("-fx-background-color:" + Ui.BG + ";");
+        box.getStyleClass().add("jwh-settings-page");
+        box.setStyle("-fx-background-color:" + PAGE_BG + ";");
 
         loading = true;
 
