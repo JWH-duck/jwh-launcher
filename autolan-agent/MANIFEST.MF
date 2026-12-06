@@ -1,0 +1,5 @@
+Manifest-Version: 1.0
+Premain-Class: com.jwh.autolan.AutoLanAgent
+Agent-Class: com.jwh.autolan.AutoLanAgent
+Can-Redefine-Classes: false
+Can-Retransform-Classes: false

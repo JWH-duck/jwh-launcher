@@ -106,6 +106,33 @@ $appRoot = Join-Path $dist "JWH-Launcher"
 if (-not (Test-Path -LiteralPath $exe)) { Write-Output "EXE-MISSING"; exit 1 }
 Write-Output ("EXE=" + (Get-Item -LiteralPath $exe).Length)
 
+# ---------- STEP3.5 回填 java.exe / javaw.exe ----------
+# jpackage 生成 app-image 时会用 jlink --strip-native-commands，把 runtime\bin\java.exe、
+# javaw.exe 剥掉，只剩 launcher 用的 java.dll / server\jvm.dll。后果是启动器 JavaFinder
+# 扫描 java.home\bin\java.exe 找不到，内置的 JDK 21 无法被识别，新玩家被迫去装 Java。
+# 这里从打包用的 JDK 回填这两个 50 KB 的启动器入口，让内置 21 可直接跑游戏。
+Write-Output "STEP3.5 restore java.exe / javaw.exe into bundled runtime"
+$jdkHome = Split-Path -Parent (Split-Path -Parent $Jpackage)
+$rtBin   = Join-Path $appRoot "runtime\bin"
+if (-not (Test-Path -LiteralPath $rtBin)) { Write-Output "RUNTIME-BIN-MISSING"; exit 1 }
+foreach ($n in @("java.exe", "javaw.exe")) {
+    $src = Join-Path $jdkHome "bin\$n"
+    if (-not (Test-Path -LiteralPath $src)) { Write-Output ("STUB-MISSING=" + $n); exit 1 }
+    Copy-Item -LiteralPath $src -Destination (Join-Path $rtBin $n) -Force
+    Write-Output ("RESTORED=" + $n + " " + (Get-Item -LiteralPath (Join-Path $rtBin $n)).Length)
+}
+# 断言：回填后的 java.exe 必须能自报 21（重定向到文件读，避免 -version 写 stderr 被 Stop 策略中断）
+$probeOut = Join-Path $env:TEMP "jwh-rt-probe-out.txt"
+$probeErr = Join-Path $env:TEMP "jwh-rt-probe-err.txt"
+$rtJava = Join-Path $rtBin "java.exe"
+$probeProc = Start-Process -FilePath $rtJava -ArgumentList "-version" -NoNewWindow -Wait -PassThru `
+    -RedirectStandardOutput $probeOut -RedirectStandardError $probeErr
+$probe = ""
+if (Test-Path -LiteralPath $probeErr) { $probe += [IO.File]::ReadAllText($probeErr) }
+if (Test-Path -LiteralPath $probeOut) { $probe += [IO.File]::ReadAllText($probeOut) }
+if ($probe -notmatch "21\.0\.10") { Write-Output ("RUNTIME-PROBE-FAILED: " + $probe.Trim()); exit 1 }
+Write-Output "RUNTIME-PROBE-OK"
+
 # ---------- STEP4 licenses ----------
 $appJar = Join-Path $appRoot "app\JWH-Launcher.jar"
 if (-not (Test-Path -LiteralPath $appJar)) { Write-Output "APPJAR-MISSING"; exit 1 }
@@ -217,6 +244,10 @@ foreach ($k in @(
     "java/com/jwh/launcher/Versions.java",
     "java/com/jwh/launcher/update/Updater.java",
     "java/com/jwh/launcher/util/Resources.java",
+    "java/com/jwh/launcher/util/AutoLanInject.java",
+    "autolan-agent/src/com/jwh/autolan/AutoLanAgent.java",
+    "autolan-agent/src/com/jwh/autolan/Discovery.java",
+    "resources/autolan/jwh-autolan.jar",
     "java/com/jwh/launcher/ui/MusicBar.java",
     "java/com/jwh/launcher/net/RelayService.java",
     "java/com/jwh/launcher/net/Terracotta.java",

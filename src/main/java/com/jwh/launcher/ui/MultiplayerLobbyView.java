@@ -351,7 +351,7 @@ public class MultiplayerLobbyView {
         Label host = new Label("房主：" + (r.player == null || r.player.isBlank() ? "未知玩家" : r.player));
         host.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
 
-        String statusText = r.ready() ? "已就绪，可加入" : "等待房主开局域网";
+        String statusText = r.ready() ? "已就绪，可加入" : "房主正在准备房间";
         Label status = new Label((r.ready() ? "● " : "○ ") + statusText);
         status.setStyle("-fx-text-fill:" + (r.ready() ? GREEN : DIM) + "; -fx-font-size:11px;");
 
@@ -380,7 +380,7 @@ public class MultiplayerLobbyView {
             if (r.ready()) {
                 enterRoom(r);
             } else {
-                setState("这间房还没开局域网，等房主准备好再点刷新。");
+                setState("房主还没进存档。房主启动游戏进入世界后会自动开好，稍等再刷新。");
             }
         });
         return card;
@@ -415,7 +415,7 @@ public class MultiplayerLobbyView {
         setState("正在查找房间 " + raw + "…");
         Ui.async2(() -> RoomCodeService.target(raw), t -> {
             if (t.port <= 0) {
-                setState("找到了房间，但房主还没开局域网。等房主进游戏按 Esc 开「对局域网开放」后再试。");
+                setState("找到了房间，但房主的游戏还没进存档。房主进入世界后会自动开局域网，稍等几秒再试。");
                 return;
             }
             join(t, shortCode ? raw : "");
@@ -426,7 +426,7 @@ public class MultiplayerLobbyView {
     private void enterRoom(RoomCodeService.RoomInfo r) {
         if (reopenOwnRoom(r.shortCode)) return;
         if (!r.ready()) {
-            setState("这间房还没开局域网，等房主准备好再刷新试试。");
+            setState("房主还没进存档，进去后会自动开局域网，稍等刷新试试。");
             return;
         }
         if (!r.locked()) {

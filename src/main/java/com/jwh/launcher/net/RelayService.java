@@ -491,8 +491,8 @@ public final class RelayService {
 
     private static void runGuest(String code, int hostPort) throws Exception {
         if (hostPort <= 0) {
-            throw new IOException("房主还没开局域网（服务器上没有端口信息）。让房主进游戏、按 Esc 点「对局域网开放」，"
-                    + "启动器会自动把端口登记上来，然后再试一次。");
+            throw new IOException("房主的游戏还没进存档（服务器上还没有端口信息）。房主进入世界后会自动开局域网，"
+                    + "启动器会把端口自动登记上来，稍等几秒再试一次。");
         }
         if (networkName(code).isEmpty()) {
             throw new IOException("房间码不完整，无法派生联机网络。");

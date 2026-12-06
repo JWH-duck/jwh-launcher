@@ -398,6 +398,10 @@ public class GameLauncher {
             }
         }
 
+        // 房主自动开局域网：房主建房后启动的任何存档，进世界就自动 publishServer，
+        // 不用再手动点“对局域网开放”。非房主启动不会注入。
+        com.jwh.launcher.util.AutoLanInject.appendIfHosting(cmd, ConfigManager.configPath().getParent());
+
         // 参数模板
         Path gameDir = config.gameDirFor(versionId);
         Files.createDirectories(gameDir);
@@ -792,6 +796,9 @@ public class GameLauncher {
                 System.err.println("[JWH] 导出 authlib-injector 失败，回退 legacy 模式：" + e.getMessage());
             }
         }
+
+        // 房主自动开局域网（与通用路径一致）
+        com.jwh.launcher.util.AutoLanInject.appendIfHosting(cmd, ConfigManager.configPath().getParent());
 
         // 客户端 LaunchHandler 服务名按三层解析，不按 FML 版本谱系猜测：
         //   1) 安装期从本地 loader jar 固化到实例缓存的 launchTarget；

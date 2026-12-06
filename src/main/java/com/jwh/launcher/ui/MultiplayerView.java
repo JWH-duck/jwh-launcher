@@ -296,8 +296,8 @@ public final class MultiplayerView {
             joinBtn.setDisable(false);
             RoomCodeService.Target t = (RoomCodeService.Target) res;
             if (t.port <= 0) {
-                statusLabel.setText("房主还没有开局域网（服务器上没有端口信息）。"
-                        + "让房主进游戏、按 Esc 点「对局域网开放」，等他那边准备好了再点一次「加入房间」。");
+                statusLabel.setText("房主的游戏还没进存档（服务器上还没有端口信息）。"
+                        + "房主进入世界后会自动开局域网，等他那边准备好再点一次「加入房间」。");
             } else {
                 statusLabel.setText("房主游戏端口 " + t.port + " 已找到，正在建立联机通道（可能需要点一次 UAC）…");
             }

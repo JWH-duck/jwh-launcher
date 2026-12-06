@@ -1,0 +1,59 @@
+package com.jwh.launcher.util;
+
+import com.jwh.launcher.net.RelayService;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.List;
+
+/**
+ * 房主自动开局域网：把内置的 JVM agent 挂到游戏启动命令上。
+ *
+ * <p>agent 工作在 JVM 层，按“字符串常量 + 结构特征”定位发布入口，不依赖任何映射表，
+ * 因此原版、Fabric、Quilt、Forge、NeoForge 共用同一份实现，加载器不需要额外 mod。
+ *
+ * <p>只在联机房间的房主模式下注入：普通单人启动保持原样，不会莫名其妙开出一个局域网端口。
+ */
+public final class AutoLanInject {
+
+    /** classpath / 外置资源里的相对路径。 */
+    private static final String RES = "autolan/jwh-autolan.jar";
+    private static final String FILE = "jwh-autolan.jar";
+
+    private AutoLanInject() {
+    }
+
+    /** 把内置 jar 释放到目录下，返回绝对路径。 */
+    public static Path export(Path dir) throws IOException {
+        Files.createDirectories(dir);
+        Path out = dir.resolve(FILE).toAbsolutePath();
+        try (InputStream in = Resources.open(RES)) {
+            if (in == null) throw new IOException("程序内置的自动开局域网模块缺失：" + RES);
+            Files.copy(in, out, StandardCopyOption.REPLACE_EXISTING);
+        }
+        return out;
+    }
+
+    /**
+     * 房主模式下追加 {@code -javaagent}；非房主启动不做任何改动。
+     *
+     * @param cmd       正在拼装的 java 命令
+     * @param configDir 启动器配置目录（agent 与日志放这里）
+     */
+    public static void appendIfHosting(List<String> cmd, Path configDir) {
+        if (cmd == null || configDir == null) return;
+        RelayService.State st = RelayService.state();
+        if (st == null || !st.isHost()) return;
+        try {
+            Path dir = configDir.resolve("autolan");
+            Path jar = export(dir);
+            Path log = dir.resolve("agent.log");
+            cmd.add("-javaagent:" + jar + "=out=" + log);
+        } catch (IOException e) {
+            System.err.println("[JWH] 注入自动开局域网失败：" + e.getMessage());
+        }
+    }
+}
