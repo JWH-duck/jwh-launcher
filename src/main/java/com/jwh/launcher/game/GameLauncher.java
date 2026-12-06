@@ -257,6 +257,10 @@ public class GameLauncher {
 
         // --- classpath：主 jar + 全部规则过滤后的库 ---
         List<String> classpath = new ArrayList<>();
+        // 清单声明了 artifact（有 path/url）但磁盘不存在 → 启动前必须拦下来。
+        // 旧逻辑只会静默跳过，游戏起来后必然 NoClassDefFoundError 并以退出码 1 结束，
+        // 用户只看到「未检测到明显的 Mod 依赖问题」，完全找不到原因（实测 commons-io 缺失）。
+        List<String[]> missingLibs = new ArrayList<>();
         Path ownJar = config.versionsPath().resolve(versionId).resolve(versionId + ".jar");
         if (Files.exists(ownJar)) {
             classpath.add(ownJar.toString());
@@ -300,6 +304,8 @@ public class GameLauncher {
                 Path jar = config.librariesPath().resolve(rel);
                 if (Files.exists(jar)) {
                     classpath.add(jar.toString());
+                } else if (art0 != null && !path0.isBlank() && platformNeeded(rel)) {
+                    missingLibs.add(new String[]{rel, jar.getFileName().toString(), path0});
                 }
                 // 原生库目录
                 JSONObject downloads = Json.optObj(lib, "downloads");
@@ -591,7 +597,20 @@ public class GameLauncher {
         // 这里不要再手动追加 --fml.*，否则 joptsimple 报 "multiple arguments for option fml.mcVersion"。
         cmd.addAll(gameArgs);
 
-        verifyClasspathJars(classpath); // 启动前校验依赖库 ZIP 完整性（Fabric/Forge 扫描 classpath 时损坏 jar 直接崩溃）
+        // 缺库拦截：清单声明了但磁盘没有的依赖库一律不许放行。以前是静默跳过，
+        // 结果 JVM 起来几十毫秒后 NoClassDefFoundError 退出，用户只能看到「退出码 1」。
+        if (!missingLibs.isEmpty()) {
+            StringBuilder sb = new StringBuilder("缺少 ").append(missingLibs.size())
+                    .append(" 个必需依赖库，游戏无法启动：\n");
+            for (int i = 0; i < Math.min(6, missingLibs.size()); i++) {
+                sb.append("· ").append(missingLibs.get(i)[1]).append('\n');
+            }
+            if (missingLibs.size() > 6) sb.append("· …共 ").append(missingLibs.size()).append(" 个\n");
+            sb.append("\n这不是 Mod 问题。请在主页点击「修复文件」，补齐后重新启动。");
+            throw new IOException(sb.toString());
+        }
+
+        verifyClasspathJars(classpath, config.minecraftPath().resolve("jwh-cache").resolve("integrity-cache.json")); // 启动前按 CRC 校验依赖库（长度对、内容错的坏包只有这层能拦住）
 
         return new LaunchCommand(cmd, gameDir);
     }
@@ -776,7 +795,7 @@ public class GameLauncher {
         lcpRels.removeIf(rel -> moduleJars.contains(basename(rel))
                 || rel.startsWith("org/ow2/asm/"));
         List<String> lcpAbs = toAbsList(libs, lcpRels);
-        verifyClasspathJars(lcpAbs); // 启动前校验 84 库 ZIP 完整性，防止损坏 jar 让 FML 崩溃
+        verifyClasspathJars(lcpAbs, config.minecraftPath().resolve("jwh-cache").resolve("integrity-cache.json")); // 启动前按 CRC 校验 84 库，防止损坏 jar 让 FML 崩溃
         cmd.add("-DlegacyClassPath=" + String.join(java.io.File.pathSeparator, lcpAbs));
         cmd.add("-Dorg.lwjgl.librarypath=" + nativesDir);
         cmd.add("-Dorg.lwjgl.system.SharedLibraryExtractPath=" + nativesDir);
@@ -1054,17 +1073,46 @@ public class GameLauncher {
     /** 启动前校验 classpath 上每个 jar 的 ZIP 完整性：下载中断/损坏的 jar（长度正确但
      *  CEN 头损坏）会让 Fabric/Forge/NeoForge 扫描 classpath 时直接崩溃，
      * 这里提前拦截并给出明确提示（用户点「修复文件」即可重下）。 */
-    private static void verifyClasspathJars(List<String> classpath) throws IOException {
+    private static void verifyClasspathJars(List<String> classpath, Path cacheFile) throws IOException {
+        com.jwh.launcher.util.IntegrityGuard.Cache cache =
+                cacheFile == null ? null : com.jwh.launcher.util.IntegrityGuard.Cache.at(cacheFile);
+        List<String> broken = new ArrayList<>();
+        List<String> unreadable = new ArrayList<>();
         for (String cp : classpath) {
             if (cp == null || !cp.endsWith(".jar")) continue;
             Path j = Path.of(cp);
             if (!Files.exists(j)) continue; // 缺失由缺库检查兜底，这里只拦损坏
-            try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(j.toFile())) {
-                zf.size();
-            } catch (Exception e) {
-                throw new IOException("依赖库文件损坏：" + j.getFileName()
-                        + "，请在主页点击「修复文件」重新下载后再启动。");
+            if (cache != null && cache.knownGood(j)) continue;
+            try {
+                boolean ok = com.jwh.launcher.util.IntegrityGuard.jarContentOk(j);
+                if (cache != null) cache.record(j, ok);
+                if (!ok) broken.add(j.getFileName().toString());
+            } catch (com.jwh.launcher.util.IntegrityGuard.UnreadableException ue) {
+                if (cache != null) cache.forget(j);
+                unreadable.add(j.getFileName().toString() + "（"
+                        + com.jwh.launcher.util.IntegrityGuard.rootMessage(ue) + "）");
             }
+        }
+        if (cache != null) cache.save();
+        if (!broken.isEmpty()) {
+            StringBuilder sb = new StringBuilder("检测到 ").append(broken.size())
+                    .append(" 个依赖库文件内容已损坏（文件大小正常，内容已错位）：\n");
+            for (int i = 0; i < Math.min(6, broken.size()); i++) {
+                sb.append("· ").append(broken.get(i)).append('\n');
+            }
+            if (broken.size() > 6) sb.append("· …共 ").append(broken.size()).append(" 个\n");
+            sb.append("\n这不是 Mod 问题。请在主页点击「修复文件」，重新下载后再启动。");
+            throw new IOException(sb.toString());
+        }
+        if (!unreadable.isEmpty()) {
+            StringBuilder sb = new StringBuilder("有 ").append(unreadable.size())
+                    .append(" 个依赖库文件无法读取，磁盘文件系统可能已经损坏：\n");
+            for (int i = 0; i < Math.min(4, unreadable.size()); i++) {
+                sb.append("· ").append(unreadable.get(i)).append('\n');
+            }
+            sb.append("\n这类文件删不掉也下不动，重新下载修不好。请修复该磁盘的文件系统：\n")
+                    .append("Win+R 输入 cmd 回车，再输入  chkdsk <盘符>: /f  （需要管理员权限）");
+            throw new IOException(sb.toString());
         }
     }
 

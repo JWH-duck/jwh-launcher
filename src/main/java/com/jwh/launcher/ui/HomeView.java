@@ -2318,6 +2318,8 @@ public class HomeView {
                     app.setStatus("游戏退出，退出码 " + code);
                     app.gameLog.appendText("\n===== 游戏已退出（代码 " + code + "）=====\n");
                     if (code != 0) {
+                        // 只要 Mod 检查没报问题，就一定是文件/运行环境层面的：把日志里真正的那行错误拿出来。
+                        String hint = issues.isEmpty() ? lastLogHint(v.id()) : null;
                         StringBuilder sb = new StringBuilder("游戏异常退出（代码 " + code + "）。\n\n");
                         if (!issues.isEmpty()) {
                             sb.append("可能由以下 Mod 兼容性问题导致：\n\n");
@@ -2327,10 +2329,35 @@ public class HomeView {
                                         .append("  解决办法：").append(it.solution()).append("\n\n");
                             }
                         } else {
-                            sb.append("未检测到明显的 Mod 依赖问题。可在「实例管理 → Mod 模组」中逐个禁用 Mod 排查，")
-                                    .append("或查看「设置 → 日志」中的游戏输出日志定位原因。");
+                            if (hint != null) {
+                                sb.append("游戏日志里的关键错误：\n\n").append(hint).append("\n\n")
+                                        .append("这类报错基本都是文件内容损坏或 Java 版本不符，不是 Mod 问题。\n");
+                                if (looksLikeFileDamage(hint)) {
+                                    sb.append("点下面的「自动修复」，启动器会按内容（CRC / SHA-1）重新校验并下载")
+                                            .append("这个版本的全部依赖库与资源文件。");
+                                } else {
+                                    sb.append("请先在主页点「修复文件」，补齐后再启动。");
+                                }
+                            } else {
+                                sb.append("未检测到明显的 Mod 依赖问题。可在「实例管理 → Mod 模组」中逐个禁用 Mod 排查，")
+                                        .append("或查看「设置 → 日志」中的游戏输出日志定位原因。");
+                            }
                         }
-                        Ui.error("游戏异常退出", sb.toString());
+                        if (issues.isEmpty() && looksLikeFileDamage(hint)) {
+                            javafx.scene.control.Label body = new javafx.scene.control.Label(sb.toString());
+                            body.setWrapText(true);
+                            body.setMaxWidth(460);
+                            body.setStyle("-fx-font-size:13px;");
+                            Boolean doFix = new JwhDialog<Boolean>("游戏异常退出（代码 " + code + "）", body,
+                                    java.util.List.of(
+                                            new JwhDialog.ButtonDef<>("自动修复", Boolean.TRUE, false),
+                                            new JwhDialog.ButtonDef<>("关闭", Boolean.FALSE, true))).showAndWait();
+                            if (Boolean.TRUE.equals(doFix)) {
+                                repairVersionById(v.id());
+                            }
+                        } else {
+                            Ui.error("游戏异常退出", sb.toString());
+                        }
                     }
                 });
             });
@@ -2372,6 +2399,77 @@ public class HomeView {
                 Ui.error("启动失败", sb.toString());
             });
         });
+    }
+
+    /**
+     * 从本次游戏日志尾部抽一行「真正有用」的失败原因，给退出弹窗用。
+     * 退出码 1 的绝大多数情况是 JVM 侧的 NoClassDefFoundError / 版本不符，
+     * 只报「未检测到 Mod 问题」等于什么都没说，用户只能干瞪眼。
+     */
+    private String lastLogHint(String versionId) {
+        try {
+            Path dir = ConfigManager.configPath().getParent().resolve("logs");
+            if (!Files.isDirectory(dir)) return null;
+            Path latest = null;
+            try (var stream = Files.list(dir)) {
+                latest = stream
+                        .filter(p -> {
+                            String n = p.getFileName().toString();
+                            return n.startsWith("game-" + versionId + "-") && n.endsWith(".log");
+                        })
+                        .filter(Files::isRegularFile)
+                        .max(java.util.Comparator.comparingLong(p -> p.toFile().lastModified()))
+                        .orElse(null);
+            }
+            if (latest == null) return null;
+            List<String> lines = Files.readAllLines(latest, StandardCharsets.UTF_8);
+            String[] keys = {
+                    "NoClassDefFoundError", "ClassNotFoundException", "ClassFormatError",
+                    "UnsupportedClassVersionError", "OutOfMemoryError", "NoSuchMethodError",
+                    "NoSuchFieldError", "ExceptionInInitializerError",
+                    "Error: Could not find or load main class",
+                    "Invalid pc in LineNumberTable", "ZipException", "Corrupt PNG",
+                    "Could not load image"
+            };
+            for (String k : keys) {
+                for (String ln : lines) {
+                    if (ln.contains(k)) {
+                        String t = ln.strip();
+                        if (t.length() > 220) t = t.substring(0, 220) + "…";
+                        return t;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    /** 日志里的错误是否属于「文件内容坏了」这一类 —— 这类都能靠重新下载修好。 */
+    private static boolean looksLikeFileDamage(String hint) {
+        if (hint == null || hint.isBlank()) return false;
+        String h = hint.toLowerCase();
+        return h.contains("noclassdeffounderror") || h.contains("classnotfoundexception")
+                || h.contains("classformaterror") || h.contains("invalid pc in linenumbertable")
+                || h.contains("zipexception") || h.contains("corrupt png")
+                || h.contains("could not load image") || h.contains("could not find or load main class")
+                || h.contains("exceptionininitializererror");
+    }
+
+    /** 退出弹窗里的「自动修复」：按内容校验并重下该版本的依赖库与资源文件。 */
+    private void repairVersionById(String id) {
+        Ui.asyncProgress(progress -> {
+            try {
+                new GameInstaller(app.config).repair(id, (step, done, total) ->
+                        progress.accept(step + (total > 0 ? "  " + done + "/" + total : "")));
+            } catch (Exception ex) {
+                throw new RuntimeException(ex);
+            }
+        }, s -> app.setStatus(s), ok -> {
+            app.setStatus("修复完成，可以重新启动");
+            refresh();
+            Ui.info("修复完成", "损坏的依赖库与资源文件已重新下载，请重新启动游戏。");
+        }, err -> Ui.error("修复失败", err));
     }
 
     private void repairVersion() {

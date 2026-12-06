@@ -215,8 +215,45 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
             if (l.artifact != null) libTasks.add(new DownloadManager.Task(l.artifact.url, l.artifact.path, l.artifact.size, l.label, l.artifact.officialUrl));
             if (l.natives != null) libTasks.add(new DownloadManager.Task(l.natives.url, l.natives.path, l.natives.size, l.label + " (原生库)", l.natives.officialUrl));
         }
+        // 只靠「文件在、大小对」放过的坏包必须在这里清掉：坏盘上会出现长度完全正确、
+        // 内容整体错位的 jar（CRC 全错），下载器看到大小匹配就直接跳过，永远修不好。
+        com.jwh.launcher.util.IntegrityGuard.Cache icache =
+                com.jwh.launcher.util.IntegrityGuard.Cache.at(
+                        config.minecraftPath().resolve("jwh-cache").resolve("integrity-cache.json"));
+        List<String> purged = new ArrayList<>();
+        List<String> stuck = new ArrayList<>();
+        for (DownloadManager.Task t : libTasks) {
+            Path target = t.target();
+            if (!Files.isRegularFile(target)) continue;
+            try {
+                if (icache.knownGood(target)) continue;
+                if (com.jwh.launcher.util.IntegrityGuard.jarContentOk(target)) {
+                    icache.record(target, true);
+                    continue;
+                }
+                icache.forget(target);
+                Files.delete(target);
+                purged.add(target.getFileName().toString());
+            } catch (java.io.IOException ioe) {
+                // 删不掉 = 文件系统层面已经坏了（WinError 1392 等），重下也写不进去
+                stuck.add(target.getFileName().toString());
+            }
+        }
+        icache.save();
+        if (!purged.isEmpty() && listener != null) {
+            listener.onProgress("清理内容损坏的依赖库 " + purged.size() + " 个", 0, 0);
+        }
         runTasks(libTasks, "修复依赖库", listener);
-        downloadAssets(v, listener);
+        stuck.addAll(downloadAssets(v, listener));
+        if (!stuck.isEmpty()) {
+            StringBuilder sb = new StringBuilder("有 ").append(stuck.size())
+                    .append(" 个文件无法读写，磁盘文件系统可能已经损坏：\n");
+            for (int i = 0; i < Math.min(6, stuck.size()); i++) sb.append("· ").append(stuck.get(i)).append('\n');
+            if (stuck.size() > 6) sb.append("· …共 ").append(stuck.size()).append(" 个\n");
+            sb.append("\n这些文件删不掉也下不动，重新下载修不好。请修复该磁盘的文件系统：\n")
+                    .append("Win+R 输入 cmd 回车，再输入  chkdsk <盘符>: /f  （需要管理员权限）");
+            throw new IOException(sb.toString());
+        }
     }
 
     /**
@@ -1376,9 +1413,10 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
 
     // ---------- assets ----------
 
-    private void downloadAssets(JSONObject v, InstallListener listener) throws Exception {
+    private List<String> downloadAssets(JSONObject v, InstallListener listener) throws Exception {
+        List<String> stuck = new ArrayList<>();
         JSONObject assetIndex = Json.optObj(v, "assetIndex");
-        if (assetIndex == null) return;
+        if (assetIndex == null) return stuck;
         String assetsName = assetIndex.optString("id", "legacy");
         Path indexFile = config.assetsPath().resolve("indexes").resolve(assetsName + ".json");
 
@@ -1394,14 +1432,14 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
                 Files.writeString(indexFile, text, StandardCharsets.UTF_8);
             } catch (Exception e) {
                 System.err.println("资源索引下载失败（跳过资源下载）: " + idxUrl + " -> " + e);
-                return;
+                return stuck;
             }
         }
 
         // 收集 objects
         JSONObject index = new JSONObject(Files.readString(indexFile, StandardCharsets.UTF_8));
         JSONObject objects = index.optJSONObject("objects");
-        if (objects == null) return;
+        if (objects == null) return stuck;
         List<DownloadManager.Task> tasks = new ArrayList<>();
         long[] totalAssetsBytes = new long[]{0};
         objects.keys().forEachRemaining(key -> {
@@ -1412,7 +1450,20 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
             if (hash.isBlank()) return;
             Path target = config.assetsPath().resolve("objects")
                     .resolve(hash.substring(0, 2)).resolve(hash);
-            if (Http.fileOk(target, size)) return; // 已存在且大小匹配：跳过，不计入总量
+            if (Files.isRegularFile(target)) {
+                try {
+                    // 资源对象名就是内容 SHA-1：大小对不代表内容对（坏盘上极常见），必须比 SHA-1
+                    if (Http.fileOk(target, size)
+                            && com.jwh.launcher.util.IntegrityGuard.sha1Matches(target, hash)) {
+                        return; // 内容校验通过：跳过，不计入总量
+                    }
+                    Files.delete(target); // 内容错 / 大小错：删掉重下
+                } catch (java.io.IOException ioe) {
+                    // 删不掉 = 文件系统层面损坏，重下也写不进去，单独记下来提示用户修盘
+                    stuck.add(hash);
+                    return;
+                }
+            }
             totalAssetsBytes[0] += size;
             // assets 对象实测：BMCLAPI 的 /assets 端点返回 302 回源到不稳定节点（大量语言
             // 文件因此每个耗满 90 秒预算仍下不动，进度停在最后一截）；官方 CDN 实测稳定
@@ -1422,7 +1473,7 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
                     assetUrl, target, size, key, assetUrl));
         });
 
-        if (tasks.isEmpty()) return;
+        if (tasks.isEmpty()) return stuck;
         // assets 单文件短读超时(30s)+总预算(90s)：个别坏节点快速踢出不拖死整批；
         // 资源失败不阻断安装（游戏仍可启动，可后续修复），进度持续推进
         final long totalBytes = totalAssetsBytes[0];
@@ -1452,5 +1503,6 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
         } finally {
             activeDm = null;
         }
+        return stuck;
     }
 }
