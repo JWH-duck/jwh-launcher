@@ -102,6 +102,11 @@ public final class RoomCodeService {
     private static volatile Thread beater;
     /** 房主当前登记的游戏端口，心跳会一起上报。 */
     private static volatile int beatPort;
+    /** 正在续期的短号：端口后来才扫到时，要立刻按这个号补报一次。 */
+    private static volatile String beatShort = "";
+
+    /** 心跳周期。服务端按 90 分钟无心跳回收，30 秒一次足够判活。 */
+    private static final long BEAT_MS = 30_000L;
 
     // ---------------------------------------------------------------- 配置
 
@@ -349,22 +354,19 @@ public final class RoomCodeService {
         beating = true;
         beatPort = port;
         String s = shortCode;
+        beatShort = s;
+        // 立刻上报一次。原来的实现进线程先 sleep 30 秒才发第一个心跳，房主这边明明已经
+        // 扫到局域网端口，服务端却要等半分钟才知道，房客在大厅里就只能看到「房主正在准备房间」。
+        beatNow(s);
         Thread t = new Thread(() -> {
             while (beating) {
                 try {
-                    Thread.sleep(30_000L);
+                    Thread.sleep(BEAT_MS);
                 } catch (InterruptedException e) {
                     return;
                 }
                 if (!beating) return;
-                try {
-                    JSONObject body = new JSONObject();
-                    body.put("short", s);
-                    if (beatPort > 0) body.put("port", beatPort);
-                    post("/api/beat", body);
-                } catch (Exception ignored) {
-                    // 网络抖动不打断心跳，下一轮再试
-                }
+                beatNow(s);
             }
         }, "jwh-room-beat");
         t.setDaemon(true);
@@ -372,13 +374,41 @@ public final class RoomCodeService {
         t.start();
     }
 
-    /** 房主晚一点才开局域网时，补登记端口。 */
+    /**
+     * 房主晚一点才开局域网时，补登记端口。
+     *
+     * <p>端口从「没有」变成「有」的这一刻必须马上告诉服务端，不能只改内存里的值等下一轮心跳：
+     * 房客那边是按这个端口判断「能不能进」的，晚 30 秒就等于多让房客干等 30 秒。</p>
+     */
     public static void updatePort(int port) {
-        if (port > 0) beatPort = port;
+        if (port <= 0 || port == beatPort) return;
+        beatPort = port;
+        if (!beating) return;
+        final String s = beatShort;
+        if (s == null || s.isBlank()) return;
+        // 本方法在 JavaFX 事件线程上被调用，网络请求必须挪到后台，否则界面会卡住。
+        Thread t = new Thread(() -> beatNow(s), "jwh-room-beat-port");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 发一次心跳（带当前端口）。失败只吞掉，交给下一轮。 */
+    private static void beatNow(String shortCode) {
+        if (!configured() || shortCode == null || shortCode.isBlank()) return;
+        try {
+            JSONObject body = new JSONObject();
+            body.put("short", shortCode);
+            int p = beatPort;
+            if (p > 0) body.put("port", p);
+            post("/api/beat", body);
+        } catch (Exception ignored) {
+            // 网络抖动不打断心跳，下一轮再试
+        }
     }
 
     public static synchronized void stopHeartbeat() {
         beating = false;
+        beatShort = "";
         Thread t = beater;
         if (t != null && t.isAlive()) t.interrupt();
         beater = null;

@@ -58,6 +58,10 @@ public class MultiplayerLobbyView {
 
     private boolean loading;
 
+    /** 正在等房主开局域网的房间号（null = 没在等）。列表刷新到它就绪后自动进入。 */
+    private String waitingShort;
+    private long waitingSince;
+
     // ---- 配色：与房间内页保持同一套深紫黑 + 粉色点缀 ----
     private static final String PANEL_BG = "#1F1529";
     private static final String CARD_BG = "#2A2134";
@@ -77,8 +81,9 @@ public class MultiplayerLobbyView {
         this.home = home;
         this.root = new VBox(16);
         build();
-        // 15 秒自动刷新一次：房主开局域网后端口才会上报，列表里的「可加入」会跟着变。
-        poller = new Timeline(new KeyFrame(Duration.seconds(15), e -> {
+        // 5 秒自动刷新一次：房主开局域网后端口才会上报，列表里的「可加入」会跟着变。
+        // 原来 15 秒一轮，房主那边就绪之后房客还得盯着卡片等最多 15 秒才变绿，体感像「没反应」。
+        poller = new Timeline(new KeyFrame(Duration.seconds(5), e -> {
             if (root.getParent() == null) {
                 poller.stop();
                 return;
@@ -95,12 +100,14 @@ public class MultiplayerLobbyView {
 
     /** 每次切进大厅都重新拉一遍列表（配置也可能变了）。 */
     public void refresh() {
+        waitingShort = null;
         syncConfig();
         loadRooms(false);
     }
 
     /** 页面销毁时停止轮询。 */
     public void stop() {
+        waitingShort = null;
         if (poller != null) poller.stop();
     }
 
@@ -307,6 +314,18 @@ public class MultiplayerLobbyView {
 
     private void renderRooms(List<RoomCodeService.RoomInfo> rooms) {
         grid.getChildren().clear();
+
+        // 等待中的房间一就绪就自动进去：房客点一次卡片就该等着，不该反复手点「刷新」。
+        if (waitingShort != null && rooms != null) {
+            for (RoomCodeService.RoomInfo r : rooms) {
+                if (r.shortCode.equals(waitingShort) && r.ready()) {
+                    waitingShort = null;
+                    enterRoom(r);
+                    return;
+                }
+            }
+        }
+
         if (rooms == null || rooms.isEmpty()) {
             VBox empty = new VBox(8);
             empty.setAlignment(Pos.CENTER);
@@ -321,7 +340,13 @@ public class MultiplayerLobbyView {
             s.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
             empty.getChildren().addAll(t, s);
             grid.add(empty, 0, 0, 2, 1);
-            setState("共 0 个房间");
+            if (waitingShort != null) {
+                String gone = waitingShort;
+                waitingShort = null;
+                setState("房间 " + gone + " 已经从大厅消失，可能房主把房间关了。");
+            } else {
+                setState("共 0 个房间");
+            }
             return;
         }
         int ready = 0;
@@ -330,7 +355,27 @@ public class MultiplayerLobbyView {
             if (r.ready()) ready++;
             grid.add(roomCard(r), i % 2, i / 2);
         }
+        if (waitingShort != null) {
+            long sec = Math.max(0L, (System.currentTimeMillis() - waitingSince) / 1000L);
+            if (sec > 90) {
+                waitingShort = null;
+                setState("等了 90 秒房主还没开局域网。让房主确认：游戏里已经进了存档，"
+                        + "并且聊天栏出现了「本地游戏已在端口 xxxxx 上开启」。");
+            } else {
+                setState("房间 " + waitingShort + " 还没就绪（已等 " + sec + " 秒），"
+                        + "房主开局域网后会自动进入，不用手点刷新。");
+            }
+            return;
+        }
         setState("共 " + rooms.size() + " 个房间，其中 " + ready + " 个已就绪可加入");
+    }
+
+    /** 点了一个还没就绪的房间：挂起等待，列表自动刷新到它可加入就直接进。 */
+    private void beginWaiting(String shortCode) {
+        waitingShort = shortCode;
+        waitingSince = System.currentTimeMillis();
+        setState("房间 " + shortCode + " 还没就绪（房主还没开局域网）。"
+                + "已经开始自动等，房主一开好就直接进，不用再点刷新。");
     }
 
     private VBox roomCard(RoomCodeService.RoomInfo r) {
@@ -380,7 +425,7 @@ public class MultiplayerLobbyView {
             if (r.ready()) {
                 enterRoom(r);
             } else {
-                setState("房主还没进存档。房主启动游戏进入世界后会自动开好，稍等再刷新。");
+                beginWaiting(r.shortCode);
             }
         });
         return card;
@@ -415,7 +460,11 @@ public class MultiplayerLobbyView {
         setState("正在查找房间 " + raw + "…");
         Ui.async2(() -> RoomCodeService.target(raw), t -> {
             if (t.port <= 0) {
-                setState("找到了房间，但房主的游戏还没进存档。房主进入世界后会自动开局域网，稍等几秒再试。");
+                if (shortCode) {
+                    beginWaiting(raw.trim());
+                } else {
+                    setState("找到了房间，但房主的游戏还没进存档。房主进入世界后会自动开局域网，稍等几秒再试。");
+                }
                 return;
             }
             join(t, shortCode ? raw : "");
@@ -426,7 +475,7 @@ public class MultiplayerLobbyView {
     private void enterRoom(RoomCodeService.RoomInfo r) {
         if (reopenOwnRoom(r.shortCode)) return;
         if (!r.ready()) {
-            setState("房主还没进存档，进去后会自动开局域网，稍等刷新试试。");
+            beginWaiting(r.shortCode);
             return;
         }
         if (!r.locked()) {
