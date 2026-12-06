@@ -414,6 +414,243 @@ public final class RoomCodeService {
         beater = null;
     }
 
+    // ---------------------------------------------------------------- 在线成员
+
+    /** 房间里的一名在线成员（服务端名单里的一条）。 */
+    public static final class Member {
+        public final String id;
+        public final String player;
+        /** MICROSOFT / LITTLESKIN / OFFLINE，由上报方按自己账号类型填。 */
+        public final String kind;
+        public final String avatar;
+        public final boolean host;
+
+        Member(String id, String player, String kind, String avatar, boolean host) {
+            this.id = id == null ? "" : id;
+            this.player = player == null ? "" : player;
+            this.kind = kind == null ? "" : kind;
+            this.avatar = avatar == null ? "" : avatar;
+            this.host = host;
+        }
+    }
+
+    /** 一次名单查询：成员（房主排第一）+ 最近进出记录（最新在前，已带 HH:mm 前缀）。 */
+    public static final class Roster {
+        public final java.util.List<Member> members;
+        public final java.util.List<String> events;
+
+        Roster(java.util.List<Member> members, java.util.List<String> events) {
+            this.members = members;
+            this.events = events;
+        }
+
+        public boolean isEmpty() {
+            return members.isEmpty();
+        }
+    }
+
+    /** 成员上报周期。服务端 MEMBER_STALE 取 45 秒，15 秒一次足够扛一次丢包。 */
+    private static final long PRESENCE_MS = 15_000L;
+
+    private static volatile boolean presencing;
+    private static volatile String presenceCode = "";
+    private static volatile String presenceMid = "";
+    private static volatile String presencePlayer = "";
+    private static volatile String presenceKind = "";
+    private static volatile String presenceAvatar = "";
+    private static volatile boolean presenceHost;
+    private static volatile Thread presenceWorker;
+    private static volatile Runnable kickedListener;
+    private static volatile String clientId = "";
+
+    /**
+     * 本机启动器的稳定标识：同一台机器重进房间不会在名单里多出一张重复卡。
+     * 写在配置目录的 client-id.txt 里，首次运行生成。
+     */
+    public static String clientId() {
+        String id = clientId;
+        if (!id.isEmpty()) return id;
+        synchronized (RoomCodeService.class) {
+            if (!clientId.isEmpty()) return clientId;
+            Path p = ConfigManager.configPath().getParent().resolve("client-id.txt");
+            try {
+                if (Files.isRegularFile(p)) {
+                    String s = Files.readString(p, StandardCharsets.UTF_8).trim();
+                    if (!s.isEmpty()) {
+                        clientId = s;
+                        return s;
+                    }
+                }
+                String s = java.util.UUID.randomUUID().toString().replace("-", "");
+                Files.createDirectories(p.getParent());
+                Files.writeString(p, s, StandardCharsets.UTF_8);
+                clientId = s;
+                return s;
+            } catch (Exception e) {
+                clientId = java.util.UUID.randomUUID().toString().replace("-", "");
+                return clientId;
+            }
+        }
+    }
+
+    /** 自己被房主移出房间时回调（在后台线程触发，UI 自己切回 FX 线程再改界面）。 */
+    public static void setKickedListener(Runnable r) {
+        kickedListener = r;
+    }
+
+    /**
+     * 开始在房间名单里报到：进房时调一次，之后每 15 秒续一次。
+     *
+     * <p>名单挂在完整房间码上（房客只拿得到完整码，不一定知道 6 位短号）。上报内容只有
+     * 昵称、账号类型和头像地址三样，都是房内可见的信息，不上报任何凭据。</p>
+     */
+    public static synchronized void startPresence(String code, String player, String kind,
+                                                  String avatar, boolean host) {
+        stopPresence();
+        if (!configured()) return;
+        String c = canonical(code);
+        if (c.isEmpty()) return;
+        presenceCode = c;
+        presenceMid = clientId();
+        presencePlayer = player == null || player.isBlank() ? "玩家" : player.trim();
+        presenceKind = kind == null ? "" : kind;
+        presenceAvatar = avatar != null && avatar.startsWith("http") ? avatar : "";
+        presenceHost = host;
+        presencing = true;
+        Thread t = new Thread(RoomCodeService::presenceLoop, "jwh-room-presence");
+        t.setDaemon(true);
+        presenceWorker = t;
+        t.start();
+    }
+
+    /** 离开房间：立刻在名单里注销（后台发请求，不阻塞界面线程）。 */
+    public static synchronized void stopPresence() {
+        String c = presenceCode;
+        String m = presenceMid;
+        presencing = false;
+        Thread t = presenceWorker;
+        if (t != null && t.isAlive()) t.interrupt();
+        presenceWorker = null;
+        presenceCode = "";
+        if (c.isEmpty() || m.isEmpty() || !configured()) return;
+        Thread bg = new Thread(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("code", c);
+                body.put("mid", m);
+                post("/api/members/leave", body);
+            } catch (Exception ignored) {
+                // 注销失败无所谓：服务端 45 秒没收到上报会自动摘掉
+            }
+        }, "jwh-room-presence-leave");
+        bg.setDaemon(true);
+        bg.start();
+    }
+
+    private static void presenceLoop() {
+        while (presencing) {
+            JSONObject body = new JSONObject();
+            body.put("code", presenceCode);
+            body.put("mid", presenceMid);
+            body.put("player", presencePlayer);
+            body.put("kind", presenceKind);
+            body.put("avatar", presenceAvatar);
+            body.put("host", presenceHost);
+            try {
+                JSONObject r = postAllow("/api/members/join", body);
+                if (r.optBoolean("kicked", false)) {
+                    presencing = false;
+                    presenceCode = "";
+                    Runnable cb = kickedListener;
+                    if (cb != null) {
+                        try {
+                            cb.run();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    return;
+                }
+            } catch (Exception ignored) {
+                // 网络抖动不打断上报：下一轮再试
+            }
+            if (!presencing) return;
+            try {
+                Thread.sleep(PRESENCE_MS);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    /** 拉一次房间在线名单。服务不可用时抛 IOException，由界面决定要不要退回「只有自己」。 */
+    public static Roster members(String code) throws IOException, InterruptedException {
+        String c = canonical(code);
+        if (!configured() || c.isEmpty()) return new Roster(java.util.List.of(), java.util.List.of());
+        JSONObject r = get("/api/members?code=" + java.net.URLEncoder.encode(c, StandardCharsets.UTF_8));
+        java.util.List<Member> out = new java.util.ArrayList<>();
+        org.json.JSONArray arr = r.optJSONArray("members");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String mid = o.optString("mid", "");
+                if (mid.isBlank()) continue;
+                out.add(new Member(mid, o.optString("player", "玩家"), o.optString("kind", ""),
+                        o.optString("avatar", ""), o.optInt("is_host", 0) == 1));
+            }
+        }
+        java.util.List<String> events = new java.util.ArrayList<>();
+        org.json.JSONArray ev = r.optJSONArray("events");
+        if (ev != null) {
+            for (int i = 0; i < ev.length(); i++) {
+                JSONObject o = ev.optJSONObject(i);
+                if (o == null) continue;
+                String text = o.optString("text", "");
+                if (text.isBlank()) continue;
+                events.add(clock(o.optLong("ts", 0)) + " " + text);
+            }
+        }
+        return new Roster(out, events);
+    }
+
+    /**
+     * 房主把名单里的某名成员移出房间。
+     *
+     * <p>被移出方在下一次上报（≤15 秒）会被服务端挡回 {@code kicked}，启动器随即断开联机并回大厅。</p>
+     */
+    public static void kick(String code, String memberId) throws IOException, InterruptedException {
+        String c = canonical(code);
+        if (c.isEmpty()) throw new IOException("房间码无效。");
+        if (memberId == null || memberId.isBlank()) throw new IOException("没有选中成员。");
+        JSONObject body = new JSONObject();
+        body.put("code", c);
+        body.put("mid", memberId);
+        body.put("host", presenceMid.isEmpty() ? clientId() : presenceMid);
+        post("/api/members/kick", body);
+    }
+
+    private static String canonical(String code) {
+        String raw = code == null ? "" : code.trim();
+        if (raw.isEmpty()) return "";
+        try {
+            String n = Terracotta.normalizeRoom(raw);
+            return Terracotta.isRoomComplete(n) ? n : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String clock(long epochSecond) {
+        try {
+            return java.time.Instant.ofEpochSecond(epochSecond)
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .toLocalTime()
+                    .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"));
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     // ---------------------------------------------------------------- 本地缓存
 
     private static Path cachePath() {
@@ -464,6 +701,23 @@ public final class RoomCodeService {
 
     private static JSONObject post(String path, JSONObject body) throws IOException, InterruptedException {
         return call(path, body, false);
+    }
+
+    /**
+     * 与 {@link #post} 相同，但 HTTP 非 2xx 也把响应体解析出来交给调用方。
+     *
+     * <p>成员上报要靠这个区分「服务端明确说被房主移出」（403 + kicked）和「网络抖了一下」：
+     * 前者必须立刻断开联机，后者只要下一轮重报。</p>
+     */
+    private static JSONObject postAllow(String path, JSONObject body) throws IOException, InterruptedException {
+        HttpResponse<String> r = CLIENT.send(build(base, path, body, false),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        String b = r.body() == null ? "" : r.body();
+        try {
+            return new JSONObject(b);
+        } catch (Exception e) {
+            return new JSONObject();
+        }
     }
 
     /**

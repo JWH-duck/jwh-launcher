@@ -26,7 +26,9 @@ import javafx.scene.shape.Circle;
 import javafx.scene.text.Text;
 import javafx.scene.text.TextFlow;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -34,8 +36,11 @@ import java.util.Set;
  *
  * <p>起始的创建 / 加入房间两栏仍由 {@link MultiplayerView} 弹窗承载；房主进入 host 态后，
  * 弹窗关闭、由 {@link LauncherApp#showMultiplayerRoom()} 切到本页。版面对照设计稿：
- * 左右两个深色圆角面板——左面板房号 / 完整码 / 并排按钮 / 日志，右面板人数 / 玩家网格 / 底部开始游戏。
- * 联机内核目前只掌握本机自己，故玩家网格先呈现房主自己一张卡；在线名单与进出日志待通道支持后再扩充。</p>
+ * 左右两个深色圆角面板——左面板房号 / 完整码 / 并排按钮 / 日志，右面板人数 / 玩家网格 / 底部开始游戏。</p>
+ *
+ * <p>右栏名单来自房间服务的 {@code /api/members}：房主和每名房客进房时各上报一次，之后每 15 秒
+ * 续一次，服务端 45 秒收不到就摘掉。所以这里显示的是「启动器里真的待在这个房间的人」，
+ * 不是游戏世界里的在线玩家——没走启动器、只在游戏里直连进来的人不会出现在这张网格里。</p>
  */
 public class MultiplayerRoomView {
 
@@ -67,11 +72,33 @@ public class MultiplayerRoomView {
     private final Set<String> selectedKick = new HashSet<>();
     private VBox root;
 
+    /** 最近一次拉到的在线名单（房主在前）与最近进出记录。 */
+    private final List<RoomCodeService.Member> roster = new ArrayList<>();
+    private final List<String> events = new ArrayList<>();
+    private String statusLine = "";
+    private long lastPollAt = 0L;
+    private boolean polling = false;
+    private javafx.animation.Timeline poller;
+
     public MultiplayerRoomView(LauncherApp app, HomeView home) {
         this.app = app;
         this.home = home;
         build();
         RelayService.setListener(s -> Platform.runLater(() -> refresh(s)));
+        // 被房主移出：下一次上报就会被服务端挡回，这里立刻断开联机并回大厅。
+        RoomCodeService.setKickedListener(() -> Platform.runLater(() -> {
+            RelayService.idle();
+            roster.clear();
+            events.clear();
+            app.setStatus("你已被房主移出房间。");
+            app.showToast("你已被房主移出房间");
+            app.showMultiplayerLobby();
+        }));
+        // 名单每 4 秒刷一次；页面不在前台（root 已从场景里摘下）时自动跳过，不空跑网络。
+        poller = new javafx.animation.Timeline(
+                new javafx.animation.KeyFrame(javafx.util.Duration.seconds(4), e -> pollRoster(false)));
+        poller.setCycleCount(javafx.animation.Animation.INDEFINITE);
+        poller.play();
         refresh(RelayService.state());
     }
 
@@ -80,6 +107,7 @@ public class MultiplayerRoomView {
     }
 
     public void refresh() {
+        lastPollAt = 0L;
         refresh(RelayService.state());
     }
 
@@ -255,7 +283,6 @@ public class MultiplayerRoomView {
         roomShortLabel.setText("房间号：" + shortNo);
         String full = s.room.isEmpty() ? MultiplayerView.expectedCode : s.room;
         roomFullLabel.setText(full.isEmpty() ? "U/---- ---- ---- ----" : full);
-        countNumText.setText("1 人");
 
         // 同一套版式按角色切换按钮语义：房主开本地世界 / 房客直连房主。
         roomStartBtn.setText(guest ? "启动游戏" : "开始游戏");
@@ -266,19 +293,104 @@ public class MultiplayerRoomView {
             RoomCodeService.updatePort(RelayService.hostPort());
         }
 
-        // 日志区：本机真实联机状态（当前通道不广播他人进出，故暂无他人进出行）。
+        statusLine = statusText(s);
+        renderLog();
+        renderRoster();
+        pollRoster(false);
+    }
+
+    // ------------------------------------------------------------------ 在线名单
+
+    /** 拉一次房间名单。{@code force=true} 时忽略 2.5 秒的节流（踢完人立刻刷新用）。 */
+    private void pollRoster(boolean force) {
+        // 只在本页真正挂在场景里时轮询：切到别的页面后 root 会被摘下，自动停手。
+        if (root == null || root.getScene() == null) return;
+        if (polling) return;
+        long now = System.currentTimeMillis();
+        if (!force && now - lastPollAt < 2500L) return;
+        RelayService.State s = RelayService.state();
+        if (s == null || s.room == null || s.room.isEmpty()) return;
+        final String code = s.room;
+        lastPollAt = now;
+        polling = true;
+        Ui.async2(() -> RoomCodeService.members(code), r -> {
+            polling = false;
+            roster.clear();
+            roster.addAll(r.members);
+            events.clear();
+            events.addAll(r.events.size() > 6 ? r.events.subList(0, 6) : r.events);
+            renderLog();
+            renderRoster();
+        }, err -> {
+            // 拉不到（发号服务关了 / 网络抖动）：保留上一次的名单，右栏不要突然清空
+            polling = false;
+        });
+    }
+
+    private void renderRoster() {
+        if (playerGrid == null) return;
+        playerGrid.getChildren().clear();
+        String myId = RoomCodeService.clientId();
+        boolean selfInRoster = false;
+        for (RoomCodeService.Member m : roster) {
+            if (myId.equals(m.id)) {
+                selfInRoster = true;
+                break;
+            }
+        }
+        int shown = roster.size() + (selfInRoster ? 0 : 1);
+        countNumText.setText(shown + " 人");
+
+        int cell = 0;
+        for (RoomCodeService.Member m : roster) {
+            boolean isSelf = myId.equals(m.id);
+            playerGrid.add(buildCard(m, isSelf), cell % 4, cell / 4);
+            cell++;
+        }
+        // 自己还没出现在名单里（刚进房 / 名单请求失败 / 服务端还是老版本）：
+        // 至少把本机这张卡补上，右栏不会空着只剩一个「0 人」。
+        if (!selfInRoster) {
+            playerGrid.add(buildSelfCard(), cell % 4, cell / 4);
+        }
+    }
+
+    private void renderLog() {
+        if (logBox == null) return;
         logBox.getChildren().clear();
-        String msg = statusText(s);
-        if (!msg.isEmpty()) {
-            Label line = new Label(msg);
+        RelayService.State s = RelayService.state();
+        if (statusLine != null && !statusLine.isEmpty()) {
+            Label line = new Label(statusLine);
             line.setWrapText(true);
             line.setMinWidth(0);
             line.setStyle("-fx-text-fill:" + logColor(s) + "; -fx-font-size:12px;");
             logBox.getChildren().add(line);
         }
+        if (events.isEmpty()) return;
+        Label sep = new Label("房间动态");
+        sep.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px; -fx-padding:8 0 0 0;");
+        logBox.getChildren().add(sep);
+        for (String e : events) {
+            Label line = new Label(e);
+            line.setWrapText(true);
+            line.setMinWidth(0);
+            line.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+            logBox.getChildren().add(line);
+        }
+    }
 
-        playerGrid.getChildren().clear();
-        playerGrid.add(buildCard("self", !guest), 0, 0);
+    /** 账号类型 → 卡片上的小字。 */
+    static String typeText(String kind) {
+        String k = kind == null ? "" : kind.trim().toUpperCase(java.util.Locale.ROOT);
+        switch (k) {
+            case "MICROSOFT":
+                return "正版用户";
+            case "LITTLESKIN":
+                return "LittleSkin";
+            case "OFFLINE":
+                return "离线玩家";
+            default:
+                return k.isEmpty() ? "玩家" : kind;
+        }
     }
 
     private String currentFullCode() {
@@ -316,30 +428,49 @@ public class MultiplayerRoomView {
         return DIM;
     }
 
-    /** 成员卡片：头像 + 昵称 + 类型；房主带皇冠与高亮描边；预选模式下非房主卡右下角出现勾选框。 */
-    private StackPane buildCard(String memberKey, boolean isHost) {
+    /** 名单里的一名成员：头像 + 昵称 + 类型；房主带皇冠与高亮描边；预选模式下非房主卡右下角出现勾选框。 */
+    private StackPane buildCard(RoomCodeService.Member m, boolean isSelf) {
+        String name = m.player == null || m.player.isBlank() ? "玩家" : m.player;
+        return buildCard(m.id, name, typeText(m.kind), m.avatar, m.host, isSelf);
+    }
+
+    /** 本机自己：头像与账号类型直接取当前登录账号。 */
+    private StackPane buildSelfCard() {
+        RelayService.State s = RelayService.state();
+        boolean host = s == null || !s.isGuest();
         String name = ownName();
         String type = "离线玩家";
+        String avatar = "";
+        try {
+            com.jwh.launcher.config.LauncherConfig.Account acc = app.auth.currentAccount(false);
+            if (acc != null) {
+                boolean microsoft = acc.type == com.jwh.launcher.config.LauncherConfig.Account.Type.MICROSOFT;
+                boolean little = acc.type == com.jwh.launcher.config.LauncherConfig.Account.Type.LITTLESKIN;
+                type = microsoft ? "正版用户" : (little ? "LittleSkin" : "离线玩家");
+                if (acc.avatarUrl != null) avatar = acc.avatarUrl;
+            }
+        } catch (Exception ignored) {
+        }
+        return buildCard(RoomCodeService.clientId(), name, type, avatar, host, true);
+    }
+
+    private StackPane buildCard(String memberKey, String name, String type, String avatarUrl,
+                                boolean isHost, boolean isSelf) {
         ImageView avatar = new ImageView();
         avatar.setFitWidth(56);
         avatar.setFitHeight(56);
         avatar.setSmooth(false);
-        try {
-            com.jwh.launcher.config.LauncherConfig.Account acc = app.auth.currentAccount(false);
-            if (acc != null) {
-                if (acc.displayName != null && !acc.displayName.isBlank()) name = acc.displayName;
-                type = (acc.type == com.jwh.launcher.config.LauncherConfig.Account.Type.MICROSOFT
-                        || acc.type == com.jwh.launcher.config.LauncherConfig.Account.Type.LITTLESKIN)
-                        ? "正版用户" : "离线玩家";
-                if (acc.avatarUrl != null && !acc.avatarUrl.isBlank()) {
-                    try { avatar.setImage(new Image(acc.avatarUrl, true)); } catch (Exception ignored) { }
-                }
+        if (avatarUrl != null && avatarUrl.startsWith("http")) {
+            try {
+                avatar.setImage(new Image(avatarUrl, true));
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) { }
+        }
         if (avatar.getImage() == null) {
             try (java.io.InputStream in = MultiplayerRoomView.class.getResourceAsStream("/avatar_steve.png")) {
                 if (in != null) avatar.setImage(new Image(in));
-            } catch (Exception ignored) { }
+            } catch (Exception ignored) {
+            }
         }
 
         Label nameLabel = new Label(name);
@@ -355,7 +486,8 @@ public class MultiplayerRoomView {
         card.setMaxWidth(Double.MAX_VALUE);
         card.setUserData(memberKey);
         card.setStyle("-fx-background-color:" + CARD_BG + "; -fx-background-radius:16;"
-                + " -fx-border-color:" + (isHost ? SELF_BORDER : CARD_BORDER) + "; -fx-border-radius:16;");
+                + " -fx-border-color:" + ((isHost || isSelf) ? SELF_BORDER : CARD_BORDER)
+                + "; -fx-border-radius:16;");
         VBox inner = new VBox(10, avatar, info);
         inner.setAlignment(Pos.CENTER);
         card.getChildren().add(inner);
@@ -420,14 +552,45 @@ public class MultiplayerRoomView {
         refresh(RelayService.state());
     }
 
+    /**
+     * 确认踢人：逐个把这个成员从房间名单里移出（服务端记进黑名单）。
+     *
+     * <p>被移出方在下一次上报（≤15 秒）被服务端挡回，启动器随即断开联机、退回大厅。
+     * 注意：只能断掉「走启动器进房」的人；不经过启动器、只在游戏里直连的玩家不在名单里，也踢不到。</p>
+     */
     private void confirmKick() {
         if (selectedKick.isEmpty()) {
             app.setStatus("请先勾选要踢出的成员。");
             return;
         }
-        // TODO: 联机成员通道接入后，向选中成员下发踢出指令并断开其虚拟网连接。
-        app.setStatus("已请求踢出 " + selectedKick.size() + " 名成员（踢出指令待联机成员通道支持）。");
-        exitKickMode();
+        final java.util.List<String> targets = new ArrayList<>(selectedKick);
+        final String code = currentFullCode();
+        confirmKickBtn.setDisable(true);
+        Ui.async2(() -> {
+            int ok = 0;
+            String firstError = null;
+            for (String mid : targets) {
+                try {
+                    RoomCodeService.kick(code, mid);
+                    ok++;
+                } catch (Exception e) {
+                    if (firstError == null) firstError = e.getMessage();
+                }
+            }
+            if (ok == 0) {
+                throw new java.io.IOException(firstError == null ? "移出失败。" : firstError);
+            }
+            return ok;
+        }, ok -> {
+            confirmKickBtn.setDisable(false);
+            exitKickMode();
+            app.setStatus("已移出 " + ok + " 名成员，对方会在 15 秒内断开联机。");
+            app.showToast("已移出 " + ok + " 名成员");
+            pollRoster(true);
+        }, err -> {
+            confirmKickBtn.setDisable(false);
+            app.setStatus("移出失败：" + err.getMessage());
+        });
     }
 
     private void toggleMember(String memberKey) {

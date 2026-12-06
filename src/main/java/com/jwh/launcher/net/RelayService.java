@@ -644,12 +644,15 @@ public final class RelayService {
     /** 断开：回待机（内核进程保留，下次同网络可复用，少一次 UAC）。 */
     public static void idle() {
         cancel = true;
+        // 离开房间先把本机从在线名单里注销，房主那边的人数立刻就少一个。
+        RoomCodeService.stopPresence();
         setState(State.of("offline"));
     }
 
     /** 彻底停止内核进程（需要管理员，会弹一次 UAC）。 */
     public static void shutdown() {
         cancel = true;
+        RoomCodeService.stopPresence();
         int p = pid;
         if (p > 0) {
             try {

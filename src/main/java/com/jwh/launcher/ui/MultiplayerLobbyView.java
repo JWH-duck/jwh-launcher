@@ -542,6 +542,7 @@ public class MultiplayerLobbyView {
         MultiplayerView.activeShort = shortCode == null ? "" : shortCode;
         MultiplayerView.expectedCode = t.code;
         RelayService.join(t.code, t.port, MultiplayerView.activeShort);
+        MultiplayerView.presence(app, t.code, false);
         app.showMultiplayerRoom();
     }
 
@@ -572,6 +573,7 @@ public class MultiplayerLobbyView {
             RelayService.host(t.code, t.shortCode);
             return t;
         }, t -> {
+            MultiplayerView.presence(app, t.code, true);
             visPublic.setDisable(false);
             visPassword.setDisable(false);
             pwdField.setDisable(false);

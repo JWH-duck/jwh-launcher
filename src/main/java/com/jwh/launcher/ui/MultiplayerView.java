@@ -255,6 +255,7 @@ public final class MultiplayerView {
             hostBtn.setDisable(false);
             joinBtn.setDisable(false);
             RoomCodeService.Ticket t = (RoomCodeService.Ticket) res;
+            presence(app, t.code, true);
             statusLabel.setText("房间号 " + t.shortCode + " 已分配，正在建立联机通道…");
         }, err -> {
             hostBtn.setDisable(false);
@@ -306,6 +307,7 @@ public final class MultiplayerView {
             hostBtn.setDisable(false);
             joinBtn.setDisable(false);
             RoomCodeService.Target t = (RoomCodeService.Target) res;
+            presence(app, t.code, false);
             if (t.port <= 0) {
                 statusLabel.setText("房主的游戏还没进存档（服务器上还没有端口信息）。"
                         + "房主进入世界后会自动开局域网，等他那边准备好再点一次「加入房间」。");
@@ -411,9 +413,31 @@ public final class MultiplayerView {
     }
 
     /**
-     * 显示 6 位短号。{@code active=false} 表示号已从服务器拿到、但通道还没建好
-     * （此时朋友查号能查到，但连不上），用灰色区分；host-ready 之后才点亮。
+     * 把当前账号写进房间在线名单：房主建房成功后、房客入房成功后各调一次。
+     *
+     * <p>名单只上报昵称、账号类型和头像地址，不上报任何凭据；房间内页右栏就是读这份名单渲染的。</p>
      */
+    static void presence(LauncherApp app, String code, boolean host) {
+        String name = "JWH-Player";
+        String kind = "OFFLINE";
+        String avatar = "";
+        try {
+            com.jwh.launcher.config.LauncherConfig.Account acc = app.auth.currentAccount(false);
+            if (acc != null) {
+                if (acc.displayName != null && !acc.displayName.isBlank()) name = acc.displayName;
+                if (acc.type == com.jwh.launcher.config.LauncherConfig.Account.Type.MICROSOFT) {
+                    kind = "MICROSOFT";
+                } else if (acc.type == com.jwh.launcher.config.LauncherConfig.Account.Type.LITTLESKIN) {
+                    kind = "LITTLESKIN";
+                }
+                if (acc.avatarUrl != null) avatar = acc.avatarUrl;
+            }
+        } catch (Exception ignored) {
+        }
+        RoomCodeService.startPresence(code, name, kind, avatar, host);
+    }
+
+    /** 显示 6 位短号。{@code active=false} 表示号已从服务器拿到、但通道还没建好，用灰色区分。 */
     private static void showShortCode(String shortCode, boolean active) {
         if (shortLabel == null || shortCode == null || shortCode.isBlank()) return;
         shortLabel.setText(shortCode);
