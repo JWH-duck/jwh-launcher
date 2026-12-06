@@ -588,6 +588,16 @@ public class LauncherApp extends Application {
 
         stage.setOnCloseRequest(e -> {
             ConfigManager.save(config);
+            // 房主关窗口 = 关房间：立刻释放房号，让这间房从联机大厅消失。
+            // 房客退出不碰别人的房号，只释放自己作为房主时开的那间。
+            try {
+                com.jwh.launcher.net.RelayService.State rs = com.jwh.launcher.net.RelayService.state();
+                String shortCode = MultiplayerView.activeShortCode();
+                if (rs != null && rs.isHost() && shortCode != null && !shortCode.isBlank()) {
+                    com.jwh.launcher.net.RoomCodeService.releaseOnExit(shortCode, 1200);
+                }
+            } catch (Exception ignored) {
+            }
             Platform.exit();
         });
     }

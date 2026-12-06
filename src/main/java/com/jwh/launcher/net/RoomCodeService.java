@@ -286,7 +286,34 @@ public final class RoomCodeService {
             body.put("short", shortCode);
             post("/api/release", body);
         } catch (Exception ignored) {
-            // 释放失败无所谓，服务器会按时长自动回收
+            // 释放失败无所谓，服务器会按时长的空闲心跳自动回收
+        }
+    }
+
+    /**
+     * 启动器退出前释放房号：房主关窗口后房间立刻从大厅消失，不用等心跳超时。
+     *
+     * <p>关闭窗口是同步流程，这里最多等 {@code waitMillis} 让请求发出去；发不出去也不影响退出，
+     * 服务端还有心跳判活兜底（90 秒内没有心跳同样会从大厅摘掉）。</p>
+     */
+    public static void releaseOnExit(String shortCode, long waitMillis) {
+        stopHeartbeat();
+        if (!configured() || shortCode == null || shortCode.isBlank()) return;
+        String s = shortCode.trim();
+        Thread t = new Thread(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("short", s);
+                post("/api/release", body);
+            } catch (Exception ignored) {
+            }
+        }, "jwh-room-release-exit");
+        t.setDaemon(true);
+        t.start();
+        try {
+            t.join(Math.max(0L, waitMillis));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

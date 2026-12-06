@@ -56,6 +56,11 @@ public final class MultiplayerView {
     /** 本次建房从发号服务器拿到的完整码。 */
     static volatile String expectedCode = "";
 
+    /** 给包外（LauncherApp 关闭窗口）读当前房间号，用于房主退出时释放房间。 */
+    public static String activeShortCode() {
+        return activeShort;
+    }
+
     private static boolean guestAutoLaunched;
     private static String lastRoom = "";
     /** 弹窗关闭回调：房主进入 host 态切到内置房间页时由 render 触发。 */

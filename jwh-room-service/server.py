@@ -37,6 +37,12 @@ DEFAULT_TTL = 5400
 MIN_TTL = 60
 MAX_TTL = 86400
 
+# 心跳判活：客户端每 30 秒 beat 一次。
+# STALE_SEC 内没有心跳 = 房主已关启动器 / 掉线，房间立即从大厅消失（短号也失效）。
+# PURGE_SEC 后连记录一起删掉，避免表里堆积死房。
+STALE_SEC = 90
+PURGE_SEC = 600
+
 # 房间可见性：private 只靠房号加入（不进大厅）；public 公开房；password 非公开密码房。
 VISIBILITIES = ("private", "public", "password")
 PWD_RE = re.compile(r"^\d{4}$")
@@ -120,7 +126,8 @@ class Store:
             " ttl INTEGER NOT NULL,"
             " expires INTEGER NOT NULL,"
             " visibility TEXT NOT NULL DEFAULT 'private',"
-            " pwd TEXT NOT NULL DEFAULT '')"
+            " pwd TEXT NOT NULL DEFAULT '',"
+            " last_beat INTEGER NOT NULL DEFAULT 0)"
         )
         # 老库迁移：1.0.34 之前的 rooms 表没有 visibility / pwd 两列。
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(rooms)").fetchall()}
@@ -128,6 +135,11 @@ class Store:
             self.db.execute("ALTER TABLE rooms ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'")
         if "pwd" not in cols:
             self.db.execute("ALTER TABLE rooms ADD COLUMN pwd TEXT NOT NULL DEFAULT ''")
+        # 1.0.35 增加心跳时间。老行按「刚心跳过」处理，让现存房主的心跳能立刻续上，
+        # 已经没人管的死房则在 STALE_SEC 后自动从大厅消失。
+        if "last_beat" not in cols:
+            self.db.execute("ALTER TABLE rooms ADD COLUMN last_beat INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("UPDATE rooms SET last_beat=? WHERE last_beat=0", (self._now(),))
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_rooms_code ON rooms(code)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_rooms_expires ON rooms(expires)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_rooms_vis ON rooms(visibility)")
@@ -138,7 +150,17 @@ class Store:
         return int(time.time())
 
     def _sweep(self):
-        self.db.execute("DELETE FROM rooms WHERE expires <= ?", (self._now(),))
+        now = self._now()
+        self.db.execute("DELETE FROM rooms WHERE expires <= ?", (now,))
+        self.db.execute("DELETE FROM rooms WHERE last_beat < ?", (now - PURGE_SEC,))
+        self.db.commit()
+
+    def _alive(self, rec):
+        """心跳在 STALE_SEC 内才算活着：房主关掉启动器后，房号立即失效。"""
+        try:
+            return int(rec["last_beat"] or 0) >= self._now() - STALE_SEC
+        except (KeyError, TypeError, ValueError):
+            return True
 
     def alloc(self, ttl, player, visibility="private", password=""):
         vis = norm_visibility(visibility)
@@ -159,9 +181,9 @@ class Store:
                 expires = self._now() + ttl
                 try:
                     self.db.execute(
-                        "INSERT INTO rooms(short,code,player,port,ttl,expires,visibility,pwd)"
-                        " VALUES(?,?,?,?,?,?,?,?)",
-                        (short, code, player, 0, ttl, expires, vis, pwd),
+                        "INSERT INTO rooms(short,code,player,port,ttl,expires,visibility,pwd,last_beat)"
+                        " VALUES(?,?,?,?,?,?,?,?,?)",
+                        (short, code, player, 0, ttl, expires, vis, pwd, self._now()),
                     )
                     self.db.commit()
                 except sqlite3.IntegrityError:
@@ -183,7 +205,8 @@ class Store:
             p = row["port"]
             if port is not None and 0 < port < 65536:
                 p = int(port)
-            self.db.execute("UPDATE rooms SET expires=?, port=? WHERE short=?", (expires, p, short))
+            self.db.execute("UPDATE rooms SET expires=?, port=?, last_beat=? WHERE short=?",
+                            (expires, p, self._now(), short))
             self.db.commit()
             return {"ok": True, "short": short, "expires": expires, "port": p or 0}
 
@@ -197,23 +220,27 @@ class Store:
         with self.lock:
             self._sweep()
             row = self.db.execute("SELECT * FROM rooms WHERE short=?", (short,)).fetchone()
-            return dict(row) if row else None
+            if not row or not self._alive(row):
+                return None
+            return dict(row)
 
     def by_code(self, code):
         with self.lock:
             self._sweep()
             row = self.db.execute("SELECT * FROM rooms WHERE code=?", (code,)).fetchone()
-            return dict(row) if row else None
+            if not row or not self._alive(row):
+                return None
+            return dict(row)
 
     def listed(self, limit=120):
-        """联机大厅列表：只出公开房与非公开密码房，密码永远不下发。"""
+        """联机大厅列表：只出心跳还活着的公开房与非公开密码房，密码永远不下发。"""
         with self.lock:
             self._sweep()
             rows = self.db.execute(
                 "SELECT short,player,port,visibility,expires FROM rooms"
-                " WHERE visibility IN ('public','password')"
+                " WHERE visibility IN ('public','password') AND last_beat >= ?"
                 " ORDER BY (port > 0) DESC, expires DESC LIMIT ?",
-                (limit,),
+                (self._now() - STALE_SEC, limit),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -223,14 +250,22 @@ class Store:
             total = self.db.execute("SELECT COUNT(*) AS n FROM rooms").fetchone()["n"]
             listed = self.db.execute(
                 "SELECT COUNT(*) AS n FROM rooms WHERE visibility IN ('public','password')"
+                " AND last_beat >= ?",
+                (self._now() - STALE_SEC,),
             ).fetchone()["n"]
             rows = self.db.execute(
                 "SELECT short,player,expires FROM rooms ORDER BY expires DESC LIMIT 10"
             ).fetchall()
+            alive = self.db.execute(
+                "SELECT COUNT(*) AS n FROM rooms WHERE last_beat >= ?",
+                (self._now() - STALE_SEC,),
+            ).fetchone()["n"]
             return {
                 "ok": True,
                 "rooms": total,
+                "alive": alive,
                 "listed": listed,
+                "stale_sec": STALE_SEC,
                 "now": self._now(),
                 "sample": [dict(r) for r in rows],
             }
@@ -252,7 +287,7 @@ def clamp_ttl(raw):
 # ---------- HTTP ----------
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "jwh-room/1.1"
+    server_version = "jwh-room/1.2"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # 交给 systemd journald 收

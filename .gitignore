@@ -1,6 +1,7 @@
 # ---- 构建 / 打包产物 ----
 target/
 dist/
+build-multiplatform/
 *.class
 dependency-reduced-pom.xml
 
