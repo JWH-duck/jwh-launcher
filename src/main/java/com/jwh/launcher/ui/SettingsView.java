@@ -85,6 +85,8 @@ public class SettingsView {
     private VBox memoryRow;
     private VBox tabPersonal, tabEnv, tabOther;
     private final Label[] tabLabels = new Label[3];
+    /** 标签下方的下划线（选中显示，未选中透明），宽度跟随文字。 */
+    private final javafx.scene.layout.Region[] tabUnderlines = new javafx.scene.layout.Region[3];
     private int activeTab = 0;
     /** 仅包裹三标签内容区的滚动容器；标签行与操作钮固定在其上方不随滚动。 */
     private ScrollPane contentScroll;
@@ -174,6 +176,7 @@ public class SettingsView {
         applyTab(tabOther, idx == 2);
         for (int i = 0; i < tabLabels.length; i++) {
             if (tabLabels[i] != null) tabLabels[i].setStyle(tabStyle(i == idx));
+            if (tabUnderlines[i] != null) tabUnderlines[i].setOpacity(i == idx ? 1 : 0);
         }
     }
 
@@ -183,16 +186,19 @@ public class SettingsView {
         page.setManaged(visible);
     }
 
+    /**
+     * 标签文字样式：与下载中心标签行（style.css 的 .jwh-download-tabs）保持同色同字号——
+     * 选中纯白加粗 17px、未选中 rgba(255,255,255,0.55) 16px，都不带底板；
+     * 选中状态由下方 2px 粉色下划线（#D982C2）区分。
+     */
     private static String tabStyle(boolean selected) {
-        if (selected) {
-            return "-fx-text-fill:#ffffff; -fx-font-weight:bold; -fx-font-size:15px;"
-                    + "-fx-background-color:rgba(217,130,194,0.12);"
-                    + "-fx-border-color:#d982c2; -fx-border-width:1.5; -fx-border-radius:10;"
-                    + "-fx-background-radius:10; -fx-padding:7 18; -fx-cursor:hand;";
-        }
-        return "-fx-text-fill:rgba(255,255,255,0.55); -fx-font-size:15px;"
+        String color = selected ? "#ffffff" : "rgba(255,255,255,0.55)";
+        String weight = selected ? "bold" : "normal";
+        String size = selected ? "17px" : "16px";
+        return "-fx-text-fill:" + color + "; -fx-font-size:" + size
+                + "; -fx-font-weight:" + weight + ";"
                 + "-fx-background-color:transparent; -fx-border-color:transparent;"
-                + "-fx-padding:7 18; -fx-cursor:hand;";
+                + "-fx-padding:0; -fx-cursor:hand;";
     }
 
     // ------------------------------------------------------------------ 内存
@@ -260,8 +266,25 @@ public class SettingsView {
             final int idx = i;
             Label tab = new Label(titles[i]);
             tabLabels[i] = tab;
-            tab.setOnMouseClicked(e -> switchTab(idx));
-            topRow.getChildren().add(tab);
+
+            // 下划线跟随文字宽度，选中时显示（2px，#D982C2，与下载中心标签一致）
+            javafx.scene.layout.Region underline = new javafx.scene.layout.Region();
+            underline.setMinHeight(2);
+            underline.setPrefHeight(2);
+            underline.setMaxHeight(2);
+            underline.setBackground(new javafx.scene.layout.Background(
+                    new javafx.scene.layout.BackgroundFill(Color.web("#d982c2"), null, null)));
+            underline.prefWidthProperty().bind(tab.widthProperty().add(2));
+            underline.setTranslateX(-1);
+            underline.setOpacity(0);
+            tabUnderlines[i] = underline;
+
+            VBox cell = new VBox(8, tab, underline);
+            cell.setFillWidth(false);
+            cell.setAlignment(Pos.TOP_LEFT);
+            cell.setPadding(new Insets(0, 18, 0, 18));
+            cell.setOnMouseClicked(e -> switchTab(idx));
+            topRow.getChildren().add(cell);
         }
 
         HBox spacer = new HBox();
