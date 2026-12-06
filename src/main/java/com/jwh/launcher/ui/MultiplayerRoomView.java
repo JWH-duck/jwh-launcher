@@ -253,8 +253,21 @@ public class MultiplayerRoomView {
         // 操作绑定：房主开本地世界，房客直连房主。版式与内容完全一致，只有按钮语义按角色切换。
         roomStartBtn.setOnAction(e -> {
             RelayService.State cur = RelayService.state();
+            if (cur != null && cur.isGuest()) {
+                // 房客只有通道真正连上房主的存档世界之后才能「一键进屋」：
+                // 这时才拿到 10.144.144.1:<房主端口>，启动参数里会带 --quickPlayMultiplayer，
+                // 游戏从标题界面直接进房主的存档。没连上就启动等于普通开局 → 落在标题界面，
+                // 用户还得自己点「多人游戏」，正是要消掉的体验。
+                if (!cur.ready() || cur.url.isBlank()) {
+                    app.showToast("还在连房主的世界（" + guestStageText(cur) + "），连上后点这里会直接进存档。");
+                    return;
+                }
+                app.showHome();
+                home.launchToServer(cur.url);
+                return;
+            }
             app.showHome();
-            home.launchToServer(cur != null && cur.isGuest() ? cur.url : null);
+            home.launchToServer(null);
         });
         confirmKickBtn.setOnAction(e -> confirmKick());
         roomLeaveBtn.setOnAction(e -> {
@@ -413,11 +426,26 @@ public class MultiplayerRoomView {
             case "guest-connecting":
                 return s.detail.isEmpty() ? "正在连接房主…" : s.detail;
             case "guest-ready":
-                return "已连上房主的游戏，点「启动游戏」进入世界。";
+                return "已连上房主的游戏，点「启动游戏」直接进入房主的存档世界（不用再点多人游戏）。";
             case "error":
                 return "联机中断：" + (s.error.isEmpty() ? "未知错误。" : s.error);
             default:
                 return s.detail == null ? "" : s.detail;
+        }
+    }
+
+    /** 房客还没连上时的进度说明，给「启动游戏」的拦截提示用。 */
+    private static String guestStageText(RelayService.State s) {
+        String kind = s == null || s.kind == null ? "" : s.kind;
+        switch (kind) {
+            case "guest-starting":
+                return "正在建立联机通道";
+            case "guest-connecting":
+                return "通道已通，正在等房主那边响应";
+            case "error":
+                return s.error.isEmpty() ? "联机已中断" : s.error;
+            default:
+                return "还没开始连接房主";
         }
     }
 

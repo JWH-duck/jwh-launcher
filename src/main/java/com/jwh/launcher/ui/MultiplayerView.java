@@ -344,8 +344,8 @@ public final class MultiplayerView {
                 break;
             case "host-waiting-port":
                 statusLabel.setText("【还差最后一步】" + (s.detail.isEmpty()
-                        ? "现在启动游戏 → 进存档 → 按 Esc →「对局域网开放」→「创建局域网世界」；"
-                          + "看到聊天栏「本地游戏已在端口 xxxxx 上开启」后，这里会自动变成「房间已就绪」。"
+                        ? "点「开始游戏」，进存档后启动器会自动开局域网（不用手动按 Esc 开）；"
+                          + "扫到端口这里会自动变成「房间已就绪」，房客进游戏会直接出现在你的世界里。"
                         : s.detail));
                 break;
             case "host-ready":
@@ -355,7 +355,7 @@ public final class MultiplayerView {
                 }
                 statusLabel.setText("房间已就绪！房间号 " + (activeShort.isEmpty() ? expectedCode : activeShort)
                         + "，朋友报这个号就能进你的世界"
-                        + (s.url.isEmpty() ? "。" : "（他那边会自动连到 " + s.url + "）。"));
+                        + (s.url.isEmpty() ? "。" : "（他点「启动游戏」会直接进入存档世界，不用手动连 " + s.url + "）。"));
                 break;
             case "guest-starting":
                 statusLabel.setText(s.detail.isEmpty()

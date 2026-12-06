@@ -475,7 +475,20 @@ public class GameLauncher {
         vars.put("auth_xuid", "");
         vars.put("resolution_width", String.valueOf(config.windowWidth));
         vars.put("resolution_height", String.valueOf(config.windowHeight));
-        vars.put("quickPlayPath", "");
+        // 版本模板里的 ${natives_directory}/${classpath} 必须给实值：
+        // 以前不填 → 命令行里留下字面量 "${classpath}"（多出一条垃圾 -cp）和
+        // "-Djava.library.path=${natives_directory}"（还会在实例目录里建出一个同名垃圾目录）。
+        vars.put("natives_directory", nativeDirs.isEmpty()
+                ? gameDir.resolve("natives").toString() : nativeDirs.iterator().next().toString());
+        vars.put("classpath", String.join(java.io.File.pathSeparator, classpath));
+        // quickPlayPath 是 MC 记录「这次快速游玩去哪了」的日志文件，必须是真实路径；
+        // 以前传空串，命令里就是 "--quickPlayPath <空>"，既无意义也容易触发各版本不同的异常分支。
+        Path quickPlayLog = ConfigManager.configPath().getParent().resolve("logs").resolve("quickplay.log");
+        try {
+            Files.createDirectories(quickPlayLog.getParent());
+        } catch (IOException ignored) {
+        }
+        vars.put("quickPlayPath", quickPlayLog.toString());
         vars.put("quickPlaySingleplayer", "");
         vars.put("quickPlayMultiplayer", quickPlay);
         vars.put("quickPlayRealms", "");
@@ -483,6 +496,15 @@ public class GameLauncher {
         // --- 游戏参数 ---
         List<String> gameArgs = new ArrayList<>();
         JSONObject arguments = Json.optObj(v, "arguments");
+        // 加载器/整合包实例（Fabric、Quilt、OptiFine、各类 modpack）的 version.json 只有 inheritsFrom
+        // 和少量 jvm 参数，游戏参数全在基础版本（如 1.21.1）的 json 里。官方启动器同样按 inheritsFrom
+        // 合并 arguments；以前这里只读实例自身 → gameArgs 为空 → 落到下面的「极老版本兜底」，
+        // 于是 --quickPlayMultiplayer / --width / --height / --fullscreen 全部丢失（房客直连必然失效）。
+        JSONObject baseArguments = base == null ? null : Json.optObj(base, "arguments");
+        if ((arguments == null || !arguments.has("game"))
+                && baseArguments != null && baseArguments.has("game")) {
+            arguments = baseArguments;
+        }
         if (arguments != null && arguments.has("game")) {
             // 1.13+ 新格式
             JSONArray game = arguments.optJSONArray("game");
@@ -502,9 +524,10 @@ public class GameLauncher {
                     }
                 }
             }
-        } else if (v.has("minecraftArguments")) {
-            // 1.12.2 及以前
-            String legacy = v.optString("minecraftArguments");
+        } else if (v.has("minecraftArguments") || (base != null && base.has("minecraftArguments"))) {
+            // 1.12.2 及以前（加载器实例同样可能把这一段留在基础版本里）
+            JSONObject legacyOwner = v.has("minecraftArguments") ? v : base;
+            String legacy = legacyOwner.optString("minecraftArguments");
             for (String s : legacy.trim().split("\\s+")) {
                 if (!s.isBlank()) gameArgs.add(replaceVars(s, vars));
             }
@@ -566,24 +589,37 @@ public class GameLauncher {
         // 必须原样执行，否则报 "Missing libraryDirectory system property" 或缺少模块/开放参数。
         if (arguments != null && arguments.has("jvm")) {
             JSONArray jvm = arguments.optJSONArray("jvm");
+            List<String> raw = new ArrayList<>();
             for (int i = 0; i < jvm.length(); i++) {
                 Object o = jvm.get(i);
                 if (o instanceof String s) {
                     String r = replaceVars(s, vars);
-                    if (!r.isBlank()) cmd.add(r);
+                    if (!r.isBlank()) raw.add(r);
                 } else if (o instanceof JSONObject obj) {
                     if (!rulesAllow(obj.optJSONArray("rules"))) continue;
                     Object val = obj.opt("value");
                     if (val instanceof String s) {
                         String r = replaceVars(s, vars);
-                        if (!r.isBlank()) cmd.add(r);
+                        if (!r.isBlank()) raw.add(r);
                     } else if (val instanceof JSONArray arr) {
                         for (int j = 0; j < arr.length(); j++) {
                             String r = replaceVars(arr.getString(j), vars);
-                            if (!r.isBlank()) cmd.add(r);
+                            if (!r.isBlank()) raw.add(r);
                         }
                     }
                 }
+            }
+            // 模板里的 -cp/--classpath 与 -Djava.library.path=… 由本方法自己拼（native_dirs 走
+            // 多目录集合，classpath 走 CRC 校验后的列表），模板那一条必须丢掉，否则命令行里会出现
+            // 两条 -cp（后一条覆盖前一条不算错，但让排查工具与报错信息彻底失真）。
+            for (int i = 0; i < raw.size(); i++) {
+                String r = raw.get(i);
+                if ("-cp".equals(r) || "-classpath".equals(r) || "--class-path".equals(r)) {
+                    i++; // 连同紧随其后的值一起跳过
+                    continue;
+                }
+                if (r.startsWith("-Djava.library.path=")) continue;
+                cmd.add(r);
             }
         }
 

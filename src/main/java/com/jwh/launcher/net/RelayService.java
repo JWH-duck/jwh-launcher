@@ -515,7 +515,7 @@ public final class RelayService {
         while (!cancel && System.currentTimeMillis() < deadline) {
             if (tcpReachable(HOST_IP, hostPort, 2_500)) {
                 setState(State.of("guest-ready", code, url,
-                        "已连上房主的游戏。在游戏里用「直接连接」填 " + url + " 就能进。"));
+                        "已连上房主的游戏。点「启动游戏」会直接进入房主的世界（不用再点多人游戏）。"));
                 return;
             }
             Thread.sleep(1_200L);
