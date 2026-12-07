@@ -230,6 +230,16 @@ public final class ModpackImporter {
             String base = m.group(1);
             if (best == null || base.length() < best.length()) best = base;
         }
+        if (best != null) return best;
+        // 版本目录名与 json 名不一致（改过文件夹名的包很常见）时按目录退一步定位
+        java.util.regex.Pattern loose =
+                java.util.regex.Pattern.compile("^(.*?)(versions/[^/]+/[^/]+\\.json)$");
+        for (String n : names) {
+            java.util.regex.Matcher m = loose.matcher(n);
+            if (!m.matches()) continue;
+            String base = m.group(1);
+            if (best == null || base.length() < best.length()) best = base;
+        }
         return best == null ? "" : best;
     }
 

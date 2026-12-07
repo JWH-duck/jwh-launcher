@@ -639,11 +639,14 @@ public class PackInstaller {
         Path tmp = unpack(packFile);
         try {
             Path root = packRoot(tmp, basePrefix);
-            String vid = findVersionId(root);
-            if (vid == null) {
-                throw new IllegalStateException("这个压缩包是 .minecraft 目录结构，但里面没有 versions/<版本>/<版本>.json，"
-                        + "无法建成可启动的实例。\n请确认拖入的是整合包本体，而不是带启动器和游戏目录的完整客户端。");
+            VerDir vd = findVersionDir(root);
+            if (vd == null) {
+                throw new IllegalStateException(
+                        "这个压缩包是 .minecraft 目录结构，但找不出可用的版本 JSON，无法建成可启动的实例。\n"
+                        + versionsDiagnosis(root)
+                        + "\n请确认拖入的是整合包本体，而不是只带模组的客户端目录。");
             }
+            String vid = vd.name;
             String targetId = uniqueId(sanitize(vid, "imported"));
             Path srcVd = root.resolve("versions").resolve(vid);
             Path dstVd = config.versionsPath().resolve(targetId);
@@ -666,8 +669,8 @@ public class PackInstaller {
                 }
             }
 
-            Path vjson = dstVd.resolve(vid + ".json");
-            if (!Files.exists(vjson)) throw new IllegalStateException("版本 JSON 缺失（" + vid + ".json）。");
+            Path vjson = dstVd.resolve(vd.json);
+            if (!Files.exists(vjson)) throw new IllegalStateException("版本 JSON 缺失（" + vd.json + "）。");
             JSONObject vj = new JSONObject(Files.readString(vjson, StandardCharsets.UTF_8));
             String parent = vj.optString("inheritsFrom", "");
             if (!parent.isBlank()) {
@@ -680,9 +683,11 @@ public class PackInstaller {
                 }
             }
             Files.move(vjson, dstVd.resolve(targetId + ".json"), StandardCopyOption.REPLACE_EXISTING);
-            Path jar = dstVd.resolve(vid + ".jar");
-            if (Files.exists(jar)) {
-                Files.move(jar, dstVd.resolve(targetId + ".jar"), StandardCopyOption.REPLACE_EXISTING);
+            if (vd.jar != null) {
+                Path jar = dstVd.resolve(vd.jar);
+                if (Files.exists(jar)) {
+                    Files.move(jar, dstVd.resolve(targetId + ".jar"), StandardCopyOption.REPLACE_EXISTING);
+                }
             }
             vj.put("id", targetId);
             Files.writeString(dstVd.resolve(targetId + ".json"), vj.toString(), StandardCharsets.UTF_8);
@@ -698,19 +703,89 @@ public class PackInstaller {
         }
     }
 
-    /** versions/ 下第一个带同名 json 的版本目录名。 */
-    private static String findVersionId(Path mcRoot) {
+    /** 版本目录信息：目录名、目录内 json 文件名、可用的 jar 文件名（可能为 null）。 */
+    private record VerDir(String name, String json, String jar) {
+    }
+
+    /**
+     * 在 versions 下找可用的版本：先找同名 json，再放宽到目录内任意 json。
+     * 很多整合包作者改过文件夹名，目录名列与 json 名不一致，按同名硬匹配会误判成"没有版本"。
+     */
+    private static VerDir findVersionDir(Path mcRoot) {
         Path versions = mcRoot.resolve("versions");
         if (!Files.isDirectory(versions)) return null;
+        java.util.List<Path> dirs;
         try (var s = Files.list(versions)) {
-            for (Path d : s.toList()) {
-                if (!Files.isDirectory(d)) continue;
-                String v = d.getFileName().toString();
-                if (Files.exists(d.resolve(v + ".json"))) return v;
+            dirs = s.filter(Files::isDirectory).sorted().toList();
+        } catch (IOException e) {
+            return null;
+        }
+        for (Path d : dirs) {
+            String v = d.getFileName().toString();
+            if (Files.isRegularFile(d.resolve(v + ".json"))) {
+                return new VerDir(v, v + ".json", pickJar(d, v + ".jar"));
             }
-        } catch (IOException ignored) {
+        }
+        for (Path d : dirs) {
+            String v = d.getFileName().toString();
+            String json = firstFile(d, ".json");
+            if (json == null) continue;
+            String base = json.substring(0, json.length() - 5);
+            return new VerDir(v, json, pickJar(d, base + ".jar"));
         }
         return null;
+    }
+
+    private static String pickJar(Path dir, String preferred) {
+        if (Files.isRegularFile(dir.resolve(preferred))) return preferred;
+        String any = firstFile(dir, ".jar");
+        return any != null ? any : null;
+    }
+
+    private static String firstFile(Path dir, String suffix) {
+        try (var s = Files.list(dir)) {
+            return s.filter(Files::isRegularFile)
+                    .map(p -> p.getFileName().toString())
+                    .filter(n -> n.toLowerCase().endsWith(suffix))
+                    .sorted()
+                    .findFirst().orElse(null);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** 找不到版本时列出 versions 里到底有什么，让用户一眼看出包的问题。 */
+    private static String versionsDiagnosis(Path mcRoot) {
+        Path versions = mcRoot.resolve("versions");
+        if (!Files.isDirectory(versions)) {
+            return "包内没有 versions 目录（不是完整的 .minecraft 客户端结构）。";
+        }
+        StringBuilder sb = new StringBuilder("包内 versions 目录里有：");
+        try (var s = Files.list(versions)) {
+            int c = 0;
+            for (Path p : s.sorted().toList()) {
+                if (c++ >= 6) {
+                    sb.append("\n…（其余省略）");
+                    break;
+                }
+                String name = p.getFileName().toString();
+                if (Files.isDirectory(p)) {
+                    long jsons;
+                    try (var t = Files.list(p)) {
+                        jsons = t.filter(Files::isRegularFile)
+                                .filter(x -> x.getFileName().toString().toLowerCase().endsWith(".json"))
+                                .count();
+                    }
+                    sb.append("\n· ").append(name).append("/ 内 ").append(jsons).append(" 个 json");
+                } else {
+                    sb.append("\n· ").append(name);
+                }
+            }
+            if (c == 0) sb.append("（空目录）");
+        } catch (IOException e) {
+            return "读取 versions 目录失败：" + e.getMessage();
+        }
+        return sb.toString();
     }
 
     /** 删除临时目录（尽力而为）。 */
