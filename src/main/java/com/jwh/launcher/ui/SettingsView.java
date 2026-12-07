@@ -250,8 +250,12 @@ public class SettingsView {
 
     // ------------------------------------------------------------------ 根布局
 
-    /** 设置页背景色（深紫黑，取自设计稿 #1F1529）。 */
-    private static final String PAGE_BG = "#1f1529";
+    /**
+     * 设置页背景色：与左侧导航栏 {@code .jwh-nav} 完全同色（#1F1529），
+     * 整页（标签行 + 滚动内容区）统一铺这一层，避免内容区出现比导航更深的矩形。
+     * 改这里必须同步 style.css 的 {@code .jwh-nav} 底色。
+     */
+    public static final String PAGE_BG = "#1f1529";
 
     public VBox root() {
         VBox box = new VBox(0);

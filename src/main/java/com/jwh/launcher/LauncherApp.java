@@ -1442,8 +1442,10 @@ public class LauncherApp extends Application {
             settingsScroll.setFitToWidth(true);
             settingsScroll.setHbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.NEVER);
             settingsScroll.setVbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.AS_NEEDED);
-            settingsScroll.setStyle("-fx-background-color:" + Ui.BG + "; -fx-background:transparent;"
-                    + "-fx-border-color:null; -fx-padding:0;");
+            // 滚动容器必须与设置页同色（SettingsView.PAGE_BG = 导航栏同色）：
+            // 原先铺 Ui.BG（半透明深黑）会叠出一块比导航更深的矩形，这里直接铺实色。
+            settingsScroll.setStyle("-fx-background-color:" + SettingsView.PAGE_BG + "; -fx-background:"
+                    + SettingsView.PAGE_BG + ";" + "-fx-border-color:null; -fx-padding:0;");
         }
         return root;
     }
