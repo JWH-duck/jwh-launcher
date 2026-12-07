@@ -89,6 +89,10 @@ if (-not $Notes) { $Notes = "JWH-Launcher v$Version 更新清单" }
 
 $giteeBase = "https://gitee.com/$GiteeOwner/$GiteeRepo/releases/download/latest/"
 
+# 主源前缀统一补尾斜杠：脚本内直接拼文件名，少一个斜杠就会拼出
+# https://host/dlJWH-Launcher-1.0.45.jar 这种坏链（客户端拿不到主源、只能回落 Gitee）。
+if ($PrimaryBase -and -not $PrimaryBase.EndsWith('/')) { $PrimaryBase = $PrimaryBase + '/' }
+
 function Get-FileSha256([string]$path) {
     return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower()
 }
