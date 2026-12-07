@@ -459,7 +459,10 @@ public class MultiplayerRoomView {
     /** 名单里的一名成员：头像 + 昵称 + 类型；房主带皇冠与高亮描边；预选模式下非房主卡右下角出现勾选框。 */
     private StackPane buildCard(RoomCodeService.Member m, boolean isSelf) {
         String name = m.player == null || m.player.isBlank() ? "玩家" : m.player;
-        return buildCard(m.id, name, typeText(m.kind), m.avatar, m.host, isSelf);
+        // 自己那张卡的头像不取服务端回传的旧链接，直接按本机账号现算：
+        // 皮肤库里换过的皮肤写在 skins/<uuid>.png，换完回房间就是新脸。
+        return buildCard(m.id, name, typeText(m.kind), m.avatar, m.host, isSelf,
+                isSelf ? selfAccount() : null);
     }
 
     /** 本机自己：头像与账号类型直接取当前登录账号。 */
@@ -468,37 +471,57 @@ public class MultiplayerRoomView {
         boolean host = s == null || !s.isGuest();
         String name = ownName();
         String type = "离线玩家";
-        String avatar = "";
-        try {
-            com.jwh.launcher.config.LauncherConfig.Account acc = app.auth.currentAccount(false);
-            if (acc != null) {
-                boolean microsoft = acc.type == com.jwh.launcher.config.LauncherConfig.Account.Type.MICROSOFT;
-                boolean little = acc.type == com.jwh.launcher.config.LauncherConfig.Account.Type.LITTLESKIN;
-                type = microsoft ? "正版用户" : (little ? "LittleSkin" : "离线玩家");
-                if (acc.avatarUrl != null) avatar = acc.avatarUrl;
-            }
-        } catch (Exception ignored) {
+        com.jwh.launcher.config.LauncherConfig.Account acc = selfAccount();
+        if (acc != null) {
+            boolean microsoft = acc.type == com.jwh.launcher.config.LauncherConfig.Account.Type.MICROSOFT;
+            boolean little = acc.type == com.jwh.launcher.config.LauncherConfig.Account.Type.LITTLESKIN;
+            type = microsoft ? "正版用户" : (little ? "LittleSkin" : "离线玩家");
         }
-        return buildCard(RoomCodeService.clientId(), name, type, avatar, host, true);
+        return buildCard(RoomCodeService.clientId(), name, type, "", host, true, acc);
+    }
+
+    /** 当前选中的本机账号；拿不到就返回 null（卡片退回默认头像）。 */
+    private com.jwh.launcher.config.LauncherConfig.Account selfAccount() {
+        try {
+            return app.auth.currentAccount(false);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private StackPane buildCard(String memberKey, String name, String type, String avatarUrl,
                                 boolean isHost, boolean isSelf) {
+        return buildCard(memberKey, name, type, avatarUrl, isHost, isSelf, null);
+    }
+
+    /**
+     * @param localAcc 非空表示这张卡是本机自己：头像走 {@link LauncherApp#renderAvatar}
+     *                 的本地皮肤裁脸链路（与顶栏、主页账号卡、皮肤库账号卡同一套），
+     *                 皮肤库里换完皮肤，进房 / 名单刷新时头像立刻跟着变。
+     */
+    private StackPane buildCard(String memberKey, String name, String type, String avatarUrl,
+                                boolean isHost, boolean isSelf,
+                                com.jwh.launcher.config.LauncherConfig.Account localAcc) {
         ImageView avatar = new ImageView();
         avatar.setFitWidth(56);
         avatar.setFitHeight(56);
         avatar.setSmooth(false);
-        if (avatarUrl != null && avatarUrl.startsWith("http")) {
+        Image fallback = steveHead();
+        if (localAcc != null) {
+            // 本机：本地皮肤裁脸（皮肤库换肤后立即生效），没皮肤才落默认头。
+            try {
+                app.renderAvatar(localAcc, avatar, 56, fallback);
+            } catch (Exception ignored) {
+            }
+        }
+        if (avatar.getImage() == null && avatarUrl != null && avatarUrl.startsWith("http")) {
             try {
                 avatar.setImage(new Image(avatarUrl, true));
             } catch (Exception ignored) {
             }
         }
-        if (avatar.getImage() == null) {
-            try (java.io.InputStream in = MultiplayerRoomView.class.getResourceAsStream("/avatar_steve.png")) {
-                if (in != null) avatar.setImage(new Image(in));
-            } catch (Exception ignored) {
-            }
+        if (avatar.getImage() == null && fallback != null) {
+            avatar.setImage(fallback);
         }
 
         Label nameLabel = new Label(name);
@@ -543,6 +566,19 @@ public class MultiplayerRoomView {
             card.setOnMouseClicked(e -> toggleMember(memberKey));
         }
         return card;
+    }
+
+    /** 默认 Steve 头像：整页复用同一张，别每张卡都读一次资源。 */
+    private static Image steveHeadImage;
+
+    private static Image steveHead() {
+        if (steveHeadImage == null) {
+            try (java.io.InputStream in = MultiplayerRoomView.class.getResourceAsStream("/avatar_steve.png")) {
+                if (in != null) steveHeadImage = new Image(in);
+            } catch (Exception ignored) {
+            }
+        }
+        return steveHeadImage;
     }
 
     /** 右下角圆形勾选框：未选描边空心，选中粉色填充 + 白色对勾。 */
