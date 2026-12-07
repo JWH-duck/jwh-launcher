@@ -67,11 +67,9 @@ public final class ModpackImporter {
 
     /** 遍历中央目录，找名称等于或以 {@code /suffix} 结尾的条目；只读目录不读文件内容，大包也很快。 */
     private static boolean hasEntrySuffix(Path file, String suffix) {
-        if (file == null || !Files.isRegularFile(file)) return false;
-        try (ZipFile zf = new ZipFile(file.toFile())) {
-            Enumeration<? extends ZipEntry> en = zf.entries();
-            while (en.hasMoreElements()) {
-                String n = en.nextElement().getName().replace('\\', '/');
+        if (file == null || !(Files.isRegularFile(file) || Files.isDirectory(file))) return false;
+        try {
+            for (String n : Archive.list(file)) {
                 if (n.equals(suffix) || n.endsWith("/" + suffix)) return true;
             }
         } catch (Exception ignored) {
@@ -117,51 +115,94 @@ public final class ModpackImporter {
     }
 
     /**
-     * 判定整合包形态。只看中央目录 + 必要时读 manifest.json 内容，不解压全部文件。
+     * 判定整合包形态。只看条目清单 + 必要时读 manifest.json 内容，不解压全部文件。
+     *
+     * <p>容器不限 zip：.7z / .rar 由 {@link Archive} 统一读取。清单不要求恰好在根：
+     * 允许包内 0~2 层目录（例如 {@code 包名/minecraft/modpack.json}），按浅到深试用。</p>
      */
     public static Detection detect(Path file) {
-        if (file == null || !Files.isRegularFile(file)) return new Detection(PackType.UNKNOWN, "");
-        try (ZipFile zf = new ZipFile(file.toFile())) {
-            List<String> names = new java.util.ArrayList<>();
-            Enumeration<? extends ZipEntry> en = zf.entries();
-            while (en.hasMoreElements()) {
-                String n = en.nextElement().getName().replace('\\', '/');
-                if (!n.isEmpty()) names.add(n);
-            }
-            String wrap = wrapPrefix(names);
-            // 先根目录，再唯一的包裹层目录；命中即停
-            List<String> bases = wrap.isEmpty() ? List.of("") : List.of("", wrap);
-            for (String base : bases) {
-                if (names.contains(base + "mcbbs.packmeta")) return new Detection(PackType.MCBBS, base);
-                if (names.contains(base + "mmc-pack.json")) return new Detection(PackType.MMC, base);
-                if (names.contains(base + "modrinth.index.json")) return new Detection(PackType.MODRINTH, base);
-                if (names.contains(base + "manifest.json")) {
-                    // 带 addons 的是 MCBBS 变体，否则才是 CurseForge
-                    org.json.JSONObject mf = readJsonEntry(zf, base + "manifest.json");
-                    if (mf != null && mf.has("addons")) return new Detection(PackType.MCBBS, base);
-                    return new Detection(PackType.CURSEFORGE, base);
-                }
-                if (names.contains(base + "modpack.json")) return new Detection(PackType.HMCL, base);
-                if (names.contains(base + "modpack.zip") || names.contains(base + "modpack.mrpack")) {
-                    return new Detection(PackType.LAUNCHER_BUNDLE, base);
-                }
-            }
-            // 兜底：定位 .minecraft 根
-            String cbase = compressBase(names);
-            boolean mcLike = false;
-            for (String n : names) {
-                if (!n.startsWith(cbase)) continue;
-                String rel = n.substring(cbase.length());
-                if (rel.startsWith("versions/") || rel.startsWith("mods/") || rel.startsWith("config/")
-                        || rel.startsWith("libraries/") || rel.startsWith("saves/")) {
-                    mcLike = true;
-                    break;
-                }
-            }
-            if (!cbase.isEmpty() || mcLike) return new Detection(PackType.COMPRESS, cbase);
-        } catch (Exception ignored) {
+        if (file == null || !(Files.isRegularFile(file) || Files.isDirectory(file))) {
+            return new Detection(PackType.UNKNOWN, "");
         }
+        List<String> names;
+        try {
+            names = Archive.list(file);
+        } catch (Exception e) {
+            return new Detection(PackType.UNKNOWN, "");
+        }
+        String wrap = wrapPrefix(names);
+        List<String> bases = candidateBases(names, wrap);
+        for (String base : bases) {
+            if (names.contains(base + "mcbbs.packmeta")) return new Detection(PackType.MCBBS, base);
+            if (names.contains(base + "mmc-pack.json")) return new Detection(PackType.MMC, base);
+            if (names.contains(base + "modrinth.index.json")) return new Detection(PackType.MODRINTH, base);
+            if (names.contains(base + "manifest.json")) {
+                // 带 addons 的是 MCBBS 变体，否则才是 CurseForge
+                org.json.JSONObject mf = readJsonEntry(file, base + "manifest.json");
+                if (mf != null && mf.has("addons")) return new Detection(PackType.MCBBS, base);
+                return new Detection(PackType.CURSEFORGE, base);
+            }
+            if (names.contains(base + "modpack.json")) return new Detection(PackType.HMCL, base);
+            if (names.contains(base + "modpack.zip") || names.contains(base + "modpack.mrpack")) {
+                return new Detection(PackType.LAUNCHER_BUNDLE, base);
+            }
+        }
+        // 兜底：定位 .minecraft 根（versions 优先，其次唯一的包裹层）
+        String cbase = compressBase(names);
+        if (cbase.isEmpty() && !wrap.isEmpty()) cbase = wrap;
+        boolean mcLike = false;
+        for (String n : names) {
+            if (!n.startsWith(cbase)) continue;
+            String rel = n.substring(cbase.length());
+            if (rel.startsWith("versions/") || rel.startsWith("mods/") || rel.startsWith("config/")
+                    || rel.startsWith("libraries/") || rel.startsWith("saves/")) {
+                mcLike = true;
+                break;
+            }
+        }
+        if (!cbase.isEmpty() || mcLike) return new Detection(PackType.COMPRESS, cbase);
         return new Detection(PackType.UNKNOWN, "");
+    }
+
+    /** 候选清单目录：根 → 唯一包裹层 → 各清单实际所在目录（深度 ≤ 2），按浅到深。 */
+    private static List<String> candidateBases(List<String> names, String wrap) {
+        List<String> bases = new java.util.ArrayList<>();
+        bases.add("");
+        if (!wrap.isEmpty()) bases.add(wrap);
+        for (String key : List.of("mcbbs.packmeta", "mmc-pack.json", "modrinth.index.json",
+                "manifest.json", "modpack.json", "modpack.zip", "modpack.mrpack")) {
+            for (String n : names) {
+                if (n.equals(key) || n.endsWith("/" + key)) {
+                    String b = n.substring(0, n.length() - key.length());
+                    if (b.chars().filter(ch -> ch == '/').count() <= 2 && !bases.contains(b)) bases.add(b);
+                }
+            }
+        }
+        bases.sort(Comparator.comparingInt(b -> (int) b.chars().filter(ch -> ch == '/').count()));
+        return bases;
+    }
+
+    /** 无法识别时给一句具体原因，便于用户判断是不是拿错了文件。 */
+    public static String explainUnknown(Path file) {
+        if (file == null || !(Files.isRegularFile(file) || Files.isDirectory(file))) {
+            return "文件不存在或不是文件。";
+        }
+        List<String> names;
+        try {
+            names = Archive.list(file);
+        } catch (Exception e) {
+            return "这个文件不是可识别的压缩包（不是 zip / 7z / rar）。";
+        }
+        boolean modJson = names.stream().anyMatch(n -> n.endsWith("fabric.mod.json") || n.endsWith("META-INF/mods.toml"));
+        boolean hasVersions = names.stream().anyMatch(n -> n.contains("versions/"));
+        boolean hasMods = names.stream().anyMatch(n -> n.startsWith("mods/") || n.contains("/mods/"));
+        if (modJson && !hasVersions) {
+            return "这看起来是一个模组（模组文件不是整合包），请直接把 .jar 放进实例的 mods 目录。";
+        }
+        if (hasMods && !hasVersions) {
+            return "包里有模组目录但没有版本目录，不是完整的 .minecraft 客户端包。";
+        }
+        return "包内没有找到任何整合包清单（manifest.json / modrinth.index.json / modpack.json / mmc-pack.json / mcbbs.packmeta / versions）。";
     }
 
     /** 所有非目录条目是否都落在同一个一级目录下（二次压包常见）；返回该前缀（含 /），否则空串。 */
@@ -192,11 +233,11 @@ public final class ModpackImporter {
         return best == null ? "" : best;
     }
 
-    private static org.json.JSONObject readJsonEntry(ZipFile zf, String name) {
-        ZipEntry e = zf.getEntry(name);
-        if (e == null) return null;
-        try (var in = zf.getInputStream(e)) {
-            return new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+    private static org.json.JSONObject readJsonEntry(Path file, String name) {
+        try {
+            byte[] data = Archive.read(file, name);
+            if (data == null) return null;
+            return new org.json.JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8));
         } catch (Exception ex) {
             return null;
         }

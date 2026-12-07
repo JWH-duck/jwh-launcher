@@ -893,13 +893,12 @@ public class LauncherApp extends Application {
         return scene;
     }
 
-    /** 拖放支持：接受整合包压缩包，松手后弹窗确认名字并导入。 */
+    /** 拖放支持：接受整合包压缩包（zip / 7z / rar / jar / mrpack），松手后弹窗确认名字并导入。 */
     private void enablePackDrop(Scene scene) {
         scene.setOnDragOver(e -> {
             if (e.getDragboard().hasFiles()) {
                 for (java.io.File f : e.getDragboard().getFiles()) {
-                    String n = f.getName().toLowerCase();
-                    if (n.endsWith(".zip") || n.endsWith(".jar") || n.endsWith(".mrpack")) {
+                    if (isPackFile(f)) {
                         e.acceptTransferModes(javafx.scene.input.TransferMode.COPY);
                         break;
                     }
@@ -911,10 +910,7 @@ public class LauncherApp extends Application {
             boolean ok = false;
             if (e.getDragboard().hasFiles()) {
                 java.io.File f = e.getDragboard().getFiles().stream()
-                        .filter(x -> {
-                            String n = x.getName().toLowerCase();
-                            return n.endsWith(".zip") || n.endsWith(".jar") || n.endsWith(".mrpack");
-                        })
+                        .filter(LauncherApp::isPackFile)
                         .findFirst().orElse(null);
                 if (f != null) {
                     importModpack(f);
@@ -926,25 +922,59 @@ public class LauncherApp extends Application {
         });
     }
 
+    private static boolean isPackFile(java.io.File f) {
+        if (f == null) return false;
+        if (f.isDirectory()) return looksLikePackDir(f, 0);
+        if (!f.isFile()) return false;
+        String n = f.getName().toLowerCase();
+        return n.endsWith(".zip") || n.endsWith(".jar") || n.endsWith(".mrpack")
+                || n.endsWith(".7z") || n.endsWith(".rar");
+    }
+
+    /** 目录形态（玩家已先解压过）也认，最多往下看一层包裹目录。 */
+    private static boolean looksLikePackDir(java.io.File dir, int depth) {
+        if (new java.io.File(dir, "manifest.json").isFile()
+                || new java.io.File(dir, "modrinth.index.json").isFile()
+                || new java.io.File(dir, "modpack.json").isFile()
+                || new java.io.File(dir, "mmc-pack.json").isFile()
+                || new java.io.File(dir, "mcbbs.packmeta").isFile()
+                || new java.io.File(dir, "versions").isDirectory()
+                || new java.io.File(dir, ".minecraft").isDirectory()) {
+            return true;
+        }
+        if (depth >= 1) return false;
+        java.io.File[] subs = dir.listFiles();
+        if (subs == null) return false;
+        for (java.io.File s : subs) {
+            if (s.isDirectory() && looksLikePackDir(s, depth + 1)) return true;
+        }
+        return false;
+    }
+
     /** 拖入整合包：先按包内清单判型（不看后缀），再走对应的完整安装流程。 */
     private void importModpack(java.io.File packFile) {
-        final ModpackImporter.Detection det;
-        try {
-            det = ModpackImporter.detect(packFile.toPath());
-        } catch (Exception ex) {
-            Ui.error("导入整合包失败", new RuntimeException("压缩包读取失败，可能已损坏。" + ex.getMessage()));
-            return;
-        }
+        // 7z / rar 判型要走外部解压组件读条目，大包可能耗时几秒，放后台线程避免冻结界面
+        setStatus("正在识别整合包…");
+        Ui.async2(() -> ModpackImporter.detect(packFile.toPath()),
+                det -> onPackDetected(packFile, det),
+                ex -> Ui.error("导入整合包失败", new RuntimeException(
+                        "压缩包读取失败，可能已损坏。" + (ex.getMessage() == null ? "" : ex.getMessage()))));
+    }
+
+    private void onPackDetected(java.io.File packFile, ModpackImporter.Detection det) {
         if (!det.known()) {
             Ui.error("导入整合包失败", new RuntimeException("无法识别这个压缩包的结构。\n"
-                    + "支持 CurseForge / Modrinth / 通用整合包 / MCBBS / 带启动器的包 / .minecraft 客户端包。"));
+                    + ModpackImporter.explainUnknown(packFile.toPath()) + "\n\n"
+                    + "支持 CurseForge / Modrinth / HMCL / MultiMC(Prism) / MCBBS / 带启动器的包 / .minecraft 客户端包，"
+                    + "压缩格式 zip / 7z / rar 均可，已解压的文件夹也可以直接拖入。"));
             return;
         }
         String label = switch (det.type()) {
             case CURSEFORGE -> "CurseForge 整合包";
             case MODRINTH -> "Modrinth 整合包";
             case MCBBS -> "MCBBS 整合包";
-            case HMCL, MMC -> "通用整合包";
+            case HMCL -> "HMCL 整合包";
+            case MMC -> "MultiMC / Prism 整合包";
             case LAUNCHER_BUNDLE -> "打包整合包";
             case COMPRESS -> ".minecraft 客户端包";
             default -> "整合包";

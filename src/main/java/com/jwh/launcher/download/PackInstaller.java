@@ -79,10 +79,15 @@ public class PackInstaller {
 
     // ---------- 公共步骤 ----------
 
-    /** 解压到独立临时目录（调用方负责删除）。 */
+    /** 解压到独立临时目录（调用方负责删除）。zip / 7z / rar 统一走 {@link com.jwh.launcher.util.Archive}。 */
     private Path unpack(Path packFile) throws Exception {
         Path tmp = Files.createTempDirectory("jwh-pack-");
-        ModpackImporter.unzip(packFile, tmp);
+        try {
+            com.jwh.launcher.util.Archive.extract(packFile, tmp);
+        } catch (Exception e) {
+            com.jwh.launcher.util.ModpackImporter.deleteRecursively(tmp);
+            throw e;
+        }
         return tmp;
     }
 
