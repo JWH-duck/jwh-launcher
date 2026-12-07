@@ -3,6 +3,9 @@ package com.jwh.launcher.ui;
 import com.jwh.launcher.LauncherApp;
 import com.jwh.launcher.net.RelayService;
 import com.jwh.launcher.net.RoomCodeService;
+import com.jwh.launcher.download.RoomEnvEnricher;
+import com.jwh.launcher.net.RoomEnvClient;
+import com.jwh.launcher.net.RoomEnvServer;
 
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -68,6 +71,20 @@ public class MultiplayerRoomView {
     private Button cancelKickBtn;
     private HBox kickBar;
     private VBox bottomSlot;
+    /** 房客侧环境提示行：一句话状态 + 「下载同款环境」。 */
+    private HBox envRow;
+    private Label envHint;
+    private Button envInstallBtn;
+    /** 房里的环境清单（来自房间后台）。 */
+    private com.jwh.launcher.util.RoomEnv envHost;
+    /** 房主本地共享地址（只在上传清单失败时兜底用），一般空。 */
+    private String envHostBase = "";
+    private boolean envProbing;
+    private boolean envPrompted;
+    private String envKey = "";
+    /** 房主侧：上次上传清单对应的「房间 + 实例 + Mod 指纹」，变了才重传。 */
+    private String envPushedKey = "";
+    private long envPushCooldownUntil = 0L;
     private boolean kickArmed = false;
     private final Set<String> selectedKick = new HashSet<>();
     private VBox root;
@@ -139,6 +156,25 @@ public class MultiplayerRoomView {
         logBox = new VBox(6);
         logBox.setAlignment(Pos.TOP_LEFT);
 
+        // 房客侧：房主环境提示 + 一键安装。只在连上房主后出现，与日志同在左下面板。
+        envHint = new Label();
+        envHint.setWrapText(true);
+        envHint.setMinWidth(0);
+        envHint.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+        HBox.setHgrow(envHint, Priority.ALWAYS);
+        envInstallBtn = new Button("下载同款环境");
+        envInstallBtn.setStyle("-fx-background-color:linear-gradient(to bottom, #eca6d6 0%, #d97ec2 100%);"
+                + " -fx-text-fill:#ffffff; -fx-font-size:11px; -fx-font-weight:bold;"
+                + " -fx-background-radius:10; -fx-border-width:0; -fx-padding:6 12; -fx-cursor:hand;");
+        envInstallBtn.setOnAction(e -> {
+            if (envHost == null) return;
+            RoomEnvDialog.install(app, home, envHost, envHostBase);
+        });
+        envRow = new HBox(10, envHint, envInstallBtn);
+        envRow.setAlignment(Pos.CENTER_LEFT);
+        envRow.setVisible(false);
+        envRow.setManaged(false);
+
         // 上层面板：房号 / 完整码 / 操作按钮（高度固定，不随日志或联机状态伸缩）
         VBox topPanel = new VBox(20, roomShortLabel, fullRow, leftBtns);
         topPanel.setAlignment(Pos.TOP_LEFT);
@@ -149,7 +185,7 @@ public class MultiplayerRoomView {
         topPanel.setMaxHeight(168);
 
         // 下层面板：独立的「联机信息」日志窗口，占满左列剩余高度，外框尺寸固定。
-        VBox logPanel = new VBox(16, logBox);
+        VBox logPanel = new VBox(12, envRow, logBox);
         logPanel.setPadding(new Insets(16));
         panelStyle(logPanel);
         logPanel.setMinHeight(0);
@@ -262,10 +298,22 @@ public class MultiplayerRoomView {
                     app.showToast("还在连房主的世界（" + guestStageText(cur) + "），连上后点这里会直接进存档。");
                     return;
                 }
+                // 进游戏前先确认环境：版本 / 加载器 / Mod 与房主不一致会直接崩，
+                // 这是最后一个能在崩之前拦下来的点。
+                if (envProbing) {
+                    app.showToast("正在确认房主的游戏环境，稍等一下…");
+                    return;
+                }
+                if (envHost != null && RoomEnvDialog.needsInstall(app, envHost)) {
+                    RoomEnvDialog.offer(app, home, envHost, envHostBase);
+                    return;
+                }
                 app.showHome();
                 home.launchToServer(cur.url);
                 return;
             }
+            // 房主开世界前把最新环境推给房客（刚装 / 刚删的 Mod 立刻生效）
+            RoomEnvServer.refreshEnvironment(app.config, app.config.selectedVersionId);
             app.showHome();
             home.launchToServer(null);
         });
@@ -310,6 +358,106 @@ public class MultiplayerRoomView {
         renderLog();
         renderRoster();
         pollRoster(false);
+        syncRoomEnv(s);
+    }
+
+    // ------------------------------------------------------------------ 房间环境（版本 / 加载器 / Mod）
+
+    /**
+     * 房主：把「版本 + 加载器 + Mod 名单」传到房间后台（建房/换实例/增删 Mod 后自动重传），
+     * 同时保留本地共享做兜底；房客：进房读后台清单，不一致就摆出「下载同款环境」并自动弹一次确认。
+     */
+    private void syncRoomEnv(RelayService.State s) {
+        if (s.isHost()) {
+            RoomEnvServer.ensure(app.config, app.config.selectedVersionId);
+            pushHostEnv(s);
+            return;
+        }
+        if (!s.isGuest() || s.room == null || s.room.isBlank()) {
+            envRow.setVisible(false);
+            envRow.setManaged(false);
+            return;
+        }
+        envRow.setVisible(true);
+        envRow.setManaged(true);
+        String key = s.room;
+        if (!key.equals(envKey)) {
+            envKey = key;
+            envHost = null;
+            envPrompted = false;
+            envProbing = true;
+            updateEnvRow();
+            String code = s.room;
+            Ui.async2(() -> RoomCodeService.envOf(code), env -> {
+                envProbing = false;
+                envHost = env;
+                updateEnvRow();
+                if (env != null && !envPrompted && RoomEnvDialog.needsInstall(app, env)) {
+                    envPrompted = true;
+                    RoomEnvDialog.offer(app, home, env, envHostBase);
+                }
+            }, err -> {
+                // 清单读不到（服务端抖了）：留一句可见的说明，别让房客进游戏才发现崩
+                envProbing = false;
+                envHost = null;
+                updateEnvRow();
+            });
+        }
+        updateEnvRow();
+    }
+
+    /** 房主把当前实例的内容清单传到房间后台；实例或 Mod 变了才重传，失败 30 秒内不重试。 */
+    private void pushHostEnv(RelayService.State s) {
+        if (s.room == null || s.room.isBlank()) return;
+        String ver = app.config.selectedVersionId;
+        if (ver == null || ver.isBlank()) return;
+        String key = s.room + "|" + ver + "|" + modsStamp(app.config.gameDirFor(ver).resolve("mods"));
+        if (key.equals(envPushedKey) || System.currentTimeMillis() < envPushCooldownUntil) return;
+        envPushedKey = key;
+        String code = s.room;
+        Ui.async2(() -> {
+            // 先补「这是源里的哪个项目、哪一版、从哪儿下」，房客才能按清单直下
+            com.jwh.launcher.util.RoomEnv e = RoomEnvEnricher.enrich(
+                    com.jwh.launcher.util.RoomEnv.of(app.config, ver), null);
+            RoomCodeService.putEnv(code, e, "");
+            return e;
+        }, e -> {
+        }, err -> {
+            // 上传失败：允许稍后再试，但不至于每秒都撞一次
+            envPushedKey = "";
+            envPushCooldownUntil = System.currentTimeMillis() + 30_000L;
+        });
+    }
+
+    /** mods 目录指纹（文件数 + 修改时间）：增删 Mod、换实例都会让它变化。 */
+    private static String modsStamp(java.nio.file.Path dir) {
+        try {
+            if (!java.nio.file.Files.isDirectory(dir)) return "0:0";
+            long n;
+            try (var st = java.nio.file.Files.list(dir)) {
+                n = st.filter(java.nio.file.Files::isRegularFile).count();
+            }
+            return n + ":" + java.nio.file.Files.getLastModifiedTime(dir).toMillis();
+        } catch (Exception e) {
+            return "0:0";
+        }
+    }
+
+    private void updateEnvRow() {
+        if (envRow == null || envHint == null) return;
+        if (!envRow.isVisible()) return;
+        if (envProbing) {
+            envHint.setText("正在获取房间环境清单…");
+            envHint.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+            envInstallBtn.setVisible(false);
+            envInstallBtn.setManaged(false);
+            return;
+        }
+        boolean need = envHost != null && RoomEnvDialog.needsInstall(app, envHost);
+        envHint.setText(RoomEnvDialog.hintOf(app, envHost));
+        envHint.setStyle("-fx-text-fill:" + (need ? "#eca6d6" : "#7ecb8a") + "; -fx-font-size:11px;");
+        envInstallBtn.setVisible(need);
+        envInstallBtn.setManaged(need);
     }
 
     // ------------------------------------------------------------------ 在线名单

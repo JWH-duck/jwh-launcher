@@ -167,6 +167,9 @@ public class LauncherConfig {
 
     /** 是否开启版本隔离：开启时游戏数据目录 = versions/<id> */
     public Path gameDirFor(String versionId) {
+        // 联机房间实例（room- 前缀）必须自带独立的 mods：这类实例是「和房主一模一样的环境」，
+        // 一旦跟随全局版本隔离设置落到 .minecraft/mods，就会和其它实例互串，装好的同款 Mod 也不生效。
+        if (versionId != null && versionId.startsWith("room-")) return versionsPath().resolve(versionId);
         return versionIsolation ? versionsPath().resolve(versionId) : minecraftPath();
     }
 

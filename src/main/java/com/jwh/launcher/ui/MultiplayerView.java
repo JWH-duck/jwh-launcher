@@ -270,6 +270,7 @@ public final class MultiplayerView {
     static void stopHost() {
         // 发号服务的释放请求是同步 HTTP，不能压在 JavaFX 事件线程上，否则界面会定住几秒。
         RoomCodeService.releaseAsync(activeShort);
+        com.jwh.launcher.net.RoomEnvServer.stop();
         RelayService.idle();
         guestAutoLaunched = false;
         lastRoom = "";

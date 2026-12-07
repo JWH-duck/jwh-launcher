@@ -609,6 +609,41 @@ public final class RoomCodeService {
         }
     }
 
+    /**
+     * 房主把「版本 + 加载器 + Mod 名称与版本号」清单传到房间后台。
+     *
+     * <p>房客进屋时不必跟房主机器直连，读这份清单就能按单下载同款环境；清单在服务端留 6 小时，
+     * 房主退出后房客仍能看到「这间房原来要装什么」。</p>
+     */
+    public static void putEnv(String code, com.jwh.launcher.util.RoomEnv env, String player)
+            throws IOException, InterruptedException {
+        String c = canonical(code);
+        if (c.isEmpty()) throw new IOException("房间码无效。");
+        if (env == null) throw new IOException("没有可上传的环境清单。");
+        JSONObject body = new JSONObject();
+        body.put("code", c);
+        body.put("player", player == null ? "" : player);
+        body.put("env", env.toJson());
+        post("/api/env", body);
+    }
+
+    /**
+     * 房客读房间后台的环境清单。
+     *
+     * @return 清单；服务端没有（房主没共享 / 房主版本没上传）返回 {@code null}
+     */
+    public static com.jwh.launcher.util.RoomEnv envOf(String code) throws IOException, InterruptedException {
+        String c = canonical(code);
+        if (c.isEmpty()) return null;
+        try {
+            JSONObject r = get("/api/env?code=" + java.net.URLEncoder.encode(c, StandardCharsets.UTF_8));
+            return com.jwh.launcher.util.RoomEnv.fromJson(r.optJSONObject("env"));
+        } catch (StatusException e) {
+            // 404 = 房主没共享，不当成网络故障
+            return null;
+        }
+    }
+
     /** 拉一次房间在线名单。服务不可用时抛 IOException，由界面决定要不要退回「只有自己」。 */
     public static Roster members(String code) throws IOException, InterruptedException {
         String c = canonical(code);

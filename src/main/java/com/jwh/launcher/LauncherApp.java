@@ -1323,7 +1323,7 @@ public class LauncherApp extends Application {
      * 看起来像是「房间丢了」，其实房间码还记着。所以这里再兜一层：只要还留着房间码，
      * 就回房间内页（内页会把错误原因和「断开联机」摆在眼前）。</p>
      */
-    private boolean hasRoomSession() {
+    public boolean hasRoomSession() {
         com.jwh.launcher.net.RelayService.State s = com.jwh.launcher.net.RelayService.state();
         if (s != null && (s.isHost() || s.isGuest())) return true;
         if (s != null && s.room != null && !s.room.isEmpty()) return true;
