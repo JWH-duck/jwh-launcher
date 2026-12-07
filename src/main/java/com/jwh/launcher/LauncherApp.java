@@ -8,6 +8,7 @@ import com.jwh.launcher.game.GameLauncher;
 import com.jwh.launcher.game.JavaFinder;
 import com.jwh.launcher.game.LocalVersions;
 import com.jwh.launcher.download.ModpackInstaller;
+import com.jwh.launcher.download.PackInstaller;
 import com.jwh.launcher.ui.CommunityView;
 import com.jwh.launcher.ui.DownloadView;
 import com.jwh.launcher.ui.HomeView;
@@ -276,6 +277,9 @@ public class LauncherApp extends Application {
         // 加载页先顶上：这里立刻返回，让 JavaFX 先把加载页画出来，
         // 再照下面的加载项一项一项往下做——玩家看到的第一帧是加载页而不是白屏/未响应。
         com.jwh.launcher.ui.Splash.show();
+        if (com.jwh.launcher.ui.Splash.isShowing()) {
+            com.jwh.launcher.util.BootGuard.markWindowShown("加载页");
+        }
         com.jwh.launcher.ui.Splash.progressNow("正在启动 JWH Launcher…", 0.05);
         // 必须等加载页真的画出来再往下走：初始化是同步跑的，一旦直接开跑，
         // 加载页会在被渲染出来之前就被主窗盖掉（实测靠帧计数仍然太早，改用固定停顿）。
@@ -513,6 +517,7 @@ public class LauncherApp extends Application {
             }
         });
         stage.show();
+        com.jwh.launcher.util.BootGuard.markWindowShown("主窗口");
         // 弹窗（Ui.confirm / Ui.error）统一挂到主窗口，避免弹窗跑到窗口后面被误判为“没反应”
         com.jwh.launcher.ui.Ui.dialogOwner = stage;
         // 主窗出现后让加载页淡出（300ms），视觉上就是加载页退场、启动器浮现
@@ -921,54 +926,44 @@ public class LauncherApp extends Application {
         });
     }
 
-    /** 拖入整合包：弹窗确认名字后，后台解压并合并到游戏目录。 */
-    private void importModpack(java.io.File zipFile) {
-        String lowerName = zipFile.getName().toLowerCase();
-        // 不只看后缀：网盘 / 国内站常把 Modrinth 包压成 .zip，内部仍是 modrinth.index.json。
-        // 按包内清单识别格式，避免 .zip 形式的 mrpack 被当成普通压缩包只铺 overrides。
-        boolean mrpack = lowerName.endsWith(".mrpack")
-                || ModpackImporter.looksLikeMrpack(zipFile.toPath());
-        String confirmMsg = mrpack
-                ? "检测到 Modrinth 整合包：\n" + zipFile.getName() + "\n\n是否导入？\n"
-                        + "将创建独立实例，自动安装所需加载器并下载 / 释放全部 Mod 与配置。"
-                : "检测到整合包：\n" + zipFile.getName() + "\n\n是否导入？\n"
-                        + "将自动解压合并到游戏目录：" + config.minecraftDir + "\n"
-                        + "（同名文件会被覆盖，导入前建议先备份存档/世界）";
-        boolean go = Ui.confirm("导入整合包", confirmMsg);
-        if (!go) return;
-        if (mrpack) {
-            // Modrinth 整合包：完整安装（装依赖加载器 + 建独立实例 + 在线下载全部 mods + 合并配置）
-            setStatus("正在解析整合包…");
-            Ui.async2(() -> {
-                try {
-                    ModpackInstaller inst = new ModpackInstaller(config);
-                    return inst.installLocal(zipFile.toPath(), (step, done, total) ->
-                            javafx.application.Platform.runLater(() -> setStatus(step)));
-                } catch (Throwable t) {
-                    throw new RuntimeException(t.getMessage(), t);
-                }
-            }, packId -> {
-                refreshAll();
-                showToast("整合包导入完成（" + packId + "）。可在主页 / 下载中心查看已安装版本。");
-            }, err -> Ui.error("导入整合包失败", err));
+    /** 拖入整合包：先按包内清单判型（不看后缀），再走对应的完整安装流程。 */
+    private void importModpack(java.io.File packFile) {
+        final ModpackImporter.Detection det;
+        try {
+            det = ModpackImporter.detect(packFile.toPath());
+        } catch (Exception ex) {
+            Ui.error("导入整合包失败", new RuntimeException("压缩包读取失败，可能已损坏。" + ex.getMessage()));
             return;
         }
-        // 普通压缩包（.zip / .jar）：解压合并到游戏目录
-        setStatus("正在解析整合包…");
+        if (!det.known()) {
+            Ui.error("导入整合包失败", new RuntimeException("无法识别这个压缩包的结构。\n"
+                    + "支持 CurseForge / Modrinth / 通用整合包 / MCBBS / 带启动器的包 / .minecraft 客户端包。"));
+            return;
+        }
+        String label = switch (det.type()) {
+            case CURSEFORGE -> "CurseForge 整合包";
+            case MODRINTH -> "Modrinth 整合包";
+            case MCBBS -> "MCBBS 整合包";
+            case HMCL, MMC -> "通用整合包";
+            case LAUNCHER_BUNDLE -> "打包整合包";
+            case COMPRESS -> ".minecraft 客户端包";
+            default -> "整合包";
+        };
+        boolean go = Ui.confirm("导入整合包", "检测到 " + label + "：\n" + packFile.getName()
+                + "\n\n是否导入？\n将创建独立实例，自动安装所需游戏与加载器并释放全部内容。");
+        if (!go) return;
+        setStatus("正在导入整合包…");
         Ui.async2(() -> {
-            Path tmp = Files.createTempDirectory("jwh-pack-");
-            ModpackImporter.unzip(zipFile.toPath(), tmp);
-            Path root = ModpackImporter.detectRoot(tmp);
-            String type = ModpackImporter.detectType(root);
-            // CurseForge 结构（manifest.json + overrides/）：真正要装的内容在 overrides/ 里，
-            // 直接合并 root 会把 overrides 当成一个子目录搬进游戏目录，Mod 就落不到 mods/ 了
-            Path payload = Files.isDirectory(root.resolve("overrides")) ? root.resolve("overrides") : root;
-            ModpackImporter.mergeInto(payload, Path.of(config.minecraftDir));
-            ModpackImporter.deleteRecursively(tmp);
-            return type;
-        }, type -> {
+            try {
+                PackInstaller inst = new PackInstaller(config);
+                return inst.install(packFile.toPath(), det,
+                        (step, done, total) -> javafx.application.Platform.runLater(() -> setStatus(step)));
+            } catch (Throwable t) {
+                throw new RuntimeException(t.getMessage() == null ? t.toString() : t.getMessage(), t);
+            }
+        }, packId -> {
             refreshAll();
-            showToast("整合包导入完成（" + type + "）。可在主页 / 下载中心查看已安装版本。");
+            showToast("整合包导入完成（" + packId + "）。可在主页 / 下载中心查看已安装版本。");
         }, err -> Ui.error("导入整合包失败", err));
     }
 

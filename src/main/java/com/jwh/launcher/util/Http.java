@@ -344,6 +344,26 @@ public final class Http {
         return resp.body();
     }
 
+    /** POST JSON（带自定义请求头，如 CurseForge 的 x-api-key）。 */
+    public static String postJson(String url, Map<String, String> headers, String jsonBody)
+            throws IOException, InterruptedException {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(60))
+                .header("User-Agent", UA)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody, java.nio.charset.StandardCharsets.UTF_8));
+        if (headers != null) {
+            for (Map.Entry<String, String> e : headers.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) b.header(e.getKey(), e.getValue());
+            }
+        }
+        HttpResponse<String> resp = CLIENT.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() >= 400) {
+            throw new IOException("HTTP " + resp.statusCode() + " @ " + url + " body=" + resp.body());
+        }
+        return resp.body();
+    }
+
     /** POST 表单（application/x-www-form-urlencoded）。 */
     public static String postForm(String url, Map<String, String> form) throws IOException, InterruptedException {
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))

@@ -160,6 +160,15 @@ if (Test-Path -LiteralPath $authJson) {
     Write-Output "AUTH-JSON missing (bundle built-in client id absent)"
 }
 
+# CurseForge 开发者 Key（不进源码仓 / 源码包）：存在则注入到 jar 旁，供整合包内容下载
+$cfKeyJson = Join-Path $projDir ".secret\curseforge-key.json"
+if (Test-Path -LiteralPath $cfKeyJson) {
+    Copy-Item -LiteralPath $cfKeyJson -Destination (Join-Path $appRoot "app\curseforge-key.json") -Force
+    Write-Output "CF-KEY injected to app dir"
+} else {
+    Write-Output "CF-KEY missing (CurseForge pack content download unavailable)"
+}
+
 $relayN = @(Get-ChildItem (Join-Path $resRoot "relay") -File).Count
 $teraN  = @(Get-ChildItem (Join-Path $resRoot "terracotta") -File).Count
 $musicN = @(Get-ChildItem (Join-Path $resRoot "music") -File).Count

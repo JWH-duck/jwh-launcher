@@ -93,6 +93,63 @@ public class CurseForgeApi {
         return new File(filename, url);
     }
 
+    /** 整合包清单里的文件条目（manifest.json 的 files[] 按 fileID 批量查询得到）。 */
+    public record PackFile(long fileId, long projectId, String fileName, String url, long size, JSONArray modules) {
+    }
+
+    /**
+     * 按文件 ID 批量查询文件详情（POST /v1/mods/files）。
+     * 单个整合包清单常有上百个条目，按 100 一批拆分；返回顺序不保证与入参一致，调用方按 fileId 建索引。
+     * 若作者禁用第三方分发，downloadUrl 为 null，此时按 CurseForge CDN 规则用 fileId + fileName 拼兜底地址。
+     */
+    public List<PackFile> filesByIds(List<Long> ids) throws Exception {
+        List<PackFile> out = new ArrayList<>();
+        if (ids == null || ids.isEmpty()) return out;
+        if (!hasKey()) throw new IllegalStateException("未配置 CurseForge API Key，无法解析整合包内容。");
+        for (int from = 0; from < ids.size(); from += 100) {
+            List<Long> batch = ids.subList(from, Math.min(ids.size(), from + 100));
+            JSONArray arr = new JSONArray();
+            for (Long id : batch) arr.put(id.longValue());
+            JSONObject req = new JSONObject().put("fileIds", arr);
+            String raw = Http.postJson(BASE + "/mods/files",
+                    Map.of("x-api-key", key, "Accept", "application/json"), req.toString());
+            JSONArray data = new JSONObject(raw).optJSONArray("data");
+            if (data == null) continue;
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject f = data.optJSONObject(i);
+                if (f == null) continue;
+                long fileId = f.optLong("id");
+                String fileName = f.optString("fileName", "");
+                String url = f.optString("downloadUrl", "");
+                if (url.isBlank()) url = cdnUrl(fileId, fileName);
+                out.add(new PackFile(fileId, f.optLong("modId"), fileName, url,
+                        f.optLong("fileLength", -1), f.optJSONArray("modules")));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 按 CurseForge CDN 目录规则拼下载地址（作者禁用第三方分发时的兜底）。
+     * 规则：fileId 位数 ≤4 时前 1 位 / 其余位；否则前 (len-3) 位 / 后 3 位。
+     */
+    public static String cdnUrl(long fileId, String fileName) {
+        if (fileName == null || fileName.isBlank() || fileId <= 0) return "";
+        String s = Long.toString(fileId);
+        String a;
+        String b;
+        if (s.length() <= 4) {
+            a = s.substring(0, 1);
+            b = s.substring(1);
+        } else {
+            a = s.substring(0, s.length() - 3);
+            b = s.substring(s.length() - 3);
+        }
+        if (b.isEmpty()) b = "0";
+        String name = URLEncoder.encode(fileName, StandardCharsets.UTF_8).replace("+", "%20");
+        return "https://mediafilez.forgecdn.net/files/" + a + "/" + b + "/" + name;
+    }
+
     /** CurseForge 加载器类型：1=Forge 2=Cauldron 3=LiteLoader 4=NeoForge 5=Fabric 6=Quilt。 */
     private static int loaderType(String loader) {
         if (loader == null) return -1;

@@ -45,6 +45,12 @@ public final class Splash {
     private Splash() {
     }
 
+    /** 加载页是否真的显示出来了（用于启动兜底判定「是否曾有过窗口」）。 */
+    public static boolean isShowing() {
+        Stage s = stage;
+        return s != null && s.isShowing();
+    }
+
     /** 显示加载页；任何异常都静默吞掉并退回「没有加载页」的旧行为，不阻断启动。 */
     public static void show() {
         if (stage != null) return;

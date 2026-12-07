@@ -189,68 +189,20 @@ public class ModpackInstaller {
         String quilt = deps == null ? "" : deps.optString("quilt-loader", "");
         String forge = deps == null ? "" : deps.optString("forge", "");
         String neo = deps == null ? "" : deps.optString("neoforge", "");
-        String baseId;
-        if (!fab.isBlank()) {
-            baseId = installFabric(FabricQuiltInstaller.Platform.FABRIC, mc, stripVer(fab), listener);
-        } else if (!quilt.isBlank()) {
-            baseId = installFabric(FabricQuiltInstaller.Platform.QUILT, mc, stripVer(quilt), listener);
-        } else if (!forge.isBlank()) {
-            baseId = installForge(ForgeInstaller.Platform.FORGE, mc, stripVer(forge), listener);
-        } else if (!neo.isBlank()) {
-            baseId = installForge(ForgeInstaller.Platform.NEOFORGE, mc, stripVer(neo), listener);
-        } else {
-            baseId = installVanilla(mc, listener);
-        }
+        LoaderKind kind = !fab.isBlank() ? LoaderKind.FABRIC
+                : !quilt.isBlank() ? LoaderKind.QUILT
+                : !forge.isBlank() ? LoaderKind.FORGE
+                : !neo.isBlank() ? LoaderKind.NEOFORGE
+                : LoaderKind.VANILLA;
+        String loaderVer = !fab.isBlank() ? stripVer(fab)
+                : !quilt.isBlank() ? stripVer(quilt)
+                : !forge.isBlank() ? stripVer(forge)
+                : !neo.isBlank() ? stripVer(neo)
+                : "";
 
-        // 4. 复制基础版本 → 独立整合包实例（libraries / assets 共享，无需复制）
-        Path baseDir = config.versionsPath().resolve(baseId);
-        boolean baseExisted = Files.exists(baseDir.resolve(baseId + ".json"));
-        if (!Files.exists(baseDir.resolve(baseId + ".json"))) {
-            throw new IllegalStateException("基础版本 " + baseId + " 安装不完整，无法继续。");
-        }
-        // Forge/NeoForge 版本 json 采用 inheritsFrom 继承原版（版本目录本身不含自己的 jar）：
-        // 完整性标准是父版本 json+jar 齐备；缺失则自动补装父版本（原版）。
-        JSONObject baseJson = new JSONObject(
-                Files.readString(baseDir.resolve(baseId + ".json"), StandardCharsets.UTF_8));
-        String parent = baseJson.optString("inheritsFrom", "");
-        if (!parent.isBlank()) {
-            Path pdir = config.versionsPath().resolve(parent);
-            if (!Files.exists(pdir.resolve(parent + ".json")) || !Files.exists(pdir.resolve(parent + ".jar"))) {
-                if (listener != null) listener.onProgress("补装基础原版 " + parent, 0, 1);
-                new GameInstaller(config).install(parent, null, (step, done, total) -> {
-                    if (listener != null) listener.onProgress(step, done, total);
-                });
-            }
-        } else if (!Files.exists(baseDir.resolve(baseId + ".jar"))) {
-            // 独立版本（原版）：本目录 jar 缺失 → 补装
-            if (listener != null) listener.onProgress("补全版本文件 " + baseId, 0, 1);
-            new GameInstaller(config).install(baseId, null, (step, done, total) -> {
-                if (listener != null) listener.onProgress(step, done, total);
-            });
-        }
-        // 补齐基础版本缺失的依赖库（老 Forge 的 nashorn 等经镜像下载），保证实例启动不缺库
-        if (listener != null) listener.onProgress("修复基础版本依赖 " + baseId, 0, 1);
-        new GameInstaller(config).repair(baseId, (step, done, total) -> {
-            if (listener != null) listener.onProgress(step, done, total);
-        });
-        if (Files.exists(vd)) {
-            deleteDir(vd);
-        }
-        Files.createDirectories(vd);
-        copyDir(baseDir, vd);
-        Files.move(vd.resolve(baseId + ".json"), vd.resolve(packId + ".json"),
-                StandardCopyOption.REPLACE_EXISTING);
-        // 继承版本（Forge/NeoForge）目录不含自己的 jar：存在才复制，避免 move 抛 NoSuchFileException
-        Path baseJar = vd.resolve(baseId + ".jar");
-        if (Files.exists(baseJar)) {
-            Files.move(baseJar, vd.resolve(packId + ".jar"),
-                    StandardCopyOption.REPLACE_EXISTING);
-        }
-        // 版本 JSON 的 id 与实例名保持一致（启动参数 / 日志识别用）
-        JSONObject vj = new JSONObject(Files.readString(vd.resolve(packId + ".json"), StandardCharsets.UTF_8));
-        vj.put("id", packId);
-        Files.writeString(vd.resolve(packId + ".json"), vj.toString(), StandardCharsets.UTF_8);
-
+        // 4. 装基础版本 → 复制为独立整合包实例（libraries / assets 共享，无需复制）
+        Instance inst = createInstance(mc, kind, loaderVer, packId, listener);
+        vd = inst.versionDir();
         // 5. 释放整合包 overrides（地图存档 saves / 配置 config / 资源包等）→ 实例目录
         int ovTotal = overrides.size();
         int ovDone = 0;
@@ -313,11 +265,97 @@ public class ModpackInstaller {
         }
         // 7. 清理：本次安装临时新建的基础版本（无 mods 的空壳实例）不再保留，
         //    避免主页出现「一个装了 mod、一个没装」的两个重复版本
-        if (!baseExisted) {
-            deleteDir(baseDir);
+        if (!inst.baseExisted()) {
+            deleteDir(config.versionsPath().resolve(inst.baseId()));
         }
         if (listener != null) listener.onProgress("整合包安装完成", total, total);
         return packId;
+    }
+
+    // ---------- 实例创建（所有整合包格式共用） ----------
+
+    /** 加载器种类；VANILLA 表示整合包未要求加载器。 */
+    public enum LoaderKind { VANILLA, FABRIC, QUILT, FORGE, NEOFORGE }
+
+    /** 已建好的整合包实例：后续铺 overrides、下载内容与收尾都用它。 */
+    public record Instance(Path versionDir, String baseId, boolean baseExisted) {
+    }
+
+    /**
+     * 建实例：装好基础版本（原版 / 加载器）→ 完整性校验与父版本补装 → 复制为独立实例目录 →
+     * 版本 JSON 改名并把 id 改成实例名。
+     *
+     * <p>packId 须已清洗（小写字母数字）且未安装；调用方负责铺 overrides 与下载内容，
+     * 并在 {@code baseExisted=false} 时删除本次新建的基础版本空壳。</p>
+     */
+    public Instance createInstance(String mc, LoaderKind kind, String loaderVer, String packId,
+                                   Listener listener) throws Exception {
+        Path vd = config.versionsPath().resolve(packId);
+        if (Files.exists(vd.resolve(packId + ".json"))) {
+            throw new IllegalStateException("整合包「" + packId + "」已安装（主页已有版本 " + packId + "）。");
+        }
+        String lv = loaderVer == null ? "" : loaderVer;
+        // 要在装之前记录，否则装完再查一定"已存在"，空壳版本永远删不掉
+        java.util.Set<String> before = new java.util.HashSet<>();
+        try (var s = Files.list(config.versionsPath())) {
+            s.forEach(p -> before.add(p.getFileName().toString()));
+        } catch (Exception ignored) {
+        }
+        String baseId = switch (kind) {
+            case FABRIC -> installFabric(FabricQuiltInstaller.Platform.FABRIC, mc, lv, listener);
+            case QUILT -> installFabric(FabricQuiltInstaller.Platform.QUILT, mc, lv, listener);
+            case FORGE -> installForge(ForgeInstaller.Platform.FORGE, mc, lv, listener);
+            case NEOFORGE -> installForge(ForgeInstaller.Platform.NEOFORGE, mc, lv, listener);
+            default -> installVanilla(mc, listener);
+        };
+        Path baseDir = config.versionsPath().resolve(baseId);
+        boolean baseExisted = before.contains(baseId);
+        if (!Files.exists(baseDir.resolve(baseId + ".json"))) {
+            throw new IllegalStateException("基础版本 " + baseId + " 安装不完整，无法继续。");
+        }
+        // Forge/NeoForge 版本 json 采用 inheritsFrom 继承原版（版本目录本身不含自己的 jar）：
+        // 完整性标准是父版本 json+jar 齐备；缺失则自动补装父版本（原版）。
+        JSONObject baseJson = new JSONObject(
+                Files.readString(baseDir.resolve(baseId + ".json"), StandardCharsets.UTF_8));
+        String parent = baseJson.optString("inheritsFrom", "");
+        if (!parent.isBlank()) {
+            Path pdir = config.versionsPath().resolve(parent);
+            if (!Files.exists(pdir.resolve(parent + ".json")) || !Files.exists(pdir.resolve(parent + ".jar"))) {
+                if (listener != null) listener.onProgress("补装基础原版 " + parent, 0, 1);
+                new GameInstaller(config).install(parent, null, (step, done, total) -> {
+                    if (listener != null) listener.onProgress(step, done, total);
+                });
+            }
+        } else if (!Files.exists(baseDir.resolve(baseId + ".jar"))) {
+            // 独立版本（原版）：本目录 jar 缺失 → 补装
+            if (listener != null) listener.onProgress("补全版本文件 " + baseId, 0, 1);
+            new GameInstaller(config).install(baseId, null, (step, done, total) -> {
+                if (listener != null) listener.onProgress(step, done, total);
+            });
+        }
+        // 补齐基础版本缺失的依赖库（老 Forge 的 nashorn 等经镜像下载），保证实例启动不缺库
+        if (listener != null) listener.onProgress("修复基础版本依赖 " + baseId, 0, 1);
+        new GameInstaller(config).repair(baseId, (step, done, total) -> {
+            if (listener != null) listener.onProgress(step, done, total);
+        });
+        if (Files.exists(vd)) {
+            deleteDir(vd);
+        }
+        Files.createDirectories(vd);
+        copyDir(baseDir, vd);
+        Files.move(vd.resolve(baseId + ".json"), vd.resolve(packId + ".json"),
+                StandardCopyOption.REPLACE_EXISTING);
+        // 继承版本（Forge/NeoForge）目录不含自己的 jar：存在才复制，避免 move 抛 NoSuchFileException
+        Path baseJar = vd.resolve(baseId + ".jar");
+        if (Files.exists(baseJar)) {
+            Files.move(baseJar, vd.resolve(packId + ".jar"),
+                    StandardCopyOption.REPLACE_EXISTING);
+        }
+        // 版本 JSON 的 id 与实例名保持一致（启动参数 / 日志识别用）
+        JSONObject vj = new JSONObject(Files.readString(vd.resolve(packId + ".json"), StandardCharsets.UTF_8));
+        vj.put("id", packId);
+        Files.writeString(vd.resolve(packId + ".json"), vj.toString(), StandardCharsets.UTF_8);
+        return new Instance(vd, baseId, baseExisted);
     }
 
     // ---------- 基础版本安装 ----------

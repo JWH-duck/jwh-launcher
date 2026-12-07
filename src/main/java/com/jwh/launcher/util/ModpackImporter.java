@@ -80,6 +80,128 @@ public final class ModpackImporter {
         return false;
     }
 
+    /**
+     * 整合包形态，对应业界七类打包方式。
+     *
+     * <p>判定不看后缀，只看包内清单文件，按优先级命中即停（根目录优先，其次唯一的包裹层目录）。</p>
+     */
+    public enum PackType {
+        /** CurseForge：manifest.json（不含 addons），内容靠 projectID/fileID 从官方 API 下载。 */
+        CURSEFORGE,
+        /** HMCL：modpack.json，现成文件在 minecraft/ 下。 */
+        HMCL,
+        /** MultiMC / Prism：mmc-pack.json + instance.cfg，内容在 minecraft/ 下。 */
+        MMC,
+        /** MCBBS：mcbbs.packmeta，或带 addons 字段的 manifest.json。 */
+        MCBBS,
+        /** Modrinth：modrinth.index.json。 */
+        MODRINTH,
+        /** 带启动器的整合包：内层还有 modpack.zip / modpack.mrpack。 */
+        LAUNCHER_BUNDLE,
+        /** 兜底：整包就是 .minecraft 目录结构（versions / mods / config / libraries）。 */
+        COMPRESS,
+        /** 无法识别。 */
+        UNKNOWN
+    }
+
+    /**
+     * 判型结果。
+     *
+     * @param type       形态
+     * @param basePrefix 清单所在目录相对压缩包根的前缀（"" = 根，"包名/" = 套了一层文件夹）
+     */
+    public record Detection(PackType type, String basePrefix) {
+        public boolean known() {
+            return type != PackType.UNKNOWN;
+        }
+    }
+
+    /**
+     * 判定整合包形态。只看中央目录 + 必要时读 manifest.json 内容，不解压全部文件。
+     */
+    public static Detection detect(Path file) {
+        if (file == null || !Files.isRegularFile(file)) return new Detection(PackType.UNKNOWN, "");
+        try (ZipFile zf = new ZipFile(file.toFile())) {
+            List<String> names = new java.util.ArrayList<>();
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                String n = en.nextElement().getName().replace('\\', '/');
+                if (!n.isEmpty()) names.add(n);
+            }
+            String wrap = wrapPrefix(names);
+            // 先根目录，再唯一的包裹层目录；命中即停
+            List<String> bases = wrap.isEmpty() ? List.of("") : List.of("", wrap);
+            for (String base : bases) {
+                if (names.contains(base + "mcbbs.packmeta")) return new Detection(PackType.MCBBS, base);
+                if (names.contains(base + "mmc-pack.json")) return new Detection(PackType.MMC, base);
+                if (names.contains(base + "modrinth.index.json")) return new Detection(PackType.MODRINTH, base);
+                if (names.contains(base + "manifest.json")) {
+                    // 带 addons 的是 MCBBS 变体，否则才是 CurseForge
+                    org.json.JSONObject mf = readJsonEntry(zf, base + "manifest.json");
+                    if (mf != null && mf.has("addons")) return new Detection(PackType.MCBBS, base);
+                    return new Detection(PackType.CURSEFORGE, base);
+                }
+                if (names.contains(base + "modpack.json")) return new Detection(PackType.HMCL, base);
+                if (names.contains(base + "modpack.zip") || names.contains(base + "modpack.mrpack")) {
+                    return new Detection(PackType.LAUNCHER_BUNDLE, base);
+                }
+            }
+            // 兜底：定位 .minecraft 根
+            String cbase = compressBase(names);
+            boolean mcLike = false;
+            for (String n : names) {
+                if (!n.startsWith(cbase)) continue;
+                String rel = n.substring(cbase.length());
+                if (rel.startsWith("versions/") || rel.startsWith("mods/") || rel.startsWith("config/")
+                        || rel.startsWith("libraries/") || rel.startsWith("saves/")) {
+                    mcLike = true;
+                    break;
+                }
+            }
+            if (!cbase.isEmpty() || mcLike) return new Detection(PackType.COMPRESS, cbase);
+        } catch (Exception ignored) {
+        }
+        return new Detection(PackType.UNKNOWN, "");
+    }
+
+    /** 所有非目录条目是否都落在同一个一级目录下（二次压包常见）；返回该前缀（含 /），否则空串。 */
+    private static String wrapPrefix(List<String> names) {
+        String prefix = null;
+        for (String n : names) {
+            if (n.endsWith("/")) continue;
+            int slash = n.indexOf('/');
+            if (slash < 0) return ""; // 根级有文件 → 无包裹层
+            String first = n.substring(0, slash + 1);
+            if (prefix == null) prefix = first;
+            else if (!prefix.equals(first)) return "";
+        }
+        return prefix == null ? "" : prefix;
+    }
+
+    /** 用 versions/&lt;v&gt;/&lt;v&gt;.json 定位 .minecraft 根，返回根前缀（含结尾 /）；找不到返回空串。 */
+    private static String compressBase(List<String> names) {
+        java.util.regex.Pattern p =
+                java.util.regex.Pattern.compile("^(.*?)(versions/([^/]+)/\\3\\.json)$");
+        String best = null;
+        for (String n : names) {
+            java.util.regex.Matcher m = p.matcher(n);
+            if (!m.matches()) continue;
+            String base = m.group(1);
+            if (best == null || base.length() < best.length()) best = base;
+        }
+        return best == null ? "" : best;
+    }
+
+    private static org.json.JSONObject readJsonEntry(ZipFile zf, String name) {
+        ZipEntry e = zf.getEntry(name);
+        if (e == null) return null;
+        try (var in = zf.getInputStream(e)) {
+            return new org.json.JSONObject(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
     /** 识别整合包结构类型（用于提示）。 */
     public static String detectType(Path root) {
         if (Files.exists(root.resolve("modrinth.index.json"))) return "Modrinth 整合包";
