@@ -63,7 +63,15 @@ public class JwhDialog<R> {
             btnRow.getChildren().add(btn);
         }
 
-        VBox box = new VBox(14, titleRow, body, btnRow);
+        // 内容可能很长（例如一整屏 Mod 冲突清单）：包一层滚动区，并限制最大高度，
+        // 保证标题与底部按钮永远在屏幕内、按钮点得到。
+        javafx.scene.control.ScrollPane scroll = new javafx.scene.control.ScrollPane(body);
+        scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.NEVER);
+        scroll.setVbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        scroll.setStyle("-fx-background-color:transparent; -fx-background:transparent; -fx-padding:0;");
+
+        VBox box = new VBox(14, titleRow, scroll, btnRow);
         box.setPadding(new Insets(0, 20, 18, 20));
         box.setPrefWidth(520);
         box.setMinWidth(520);
@@ -89,7 +97,23 @@ public class JwhDialog<R> {
         if (owner != null && owner.isShowing()) {
             stage.initOwner(owner);
         }
+
+        javafx.stage.Screen screen = null;
+        if (owner != null && owner.isShowing()) {
+            var screens = javafx.stage.Screen.getScreensForRectangle(
+                    owner.getX() + 1, owner.getY() + 1, 1, 1);
+            if (!screens.isEmpty()) screen = screens.get(0);
+        }
+        if (screen == null) screen = javafx.stage.Screen.getPrimary();
+        double maxBody = Math.max(180, screen.getVisualBounds().getHeight() * 0.62);
+        scroll.setMaxHeight(maxBody);
+
         stage.setOnShown(ev -> {
+            // ScrollPane 的 viewport 默认带底色，深色弹窗里会很突兀
+            Node viewport = scroll.lookup(".viewport");
+            if (viewport instanceof javafx.scene.layout.Region r) {
+                r.setStyle("-fx-background-color: transparent;");
+            }
             Window o = stage.getOwner();
             if (o != null) {
                 stage.setX(o.getX() + (o.getWidth() - stage.getWidth()) / 2);

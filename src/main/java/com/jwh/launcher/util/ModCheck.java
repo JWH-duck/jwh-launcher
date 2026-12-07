@@ -32,14 +32,21 @@ public final class ModCheck {
     public record Dep(String modId, String range, boolean mandatory) {
     }
 
-    public record ModMeta(String fileName, String modId, String version, List<Dep> deps, List<Dep> conflicts) {
+    public record ModMeta(String fileName, String modId, String version, List<Dep> deps, List<Dep> conflicts,
+                          List<String> provides) {
     }
 
     public record Issue(String modFile, String type, String message, String solution) {
     }
 
     private static final Set<String> LOADER_IDS = Set.of(
-            "fabricloader", "quilt_loader", "quilt-loader", "forge", "neoforge", "javafml", "lowcodefml", "fml");
+            "fabricloader", "quilt_loader", "quilt-loader", "forge", "neoforge", "javafml", "lowcodefml", "fml",
+            // 「fabric」「quilt」是平台级 id：部分模组用它声明"要在 Fabric/Quilt 上跑"，
+            // 它的版本号体系（0.14x）和 loader 版本（0.19.x）不是一回事，只当平台处理，不校验版本。
+            "fabric", "quilt");
+
+    /** 加载器自带、无需单独安装的「前置」：MixinExtras 自 Fabric Loader 0.15 起内置。 */
+    private static final Set<String> BUILTIN_IDS = Set.of("mixinextras", "mixinextras-fabric");
 
     private ModCheck() {
     }
@@ -49,14 +56,19 @@ public final class ModCheck {
         List<Issue> issues = new ArrayList<>();
         List<ModMeta> metas = new ArrayList<>();
         Map<String, String> installed = new HashMap<>();
+        Set<String> seen = new java.util.HashSet<>();
         try {
             if (!Files.isDirectory(modsDir)) return issues;
             try (var s = Files.list(modsDir)) {
                 s.filter(f -> f.getFileName().toString().toLowerCase().endsWith(".jar")).forEach(p -> {
-                    ModMeta meta = parseJar(p);
-                    if (meta != null) {
+                    List<ModMeta> found = parseJar(p);
+                    for (ModMeta meta : found) {
+                        if (!seen.add(meta.modId() + "|" + meta.version())) continue;
                         metas.add(meta);
                         installed.putIfAbsent(meta.modId(), meta.version());
+                        for (String pid : meta.provides()) {
+                            installed.putIfAbsent(pid, meta.version());
+                        }
                     }
                 });
             }
@@ -72,6 +84,9 @@ public final class ModCheck {
                                 "请在「下载中心」安装与当前游戏版本匹配的该 Mod 版本，或更换游戏版本。"));
                     }
                     continue;
+                }
+                if ("fabric".equals(d.modId()) || "quilt".equals(d.modId())) {
+                    continue; // 平台级依赖，版本号体系不同，不做校验
                 }
                 if (isLoader(d.modId())) {
                     if (loaderVersion != null && !inRange(loaderVersion, d.range())) {
@@ -90,10 +105,14 @@ public final class ModCheck {
                     }
                     continue;
                 }
+                if (BUILTIN_IDS.contains(d.modId())) continue;
                 String have = installed.get(d.modId());
+                String providedBy = null;
                 if (have == null && d.modId().startsWith("fabric-") && installed.containsKey("fabric-api")) {
-                    // Fabric API 全家桶 jar 提供所有 fabric-* 模块（如 fabric-resource-loader-v0），视为已安装
+                    // Fabric API 全家桶 jar 提供所有 fabric-* 模块（如 fabric-resource-loader-v0），视为已安装。
+                    // 但子模块的版本号与 fabric-api 自身版本（0.14x）不是同一套，不能拿来比版本。
                     have = installed.get("fabric-api");
+                    providedBy = "fabric-api";
                 }
                 if (have == null) {
                     if (d.mandatory()) {
@@ -101,7 +120,7 @@ public final class ModCheck {
                                 "缺少前置 Mod「" + d.modId() + "」" + displayRange(d.range()),
                                 "请在「下载中心 → Mod」搜索并安装 " + d.modId() + "（下载时勾选「自动安装前置」），装好后再启动。"));
                     }
-                } else if (!inRange(have, d.range())) {
+                } else if (providedBy == null && !inRange(have, d.range())) {
                     issues.add(new Issue(m.fileName(), "前置版本不匹配",
                             "依赖「" + d.modId() + "」" + displayRange(d.range()) + "，已安装版本为 " + have,
                             "请在「实例管理 → Mod 模组」中把 " + d.modId() + " 更新到兼容版本，或更换本 Mod 的版本。"));
@@ -110,7 +129,9 @@ public final class ModCheck {
             for (Dep c : m.conflicts()) {
                 if (isMc(c.modId()) || isLoader(c.modId())) continue;
                 String have = installed.get(c.modId());
-                if (have != null) {
+                // breaks/conflicts 的版本范围表示「落在该范围内才不兼容」：
+                // 范围外的版本是兼容的（例如 breaks: {"sodium": "<0.6"} 而实际 0.8.12，不该报冲突）。
+                if (have != null && inRange(have, c.range())) {
                     issues.add(new Issue(m.fileName(), "Mod 冲突",
                             "与已启用的「" + c.modId() + " " + have + "」冲突（要求" + displayRange(c.range()) + "）",
                             "请在「实例管理 → Mod 模组」中禁用或删除 " + m.fileName() + " 与 " + c.modId()
@@ -123,27 +144,75 @@ public final class ModCheck {
 
     // ---------- 解析 ----------
 
-    private static ModMeta parseJar(Path p) {
+    private static List<ModMeta> parseJar(Path p) {
+        List<ModMeta> out = new ArrayList<>();
         try (ZipFile zf = new ZipFile(p.toFile())) {
-            ZipEntry toml = zf.getEntry("META-INF/mods.toml");
-            if (toml != null) {
-                String text = new String(zf.getInputStream(toml).readAllBytes(), StandardCharsets.UTF_8);
-                ModMeta meta = parseModsToml(p.getFileName().toString(), text);
-                if (meta != null) return meta;
-            }
-            ZipEntry fjson = zf.getEntry("fabric.mod.json");
-            if (fjson != null) {
-                String text = new String(zf.getInputStream(fjson).readAllBytes(), StandardCharsets.UTF_8);
-                ModMeta meta = parseFabric(p.getFileName().toString(), text);
-                if (meta != null) return meta;
-            }
-            ZipEntry qjson = zf.getEntry("quilt.mod.json");
-            if (qjson != null) {
-                String text = new String(zf.getInputStream(qjson).readAllBytes(), StandardCharsets.UTF_8);
-                ModMeta meta = parseQuilt(p.getFileName().toString(), text);
-                if (meta != null) return meta;
+            collectFromZip(p.getFileName().toString(), zf, out, 0);
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /**
+     * 一个 jar 可能不止一个 mod：除自身 mod 定义外，还可能有 JiJ（META-INF/jars/*.jar）里
+     * 嵌套的 mod（例如 LambDynamicLights 外壳只声明依赖 lambdynlights_runtime，真正的 mod 在内层）。
+     * 递归展开，否则内层 mod 会被当成「缺失的前置」误报。
+     */
+    private static void collectFromZip(String fileName, ZipFile zf, List<ModMeta> out, int depth) {
+        ModMeta self = readMeta(fileName, zf, "META-INF/mods.toml", "fabric.mod.json", "quilt.mod.json");
+        if (self != null) out.add(self);
+        if (depth >= 3) return;
+        try {
+            byte[] raw = zf.getEntry("fabric.mod.json") != null
+                    ? zf.getInputStream(zf.getEntry("fabric.mod.json")).readAllBytes() : null;
+            if (raw == null) return;
+            JSONObject o = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+            JSONArray jars = o.optJSONArray("jars");
+            if (jars == null) return;
+            for (int i = 0; i < jars.length(); i++) {
+                JSONObject j = jars.optJSONObject(i);
+                if (j == null) continue;
+                String file = j.optString("file", "");
+                if (file.isBlank()) continue;
+                ZipEntry e = zf.getEntry(file);
+                if (e == null) continue;
+                // 嵌套 jar 可能还有自己的 JiJ 依赖（LambDynamicLights 就是三层），
+                // 落地成临时文件再递归，才能把最内层的 mod 也登记成「已安装」。
+                Path tmp = null;
+                try {
+                    tmp = Files.createTempFile("jwh-jij-", ".jar");
+                    Files.write(tmp, zf.getInputStream(e).readAllBytes());
+                    try (ZipFile inner = new ZipFile(tmp.toFile())) {
+                        collectFromZip(file, inner, out, depth + 1);
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (tmp != null) {
+                        try {
+                            Files.deleteIfExists(tmp);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    private static ModMeta readMeta(String fileName, ZipFile zf, String... entries) {
+        for (String name : entries) {
+            ZipEntry e = zf.getEntry(name);
+            if (e == null) continue;
+            try {
+                String text = new String(zf.getInputStream(e).readAllBytes(), StandardCharsets.UTF_8);
+                ModMeta meta = switch (name) {
+                    case "META-INF/mods.toml" -> parseModsToml(fileName, text);
+                    case "fabric.mod.json" -> parseFabric(fileName, text);
+                    default -> parseQuilt(fileName, text);
+                };
+                if (meta != null) return meta;
+            } catch (Exception ignored) {
+            }
         }
         return null;
     }
@@ -198,7 +267,7 @@ public final class ModCheck {
             String range = d.getOrDefault("versionRange", "*");
             depList.add(new Dep(did, range, mandatory));
         }
-        return new ModMeta(file, modId, version == null ? "" : version, depList, List.of());
+        return new ModMeta(file, modId, version == null ? "" : version, depList, List.of(), List.of());
     }
 
     private static ModMeta parseFabric(String file, String text) {
@@ -211,22 +280,52 @@ public final class ModCheck {
             JSONObject depends = o.optJSONObject("depends");
             if (depends != null) {
                 for (String k : depends.keySet()) {
-                    deps.add(new Dep(k, depends.optString(k, "*"), true));
+                    deps.add(new Dep(k, depRange(depends.opt(k)), true));
                 }
             }
             List<Dep> conflicts = new ArrayList<>();
             collectConflict(conflicts, o.optJSONObject("conflicts"));
             collectConflict(conflicts, o.optJSONObject("breaks"));
-            return new ModMeta(file, id, version, deps, conflicts);
+            List<String> provides = new ArrayList<>();
+            // provides 可以是 {"modid": "version"} 也可以是 ["modid", ...]
+            Object prov = o.opt("provides");
+            if (prov instanceof JSONObject po) {
+                for (String k : po.keySet()) provides.add(k);
+            } else if (prov instanceof JSONArray pa) {
+                for (int i = 0; i < pa.length(); i++) {
+                    String s = pa.optString(i, "");
+                    if (!s.isBlank()) provides.add(s.trim());
+                }
+            }
+            return new ModMeta(file, id, version, deps, conflicts, provides);
         } catch (Exception ignored) {
             return null;
         }
     }
 
+    /**
+     * depends/breaks 的值可以是单个范围字符串，也可以是数组（多个范围任一满足），
+     * 例如 iris 的 {"sodium": ["0.8.x"]}、NoChatReports 的 {"minecraft": [">=1.21.9"]}。
+     * 数组按「或」拼成 || 表达式，避免把数组原样当版本号比较。
+     */
+    private static String depRange(Object v) {
+        if (v == null) return "*";
+        if (v instanceof JSONArray arr) {
+            List<String> parts = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                String s = arr.optString(i, "").trim();
+                if (!s.isBlank()) parts.add(s);
+            }
+            return parts.isEmpty() ? "*" : String.join(" || ", parts);
+        }
+        String s = String.valueOf(v).trim();
+        return s.isEmpty() ? "*" : s;
+    }
+
     private static void collectConflict(List<Dep> out, JSONObject o) {
         if (o == null) return;
         for (String k : o.keySet()) {
-            out.add(new Dep(k, o.optString(k, "*"), true));
+            out.add(new Dep(k, depRange(o.opt(k)), true));
         }
     }
 
@@ -247,7 +346,7 @@ public final class ModCheck {
                     String did = d.optString("id");
                     if (did.isBlank()) continue;
                     boolean optional = d.optBoolean("optional", false);
-                    deps.add(new Dep(did, d.optString("versions", "*"), !optional));
+                    deps.add(new Dep(did, depRange(d.opt("versions")), !optional));
                 }
             }
             List<Dep> conflicts = new ArrayList<>();
@@ -258,10 +357,10 @@ public final class ModCheck {
                     if (d == null) continue;
                     String did = d.optString("id");
                     if (did.isBlank()) continue;
-                    conflicts.add(new Dep(did, d.optString("versions", "*"), true));
+                    conflicts.add(new Dep(did, depRange(d.opt("versions")), true));
                 }
             }
-            return new ModMeta(file, id, version, deps, conflicts);
+            return new ModMeta(file, id, version, deps, conflicts, List.of());
         } catch (Exception ignored) {
             return null;
         }
@@ -296,12 +395,9 @@ public final class ModCheck {
         if (range == null) return true;
         String r = range.trim();
         if (r.isEmpty() || r.equals("*")) return true;
-        // 区间表达式整体处理（内部逗号是区间分隔，不是「或」）
-        if (r.startsWith("[") || r.startsWith("(")) {
-            return matchSingle(ver, r);
-        }
-        for (String part : r.split(",")) {
-            part = part.trim();
+        // 「或」只认 ||（数组形式的 depends 会被拼成 A || B）；逗号属于 Maven 区间 [a,b)，不能拆开
+        for (String orPart : r.split("\\|\\|")) {
+            String part = orPart.trim();
             if (part.isEmpty()) continue;
             if (matchAll(ver, part)) return true;
         }
@@ -330,11 +426,18 @@ public final class ModCheck {
     }
 
     private static boolean matchSingle(String ver, String cond) {
-        if (cond.equals("*")) return true;
+        cond = cond.replace("\"", "").replace("'", "").trim();
+        if (cond.isEmpty() || cond.equals("*")) return true;
         if (cond.startsWith("~")) {
             String base = cond.substring(1).trim();
             if (base.isEmpty()) return true;
             return compareVersions(ver, base) >= 0 && compareVersions(ver, nextMinor(base)) < 0;
+        }
+        if (cond.startsWith("^")) {
+            // npm/mod 元数据里常见的 ^1.0.0：>=1.0.0 且 <(主版本+1).0.0
+            String base = cond.substring(1).trim();
+            if (base.isEmpty()) return true;
+            return compareVersions(ver, base) >= 0 && compareVersions(ver, nextMajor(base)) < 0;
         }
         if (cond.startsWith("[")) {
             return matchBracket(ver, cond, true);
@@ -383,7 +486,7 @@ public final class ModCheck {
 
     /** ~1.20.1 → 1.21；~1.20 → 1.21；~1 → 2。 */
     private static String nextMinor(String base) {
-        String[] parts = base.split("\\.");
+        String[] parts = stripBuild(base).split("\\.");
         if (parts.length <= 1) {
             try {
                 return String.valueOf(Long.parseLong(parts[0].trim()) + 1);
@@ -400,20 +503,45 @@ public final class ModCheck {
         }
     }
 
+    /** ^1.0.0 → 2.0.0；^0.2.3 → 1.0.0（按 npm 语义上限取主版本 +1）。 */
+    private static String nextMajor(String base) {
+        String[] parts = stripBuild(base).split("\\.");
+        try {
+            return (Long.parseLong(parts[0].trim()) + 1) + ".0.0";
+        } catch (Exception e) {
+            return base;
+        }
+    }
+
     /** 分段版本比较：1.21.1 > 1.21；1.20.1 == 1.20.1。快照等非数字段按字符串比较（宽松）。 */
     static int compareVersions(String a, String b) {
         if (a == null || a.isBlank()) a = "0";
         if (b == null || b.isBlank()) b = "0";
+        // Fabric/Modrinth 常用 "0.8.12+mc1.21.11" 这种「版本+构建元数据」写法：
+        // "+" 之后的 21 / 11 会被当成分段版本去比，导致 0.8.12 被判成小于 0.5.8 之类的错判。
+        a = stripBuild(a);
+        b = stripBuild(b);
         String[] pa = a.split("\\.");
         String[] pb = b.split("\\.");
         int n = Math.max(pa.length, pb.length);
         for (int i = 0; i < n; i++) {
             String x = i < pa.length ? pa[i].trim() : "0";
             String y = i < pb.length ? pb[i].trim() : "0";
+            // 通配段（1.21.x / 0.8.* / 0.8.X）匹配该位起的任意版本
+            if (isWild(x) || isWild(y)) return 0;
             int c = cmpSeg(x, y);
             if (c != 0) return c;
         }
         return 0;
+    }
+
+    private static String stripBuild(String v) {
+        int plus = v.indexOf('+');
+        return plus >= 0 ? v.substring(0, plus) : v;
+    }
+
+    private static boolean isWild(String s) {
+        return "x".equals(s) || "X".equals(s) || "*".equals(s);
     }
 
     private static int cmpSeg(String x, String y) {
@@ -444,6 +572,6 @@ public final class ModCheck {
 
     private static String displayRange(String r) {
         if (r == null || r.isBlank() || r.equals("*")) return "任意版本";
-        return r;
+        return r.replace("||", "或");
     }
 }
