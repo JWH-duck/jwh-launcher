@@ -255,10 +255,8 @@ try {
 Write-Output "==> 上传附件到 Release latest"
 $uploaded = @()
 
-$manifestUrl = Upload-Attachment $manifestPath
-$uploaded += [PSCustomObject]@{ file = 'manifest.json'; url = $manifestUrl }
-Write-Output "  OK manifest.json"
-
+# 先传更新包、最后传 manifest：manifest 一旦可读就指向本版全部文件，
+# 反过来先传清单会在几十秒里让客户端读到「清单已有、包还没有」的 404 窗口。
 $uploaded += [PSCustomObject]@{ file = (Split-Path -Leaf $incJar); url = (Upload-Attachment $incJar) }
 Write-Output "  OK $(Split-Path -Leaf $incJar)"
 
@@ -270,6 +268,10 @@ foreach ($pr in $partResults) {
     $uploaded += [PSCustomObject]@{ file = $pr.name; url = (Upload-Attachment $pr.file) }
     Write-Output "  OK $($pr.name)"
 }
+
+$manifestUrl = Upload-Attachment $manifestPath
+$uploaded += [PSCustomObject]@{ file = 'manifest.json'; url = $manifestUrl }
+Write-Output "  OK manifest.json"
 
 Write-Output ""
 Write-Output "==> 上传完成，附件直链："

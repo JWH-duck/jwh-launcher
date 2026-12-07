@@ -54,6 +54,8 @@ public class MultiplayerLobbyView {
     private ToggleButton visPublic;
     private ToggleButton visPassword;
     private TextField pwdField;
+    /** 房间名称：大厅列表上给人看的那行字，默认取房主最近进的存档名，建房前可改。 */
+    private TextField titleField;
     private Label createHint;
 
     private boolean loading;
@@ -249,6 +251,26 @@ public class MultiplayerLobbyView {
         createHint = new Label();
         createHint.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
 
+        Label nameTip = new Label("房间名称");
+        nameTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+
+        titleField = new TextField();
+        titleField.setPromptText("默认用你进的存档名");
+        titleField.setPrefWidth(300);
+        titleField.setMaxWidth(300);
+        titleField.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + TITLE + ";"
+                + "-fx-prompt-text-fill:#9a86a0; -fx-background-radius:10;"
+                + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-radius:10;"
+                + "-fx-padding:8 10; -fx-font-size:13px;");
+        titleField.setTextFormatter(new TextFormatter<String>(ch ->
+                !ch.isContentChange() || ch.getControlNewText().length() <= 24 ? ch : null));
+
+        Label nameHint = new Label("大厅只显示这个名字，房间号要进房后才看得到");
+        nameHint.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+
+        HBox nameRow = new HBox(10, nameTip, titleField, nameHint);
+        nameRow.setAlignment(Pos.CENTER_LEFT);
+
         Button confirm = new Button("创建并进入");
         stylePrimary(confirm);
         confirm.setOnAction(e -> createRoom());
@@ -263,7 +285,7 @@ public class MultiplayerLobbyView {
         HBox types = new HBox(10, visPublic, visPassword, pwdField, sp, cancel, confirm);
         types.setAlignment(Pos.CENTER_LEFT);
 
-        VBox panel = new VBox(10, head, desc, types, createHint);
+        VBox panel = new VBox(10, head, desc, nameRow, types, createHint);
         panel.setPadding(new Insets(16));
         panel.setStyle("-fx-background-color:" + CARD_BG + "; -fx-background-radius:16;"
                 + "-fx-border-radius:16; -fx-border-color:" + CARD_BORDER + ";");
@@ -280,6 +302,9 @@ public class MultiplayerLobbyView {
         if (show) {
             createHint.setText("");
             syncConfig();
+            if (titleField.getText() == null || titleField.getText().isBlank()) {
+                titleField.setText(defaultRoomTitle());
+            }
             Platform.runLater(pwdField::requestFocus);
         }
     }
@@ -341,9 +366,8 @@ public class MultiplayerLobbyView {
             empty.getChildren().addAll(t, s);
             grid.add(empty, 0, 0, 2, 1);
             if (waitingShort != null) {
-                String gone = waitingShort;
                 waitingShort = null;
-                setState("房间 " + gone + " 已经从大厅消失，可能房主把房间关了。");
+                setState("你正在等的房间已经从大厅消失，可能房主把房间关了。");
             } else {
                 setState("共 0 个房间");
             }
@@ -362,7 +386,7 @@ public class MultiplayerLobbyView {
                 setState("等了 90 秒房主还没开局域网。让房主确认：游戏里已经进了存档，"
                         + "并且聊天栏出现了「本地游戏已在端口 xxxxx 上开启」。");
             } else {
-                setState("房间 " + waitingShort + " 还没就绪（已等 " + sec + " 秒），"
+                setState("你正在等的房间还没就绪（已等 " + sec + " 秒），"
                         + "房主开局域网后会自动进入，不用手点刷新。");
             }
             return;
@@ -371,26 +395,30 @@ public class MultiplayerLobbyView {
     }
 
     /** 点了一个还没就绪的房间：挂起等待，列表自动刷新到它可加入就直接进。 */
-    private void beginWaiting(String shortCode) {
+    private void beginWaiting(String shortCode, String label) {
         waitingShort = shortCode;
         waitingSince = System.currentTimeMillis();
-        setState("房间 " + shortCode + " 还没就绪（房主还没开局域网）。"
+        setState("「" + label + "」还没就绪（房主还没开局域网）。"
                 + "已经开始自动等，房主一开好就直接进，不用再点刷新。");
     }
 
     private VBox roomCard(RoomCodeService.RoomInfo r) {
-        Label code = new Label(r.shortCode);
-        code.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:22px; -fx-font-weight:bold;");
+        // 卡片上只写房间名称（房主起的 / 默认的存档名），房号留到进房之后才显示。
+        Label name = new Label(r.displayName());
+        name.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:18px; -fx-font-weight:bold;");
+        name.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+        name.setMinWidth(0);
+        name.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(name, Priority.ALWAYS);
 
         Label tag = new Label(r.locked() ? "密码房" : "公开房");
+        tag.setMinWidth(Region.USE_PREF_SIZE);
         tag.setStyle("-fx-text-fill:" + (r.locked() ? PINK : GREEN) + "; -fx-font-size:11px;"
                 + "-fx-font-weight:bold; -fx-background-radius:8; -fx-padding:3 9;"
                 + "-fx-background-color:" + (r.locked()
                         ? "rgba(236,166,214,0.14)" : "rgba(126,203,138,0.14)") + ";");
 
-        Region sp = new Region();
-        HBox.setHgrow(sp, Priority.ALWAYS);
-        HBox topRow = new HBox(10, code, sp, tag);
+        HBox topRow = new HBox(10, name, tag);
         topRow.setAlignment(Pos.CENTER_LEFT);
 
         Label host = new Label("房主：" + (r.player == null || r.player.isBlank() ? "未知玩家" : r.player));
@@ -425,7 +453,7 @@ public class MultiplayerLobbyView {
             if (r.ready()) {
                 enterRoom(r);
             } else {
-                beginWaiting(r.shortCode);
+                beginWaiting(r.shortCode, r.displayName());
             }
         });
         return card;
@@ -461,7 +489,7 @@ public class MultiplayerLobbyView {
         Ui.async2(() -> RoomCodeService.target(raw), t -> {
             if (t.port <= 0) {
                 if (shortCode) {
-                    beginWaiting(raw.trim());
+                    beginWaiting(raw.trim(), "房间 " + raw.trim());
                 } else {
                     setState("找到了房间，但房主的游戏还没进存档。房主进入世界后会自动开局域网，稍等几秒再试。");
                 }
@@ -475,16 +503,16 @@ public class MultiplayerLobbyView {
     private void enterRoom(RoomCodeService.RoomInfo r) {
         if (reopenOwnRoom(r.shortCode)) return;
         if (!r.ready()) {
-            beginWaiting(r.shortCode);
+            beginWaiting(r.shortCode, r.displayName());
             return;
         }
         if (!r.locked()) {
-            setState("正在进入房间 " + r.shortCode + "…");
+            setState("正在进入「" + r.displayName() + "」…");
             Ui.async2(() -> RoomCodeService.enter(r.shortCode, ""), t -> join(t, r.shortCode),
                     err -> setState("进入失败：" + err.getMessage()));
             return;
         }
-        String pwd = promptPassword(r.shortCode);
+        String pwd = promptPassword(r.displayName());
         if (pwd == null) return;
         setState("正在校验入房密码…");
         Ui.async2(() -> RoomCodeService.enter(r.shortCode, pwd), t -> join(t, r.shortCode),
@@ -492,8 +520,8 @@ public class MultiplayerLobbyView {
     }
 
     /** 密码房门禁：4 位数字输入框。取消返回 null。 */
-    private String promptPassword(String shortCode) {
-        Label tip = new Label("「" + shortCode + "」是一间密码房，请输入房主设置的 4 位入房密码。");
+    private String promptPassword(String label) {
+        Label tip = new Label("「" + label + "」是一间密码房，请输入房主设置的 4 位入房密码。");
         tip.setWrapText(true);
         tip.setMaxWidth(460);
         tip.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:13px;");
@@ -561,13 +589,17 @@ public class MultiplayerLobbyView {
         visPublic.setDisable(true);
         visPassword.setDisable(true);
         pwdField.setDisable(true);
+        titleField.setDisable(true);
 
         String visibility = pwdMode ? "password" : "public";
+        String title = titleField.getText() == null ? "" : titleField.getText().trim();
+        if (title.isEmpty()) title = defaultRoomTitle();
+        String roomTitle = title;
         Ui.async2(() -> {
             if (!RoomCodeService.configured()) {
                 throw new java.io.IOException("没有配发号服务（设置 → 联机房间号），建房需要先打开它。");
             }
-            RoomCodeService.Ticket t = RoomCodeService.alloc(playerName(), visibility, pwdMode ? pwd : "");
+            RoomCodeService.Ticket t = RoomCodeService.alloc(playerName(), visibility, pwdMode ? pwd : "", roomTitle);
             MultiplayerView.activeShort = t.shortCode;
             MultiplayerView.expectedCode = t.code;
             RelayService.host(t.code, t.shortCode);
@@ -577,16 +609,63 @@ public class MultiplayerLobbyView {
             visPublic.setDisable(false);
             visPassword.setDisable(false);
             pwdField.setDisable(false);
+            titleField.setDisable(false);
             showCreatePanel(false);
             app.showMultiplayerRoom();
         }, err -> {
             visPublic.setDisable(false);
             visPassword.setDisable(false);
             pwdField.setDisable(false);
+            titleField.setDisable(false);
             createHint.setStyle("-fx-text-fill:#e07a8a; -fx-font-size:11px;");
             createHint.setText("创建失败：" + err.getMessage());
             app.showToast("创建房间失败：" + err.getMessage());
         });
+    }
+
+    /**
+     * 默认房间名：房主当前实例 saves 下最近改动过的存档文件夹名（也就是他接下来要进的存档），
+     * 没有存档就退化成「玩家名 的房间」。建房前可以在输入框里改掉。
+     */
+    private String defaultRoomTitle() {
+        try {
+            java.nio.file.Path dir = savesDir();
+            if (dir != null && java.nio.file.Files.isDirectory(dir)) {
+                java.nio.file.Path best = null;
+                long bestTime = Long.MIN_VALUE;
+                try (java.util.stream.Stream<java.nio.file.Path> st = java.nio.file.Files.list(dir)) {
+                    for (java.nio.file.Path p : (Iterable<java.nio.file.Path>) st::iterator) {
+                        if (!java.nio.file.Files.isDirectory(p)) continue;
+                        if (!java.nio.file.Files.isRegularFile(p.resolve("level.dat"))) continue;
+                        long t = java.nio.file.Files.getLastModifiedTime(p).toMillis();
+                        if (t > bestTime) {
+                            bestTime = t;
+                            best = p;
+                        }
+                    }
+                }
+                if (best != null) {
+                    String n = best.getFileName().toString();
+                    if (!n.isBlank()) return n;
+                }
+            }
+        } catch (Exception ignored) {
+            // 读不到存档目录就用兜底名，不影响建房
+        }
+        String n = playerName();
+        return (n == null || n.isBlank() ? "我" : n) + "的房间";
+    }
+
+    /** 当前选中实例的存档目录：开了版本隔离用实例目录，否则用全局 .minecraft/saves。 */
+    private java.nio.file.Path savesDir() {
+        try {
+            if (!app.config.versionIsolation) return app.config.minecraftPath().resolve("saves");
+            String id = app.config.selectedVersionId;
+            if (id == null || id.isBlank()) return null;
+            return app.config.gameDirFor(id).resolve("saves");
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private String playerName() {

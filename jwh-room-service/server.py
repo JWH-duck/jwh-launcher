@@ -109,6 +109,17 @@ def norm_password(raw):
     return s if PWD_RE.match(s) else ""
 
 
+TITLE_MAX = 24
+
+
+def norm_title(raw):
+    """房间名称：给大厅列表看的标题，去掉控制字符并按字符截断，空则留空由客户端兜底。"""
+    s = str(raw or "")
+    s = "".join(ch for ch in s if ch >= " " and ch != "\x7f")
+    s = s.strip()
+    return s[:TITLE_MAX]
+
+
 # ---------- 存储 ----------
 
 class Store:
@@ -127,6 +138,7 @@ class Store:
             " expires INTEGER NOT NULL,"
             " visibility TEXT NOT NULL DEFAULT 'private',"
             " pwd TEXT NOT NULL DEFAULT '',"
+            " title TEXT NOT NULL DEFAULT '',"
             " last_beat INTEGER NOT NULL DEFAULT 0)"
         )
         # 老库迁移：1.0.34 之前的 rooms 表没有 visibility / pwd 两列。
@@ -140,6 +152,9 @@ class Store:
         if "last_beat" not in cols:
             self.db.execute("ALTER TABLE rooms ADD COLUMN last_beat INTEGER NOT NULL DEFAULT 0")
             self.db.execute("UPDATE rooms SET last_beat=? WHERE last_beat=0", (self._now(),))
+        # 1.0.46 增加房间名称：大厅列表改显房主进的存档名，房号只留在房内可见。
+        if "title" not in cols:
+            self.db.execute("ALTER TABLE rooms ADD COLUMN title TEXT NOT NULL DEFAULT ''")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_rooms_code ON rooms(code)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_rooms_expires ON rooms(expires)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_rooms_vis ON rooms(visibility)")
@@ -162,9 +177,10 @@ class Store:
         except (KeyError, TypeError, ValueError):
             return True
 
-    def alloc(self, ttl, player, visibility="private", password=""):
+    def alloc(self, ttl, player, visibility="private", password="", title=""):
         vis = norm_visibility(visibility)
         pwd = norm_password(password) if vis == "password" else ""
+        title = norm_title(title)
         with self.lock:
             self._sweep()
             for _ in range(40):
@@ -181,9 +197,9 @@ class Store:
                 expires = self._now() + ttl
                 try:
                     self.db.execute(
-                        "INSERT INTO rooms(short,code,player,port,ttl,expires,visibility,pwd,last_beat)"
-                        " VALUES(?,?,?,?,?,?,?,?,?)",
-                        (short, code, player, 0, ttl, expires, vis, pwd, self._now()),
+                        "INSERT INTO rooms(short,code,player,port,ttl,expires,visibility,pwd,title,last_beat)"
+                        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (short, code, player, 0, ttl, expires, vis, pwd, title, self._now()),
                     )
                     self.db.commit()
                 except sqlite3.IntegrityError:
@@ -192,6 +208,7 @@ class Store:
                 return {
                     "ok": True, "short": short, "code": code,
                     "expires": expires, "ttl": ttl, "visibility": vis,
+                    "title": title,
                 }
             return None
 
@@ -237,7 +254,7 @@ class Store:
         with self.lock:
             self._sweep()
             rows = self.db.execute(
-                "SELECT short,player,port,visibility,expires FROM rooms"
+                "SELECT short,player,port,visibility,expires,title FROM rooms"
                 " WHERE visibility IN ('public','password') AND last_beat >= ?"
                 " ORDER BY (port > 0) DESC, expires DESC LIMIT ?",
                 (self._now() - STALE_SEC, limit),
@@ -354,6 +371,8 @@ class Handler(BaseHTTPRequestHandler):
             rooms = STORE.listed(limit)
             for r in rooms:
                 r["ready"] = 1 if (r.get("port") or 0) > 0 else 0
+                r["id"] = r.get("short") or ""      # 列表条目句柄；房号本身不再对外展示
+                r["title"] = r.get("title") or ""
             return self._send({"ok": True, "now": int(time.time()), "rooms": rooms})
 
         if path == "/api/resolve":
@@ -367,6 +386,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True, "short": rec["short"], "code": rec["code"],
                     "player": rec["player"], "port": rec["port"] or 0,
                     "expires": rec["expires"], "visibility": rec["visibility"],
+                    "title": rec["title"] or "",
                 })
             if code:
                 v = decode_code(code)
@@ -380,6 +400,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True, "short": rec["short"], "code": canonical,
                     "player": rec["player"], "port": rec["port"] or 0,
                     "expires": rec["expires"], "visibility": rec["visibility"],
+                    "title": rec["title"] or "",
                 })
             return self._send({"ok": False, "error": "需要 short 或 code 参数。"}, 400)
 
@@ -406,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
             pwd = norm_password(body.get("password"))
             if vis == "password" and not pwd:
                 return self._send({"ok": False, "error": "密码房需要 4 位数字入房密码。"}, 400)
-            res = STORE.alloc(ttl, player, vis, pwd)
+            res = STORE.alloc(ttl, player, vis, pwd, norm_title(body.get("title")))
             if res is None:
                 return self._send({"ok": False, "error": "号池已满，请稍后再试。"}, 503)
             return self._send(res)
@@ -426,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({
                 "ok": True, "short": rec["short"], "code": rec["code"],
                 "player": rec["player"], "port": rec["port"] or 0,
-                "visibility": rec["visibility"],
+                "visibility": rec["visibility"], "title": rec["title"] or "",
             })
 
         if path == "/api/beat":

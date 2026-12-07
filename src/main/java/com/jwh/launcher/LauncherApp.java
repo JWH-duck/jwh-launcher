@@ -541,6 +541,12 @@ public class LauncherApp extends Application {
         });
         pinSize.play();
 
+        // 开发自检：-Djwh.uishot=<目录> 时把联机大厅与创建面板按真实渲染导成 PNG（默认关闭，不影响正常启动）
+        String uiShotDir = System.getProperty("jwh.uishot", "").trim();
+        if (!uiShotDir.isEmpty()) {
+            com.jwh.launcher.ui.UiSelfShot.run(this, stage, uiShotDir);
+        }
+
         // 环境自检：缺 Java（jar 版）或缺游戏版本时弹窗引导去官网下载
         showEnvironmentGuide(stage);
 

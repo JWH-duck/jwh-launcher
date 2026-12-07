@@ -65,13 +65,25 @@ public final class RoomCodeService {
         public final String visibility;
         public final int port;
         public final long expires;
+        /** 房主起的房间名（默认是房主进的存档名）。空串表示房主没起名。 */
+        public final String title;
 
         RoomInfo(String shortCode, String player, String visibility, int port, long expires) {
+            this(shortCode, player, visibility, port, expires, "");
+        }
+
+        RoomInfo(String shortCode, String player, String visibility, int port, long expires, String title) {
             this.shortCode = shortCode == null ? "" : shortCode;
             this.player = player == null ? "" : player;
             this.visibility = visibility == null || visibility.isBlank() ? "public" : visibility;
             this.port = port;
             this.expires = expires;
+            this.title = title == null ? "" : title;
+        }
+
+        /** 大厅卡片上给人看的名字：房主没起名时兜底成「未命名房间」。 */
+        public String displayName() {
+            return title.isBlank() ? "未命名房间" : title;
         }
 
         /** 房主已经开局域网，房客可以真正连进去。 */
@@ -147,11 +159,25 @@ public final class RoomCodeService {
      */
     public static Ticket alloc(String player, String visibility, String password)
             throws IOException, InterruptedException {
+        return alloc(player, visibility, password, "");
+    }
+
+    /**
+     * 房主取号（带房间可见性与房间名称）。
+     *
+     * @param visibility {@code private}（只靠房号加入，不进大厅）/ {@code public}（公开房）/
+     *                   {@code password}（非公开密码房，需 4 位入房密码）
+     * @param password   4 位数字入房密码，仅 {@code password} 房需要
+     * @param title      大厅列表上显示的房间名称（默认取房主进的存档名，房主可改）
+     */
+    public static Ticket alloc(String player, String visibility, String password, String title)
+            throws IOException, InterruptedException {
         requireConfigured();
         JSONObject body = new JSONObject();
         body.put("player", player == null ? "" : player);
         body.put("visibility", visibility == null || visibility.isBlank() ? "private" : visibility);
         if (password != null && !password.isBlank()) body.put("password", password);
+        if (title != null && !title.isBlank()) body.put("title", title.trim());
         JSONObject r = post("/api/alloc", body);
         String shortCode = r.optString("short", "");
         String code = r.optString("code", "");
@@ -251,11 +277,12 @@ public final class RoomCodeService {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
-            String s = o.optString("short", "");
+            String s = o.optString("id", "");
+            if (s.isBlank()) s = o.optString("short", "");
             if (s.isBlank()) continue;
             out.add(new RoomInfo(s, o.optString("player", ""),
                     o.optString("visibility", "public"), o.optInt("port", 0),
-                    o.optLong("expires", 0)));
+                    o.optLong("expires", 0), o.optString("title", "")));
         }
         return out;
     }
