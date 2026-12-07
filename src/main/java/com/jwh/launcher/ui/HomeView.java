@@ -194,9 +194,9 @@ public class HomeView {
                 : "-fx-background-color:#0c0c0c; -fx-background-image:url('" + bgUrl.toExternalForm() + "'); -fx-background-size:cover; -fx-background-position:center;";
         body.setStyle(bgCss);
 
-        // 深色黑罩：压暗底层背景，贴近设计稿 #0c0c0c @ 76% 不透明
+        // 深色黑罩：压暗底层背景，保证前景卡片与文字的对比度
         Rectangle shade = new Rectangle();
-        shade.setFill(Color.color(0.047, 0.047, 0.047, 0.76));
+        shade.setFill(Color.color(0.047, 0.047, 0.047, 0.42));
         shade.widthProperty().bind(body.widthProperty());
         shade.heightProperty().bind(body.heightProperty());
         javafx.scene.layout.AnchorPane.setTopAnchor(shade, 0.0);

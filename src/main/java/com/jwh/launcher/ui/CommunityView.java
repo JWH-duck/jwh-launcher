@@ -151,9 +151,9 @@ public class CommunityView {
         wrap.setStyle(bgCss);
         wrap.setMinSize(0, 0);
 
-        // 黑罩压暗底层背景（与主页一致：#0c0c0c @ 76%）
+        // 黑罩压暗底层背景（与主页一致：#0c0c0c @ 42%）
         javafx.scene.shape.Rectangle shade = new javafx.scene.shape.Rectangle();
-        shade.setFill(Color.color(0.047, 0.047, 0.047, 0.76));
+        shade.setFill(Color.color(0.047, 0.047, 0.047, 0.42));
         shade.widthProperty().bind(wrap.widthProperty());
         shade.heightProperty().bind(wrap.heightProperty());
         wrap.getChildren().add(shade);
