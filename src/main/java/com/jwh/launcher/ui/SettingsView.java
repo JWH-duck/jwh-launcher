@@ -923,6 +923,34 @@ public class SettingsView {
         }, e -> Ui.error("搜索 Java 失败", e));
     }
 
+    /**
+     * 内置安装（或命中“已装跳过”）之后调用：把最新的 app.javaRuntimes 刷到下拉，
+     * 并按 config.javaPath 选中刚装好的那一项。只刷界面，不重扫磁盘。
+     */
+    public void applyJavaList() {
+        loading = true;
+        try {
+            javaBox.getItems().clear();
+            javaBox.getItems().add(JavaFinder.JavaRuntime.AUTO);
+            if (app.javaRuntimes != null) javaBox.getItems().addAll(app.javaRuntimes);
+            String cfgJava = app.config.javaPath == null ? "" : app.config.javaPath.trim();
+            boolean picked = false;
+            if (!cfgJava.isBlank()) {
+                for (int i = 0; i < javaBox.getItems().size(); i++) {
+                    JavaFinder.JavaRuntime j = javaBox.getItems().get(i);
+                    if (j.javaExe() != null && j.javaExe().toString().equalsIgnoreCase(cfgJava)) {
+                        javaBox.getSelectionModel().select(i);
+                        picked = true;
+                        break;
+                    }
+                }
+            }
+            if (!picked) javaBox.getSelectionModel().selectFirst();
+        } finally {
+            loading = false;
+        }
+    }
+
     private void openDir(String path) {
         try {
             Path p = Path.of(path == null ? "" : path.trim());

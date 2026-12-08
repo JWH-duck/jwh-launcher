@@ -236,6 +236,8 @@ public class LauncherApp extends Application {
                             config.javaKnownPaths.add(0, selectedJavaPath);
                         }
                         ConfigManager.save(config);
+                        // 设置页正开着时必须同步刷新下拉，否则玩家点「下载 Java」后看到的是旧选项
+                        if (settingsView != null) settingsView.applyJavaList();
                         Ui.info("Java " + rt.major() + " 已就绪",
                                 "已安装到：\n" + rt.javaExe().getParent().getParent()
                                         + "\n\n已自动选中该 Java，可以直接启动游戏了。");
