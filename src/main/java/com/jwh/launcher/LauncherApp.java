@@ -766,11 +766,11 @@ public class LauncherApp extends Application {
         body.getChildren().add(head);
 
         if (needJava) {
-            Label l = new Label("点击下方「确定」将直接打开 Java 官网（Adoptium Temurin）下载页面，"
-                    + "安装完成后即可使用启动器。");
+            Label l = new Label("点击下方「确定」将打开 JWHL 官网的 Java 下载区（17 / 21 / 25 安装包，"
+                    + "并发加速下载），安装完成后即可使用启动器。");
             l.setWrapText(true);
             l.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-            Label link = new Label("Java 官网：https://adoptium.net/zh-CN/temurin/releases/");
+            Label link = new Label("JWHL 官网：https://jwhl.top/#java");
             link.setStyle("-fx-text-fill:" + Ui.ACCENT + "; -fx-underline:true; -fx-font-size:13px;");
             body.getChildren().addAll(l, link);
             if (noGame) {
@@ -795,7 +795,7 @@ public class LauncherApp extends Application {
             go.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white; -fx-font-weight:bold; -fx-padding:8 20;");
             go.setOnAction(e -> {
                 try {
-                    getHostServices().showDocument("https://adoptium.net/zh-CN/temurin/releases/");
+                    getHostServices().showDocument("https://jwhl.top/#java");
                 } catch (Exception ex) {
                     Ui.error("无法打开浏览器", ex);
                 }
