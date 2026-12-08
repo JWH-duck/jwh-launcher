@@ -474,6 +474,45 @@ public final class RelayService {
             return;
         }
 
+        applyHostPort(code, shortCode, port);
+
+        // 端口不是一锤子买卖：房主在游戏里又点一次「对局域网开放」（或者退存档再进世界）
+        // 会让局域网换到另一个端口，旧端口随即关闭。这里跟着换并刷新心跳，
+        // 否则房客拿到的永远是第一个端口，进游戏必然连不上。
+        long watchUntil = System.currentTimeMillis() + 6 * 60 * 60 * 1000L;
+        while (!cancel && System.currentTimeMillis() < watchUntil) {
+            try {
+                Thread.sleep(2000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (cancel) return;
+            // agent 报的端口最权威：它自己重新 publish 过就直接跟。
+            int ap = agentPort;
+            if (ap > 0 && ap != hostPort) {
+                applyHostPort(code, shortCode, ap);
+                continue;
+            }
+            Set<Integer> now = javaListenPorts();
+            if (now.contains(hostPort)) continue;
+            int best = -1;
+            for (int v : now) {
+                if (v >= 25565 && v < 25600) {
+                    if (best < 0 || v < best) best = v;
+                }
+            }
+            if (best < 0) {
+                for (int v : now) {
+                    if (v >= 1024 && v <= 65535 && v != 8080) best = Math.max(best, v);
+                }
+            }
+            if (best > 0) applyHostPort(code, shortCode, best);
+        }
+    }
+
+    /** 记下当前局域网端口，并把它写进房号心跳，房客解析短号时才能拿到这个端口。 */
+    private static void applyHostPort(String code, String shortCode, int port) {
         hostPort = port;
         String url = HOST_IP + ":" + port;
         if (shortCode != null && !shortCode.isBlank()) {

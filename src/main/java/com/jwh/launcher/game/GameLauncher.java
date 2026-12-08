@@ -190,13 +190,56 @@ public class GameLauncher {
      */
     public LaunchCommand buildCommand(String versionId, LauncherConfig.Account account,
                                       Path javaExe, SkinServer skin, String quickPlay) throws IOException {
-        boolean qp = quickPlay != null && !quickPlay.isBlank();
+        // 房客在房间里已经连上房主、却回主页点了一次普通「启动游戏」时，也要直接进房：
+        // 这时 state 是 guest-ready，取它的地址补进来。房主/已退出房间（idle）都不会命中。
+        String addr = quickPlay;
+        if (addr == null || addr.isBlank()) addr = activeGuestAddress();
+        boolean qp = addr != null && !addr.isBlank();
         quickPlayActive.set(qp);
         try {
-            return buildCommand0(versionId, account, javaExe, skin, qp ? quickPlay.trim() : "");
+            return buildCommand0(versionId, account, javaExe, skin, qp ? addr.trim() : "");
         } finally {
             quickPlayActive.set(false);
         }
+    }
+
+    /** 当前是否有「房客已连上房主」的房间；有则返回 10.144.144.1:端口。 */
+    private static String activeGuestAddress() {
+        try {
+            com.jwh.launcher.net.RelayService.State s = com.jwh.launcher.net.RelayService.state();
+            if (s != null && s.isGuest() && s.ready() && !s.url.isBlank()) return s.url;
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 该版本或它继承的基础版本里，arguments.game 是否声明了 quickPlayMultiplayer。 */
+    private static boolean supportsQuickPlayArg(JSONObject v, JSONObject base) {
+        return declaresQuickPlay(v) || declaresQuickPlay(base);
+    }
+
+    private static boolean declaresQuickPlay(JSONObject o) {
+        if (o == null) return false;
+        JSONObject args = Json.optObj(o, "arguments");
+        if (args == null) return false;
+        JSONArray game = args.optJSONArray("game");
+        if (game == null) return false;
+        for (int i = 0; i < game.length(); i++) {
+            Object e = game.get(i);
+            if (e instanceof JSONObject obj) {
+                Object val = obj.opt("value");
+                if (val instanceof JSONArray arr) {
+                    for (int j = 0; j < arr.length(); j++) {
+                        if ("--quickPlayMultiplayer".equals(arr.optString(j, ""))) return true;
+                    }
+                } else if (val instanceof String s && s.contains("quickPlayMultiplayer")) {
+                    return true;
+                }
+            } else if (e instanceof String s && s.contains("quickPlayMultiplayer")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 组装启动命令。account 可为 null（将尝试不传身份参数，一般不推荐）。skin 为离线皮肤注入服务（可 null）。 */
@@ -580,6 +623,23 @@ public class GameLauncher {
                 gameArgs.add("--height");
                 gameArgs.add(vars.get("resolution_height"));
             }
+        }
+
+        // 直达联机参数补齐：整合包 / 加载器实例的 version.json 大多自带一份 arguments.game
+        // （只有 --username 之类的身份参数），上面按「实例有 game 就整段用实例的」处理，
+        // 基础版本（如 1.20.1）里那条 "rules: has_quick_plays_support → --quickPlayMultiplayer"
+        // 就整段丢失。表现出来就是：房客点「启动游戏」其实是普通启动，落在标题界面，
+        // 只能自己进「多人游戏」——把房间号当 IP 填进去必然连不上。
+        // 这里在确实拿到地址时补上（只对声明过 quickPlay 的版本补，避免老版本报未知参数）。
+        if (quickPlay != null && !quickPlay.isBlank()
+                && !gameArgs.contains("--quickPlayMultiplayer")
+                && supportsQuickPlayArg(v, base)) {
+            if (!gameArgs.contains("--quickPlayPath")) {
+                gameArgs.add("--quickPlayPath");
+                gameArgs.add(vars.get("quickPlayPath"));
+            }
+            gameArgs.add("--quickPlayMultiplayer");
+            gameArgs.add(quickPlay.trim());
         }
 
         // --- 版本自带 JVM 参数（1.13+ arguments.jvm）---
