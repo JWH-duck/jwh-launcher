@@ -1,6 +1,5 @@
 package com.jwh.autolan;
 
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -32,6 +31,9 @@ final class Discovery {
         String clientGetterDesc;
         String serverGetterName;
         String serverGetterDesc;
+        /** 诊断用：这一轮扫了多少个候选类、停在哪一步。 */
+        int nameCount;
+        String stage = "?";
 
         boolean complete() {
             return publishCmd != null && serverClass != null && publishName != null
@@ -82,23 +84,14 @@ final class Discovery {
 
     private Plan run() {
         Plan p = new Plan();
-        findPublishCommand(p);
-        if (p.publishCmd == null) {
+        p.nameCount = src.names().size();
+        p.stage = "publishCmd";
+        if (!findPublishCommand(p)) {
             return p;
         }
         ClassFile pub = cf(p.publishCmd);
         if (pub == null) {
-            return p;
-        }
-        for (ClassFile.Ref r : pub.methodRefs) {
-            if (r.desc != null && r.desc.endsWith(")Z") && r.desc.contains(";ZI)")) {
-                p.serverClass = r.owner;
-                p.publishName = r.name;
-                p.publishDesc = r.desc;
-                break;
-            }
-        }
-        if (p.serverClass == null) {
+            p.stage = "publishCmdBytesMissing";
             return p;
         }
         for (ClassFile.Ref r : pub.methodRefs) {
@@ -130,27 +123,58 @@ final class Discovery {
         }
         findClient(p);
         if (p.clientClass != null) {
+            p.stage = "serverGetter";
             findServerGetter(p);
         }
+        p.stage = p.complete() ? "ok" : "serverGetter";
         return p;
     }
 
-    private void findPublishCommand(Plan p) {
-        Collection<String> names = src.names();
-        for (String nm : names) {
+    /**
+     * 找 PublishCommand：光有两条字符串常量的类不止一个（服务器主类自己就带），
+     * 所以候选必须能引出 {@code publishServer(GameType, boolean, int)} 才算命中，否则继续往下扫。
+     */
+    private boolean findPublishCommand(Plan p) {
+        // 官方 / SRG / intermediary 映射下都有名字，先直接试一次，省掉整个包扫描。
+        if (tryPublishCmd(p, "net/minecraft/server/commands/PublishCommand")) {
+            return true;
+        }
+        for (String nm : src.names()) {
             if (nm.indexOf('$') >= 0 || skip(nm)) {
                 continue;
             }
-            byte[] b = src.bytes(nm);
-            if (b == null) {
-                continue;
-            }
-            if (ClassFile.bytesContain(b, ClassFile.STR_PUBLISH_FAILED)
-                    && ClassFile.bytesContain(b, ClassFile.STR_ALLOW_COMMANDS)) {
-                p.publishCmd = nm;
-                return;
+            if (tryPublishCmd(p, nm)) {
+                return true;
             }
         }
+        return false;
+    }
+
+    private boolean tryPublishCmd(Plan p, String nm) {
+        byte[] b = src.bytes(nm);
+        if (!looksLikePublishCommand(b)) {
+            return false;
+        }
+        ClassFile c = cf(nm);
+        if (c == null) {
+            return false;
+        }
+        for (ClassFile.Ref r : c.methodRefs) {
+            if (r.desc != null && r.desc.endsWith(")Z") && r.desc.contains(";ZI)")) {
+                p.publishCmd = nm;
+                p.serverClass = r.owner;
+                p.publishName = r.name;
+                p.publishDesc = r.desc;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean looksLikePublishCommand(byte[] b) {
+        return b != null
+                && ClassFile.bytesContain(b, ClassFile.STR_PUBLISH_FAILED)
+                && ClassFile.bytesContain(b, ClassFile.STR_ALLOW_COMMANDS);
     }
 
     private void findClient(Plan p) {
@@ -234,9 +258,26 @@ final class Discovery {
         return ok;
     }
 
+    /**
+     * 只扫 Minecraft 自己的类。
+     *
+     * <p>同一个类在不同环境下的名字不一样：原版 jar 是混淆短名（没有包，例如 {@code gsc}），
+     * Fabric 运行时是 intermediary（{@code net/minecraft/class_310}），Forge / NeoForge 是官方名
+     * （{@code net/minecraft/server/commands/PublishCommand}）。三种都要放行。
+     * 真正要挡掉的是整合包里成百上千个 mod 与前置库的类（{@code com/}、{@code org/}、{@code io/}、
+     * {@code dev/}、{@code net/} 下的第三方包），逐个读它们的 class 字节，才是「进世界以后
+     * 几分钟都不开局域网」的原因。</p>
+     */
     private static boolean skip(String nm) {
-        return nm.startsWith("java/") || nm.startsWith("javax/") || nm.startsWith("jdk/")
-                || nm.startsWith("sun/") || nm.startsWith("com/sun/") || nm.startsWith("META-INF/")
-                || nm.startsWith("org/lwjgl/") || nm.startsWith("com/mojang/blaze3d/");
+        if (nm.startsWith("net/minecraft/")) {
+            return false;                       // intermediary / 官方名 / SRG
+        }
+        if (nm.indexOf('/') < 0) {
+            return false;                       // 混淆原版类：没有包名
+        }
+        if (nm.startsWith("com/mojang/")) {
+            return nm.startsWith("com/mojang/blaze3d/");
+        }
+        return true;                            // 其余带包名的都是加载器 / mod / 前置库
     }
 }

@@ -111,6 +111,13 @@ public final class RelayService {
     private static volatile String activeNetwork = "";
     private static volatile int hostPort;
 
+    /** 游戏进程 pid：端口扫描只认它，避免「开房时游戏已经在跑、端口早就在 baseline 里」。 */
+    private static volatile long gamePid;
+    /** 注入的游戏内 agent 直接报上来的端口（它自己开的就是这个端口，比端口扫描准）。 */
+    private static volatile int agentPort;
+    /** 已经取到房号（房主身份）：拿到号到联机内核就绪之间有一个空档，这段也要注入 agent。 */
+    private static volatile boolean roomOwned;
+
     public static State state() {
         return current;
     }
@@ -377,6 +384,13 @@ public final class RelayService {
             }
         }
         cancel = false;
+        // 上一局遗留下来的端口 / 进程号必须清掉，否则新房间会直接沿用旧端口。
+        agentPort = 0;
+        gamePid = 0;
+        hostPort = 0;
+        // 房号已经到手：从这一刻起就是房主，别等 EasyTier 内核起来再算，
+        // 否则玩家「建房 → 立刻开始游戏」时 agent 会因为状态还没变而不注入，局域网也就不开。
+        roomOwned = true;
         Thread t = new Thread(() -> {
             try {
                 runHost(code, shortCode);
@@ -411,6 +425,13 @@ public final class RelayService {
         long deadline = System.currentTimeMillis() + 15 * 60 * 1000L;
         long lastLog = 0L;
         while (!cancel && System.currentTimeMillis() < deadline) {
+            // 游戏内 agent 明确报了端口就直接用：它自己 publishServer 的就是这个端口，
+            // 不用再靠「新出现的监听端口」去猜（整合包大、mod 自开端口时那套差分经常猜错）。
+            int ap = agentPort;
+            if (ap > 0) {
+                port = ap;
+                break;
+            }
             Set<Integer> now = javaListenPorts();
             if (System.currentTimeMillis() - lastLog > 2000L) {
                 lastLog = System.currentTimeMillis();
@@ -422,10 +443,20 @@ public final class RelayService {
             } else {
                 Set<Integer> fresh = new LinkedHashSet<>(now);
                 fresh.removeAll(baseline);
+                fresh.remove(8080);
                 if (!fresh.isEmpty()) {
+                    // 局域网开放永远从 25565 起找空端口，先认这一段；
+                    // mod 自带的其它监听端口（语音、网页地图等）排在后面，别让它们把真正的游戏端口挤掉。
                     int best = -1;
                     for (int v : fresh) {
-                        if (v >= 1024 && v <= 65535 && v != 8080) best = Math.max(best, v);
+                        if (v >= 25565 && v < 25600) {
+                            if (best < 0 || v < best) best = v;
+                        }
+                    }
+                    if (best < 0) {
+                        for (int v : fresh) {
+                            if (v >= 1024 && v <= 65535 && v != 8080) best = Math.max(best, v);
+                        }
                     }
                     if (best > 0) {
                         port = best;
@@ -607,7 +638,14 @@ public final class RelayService {
                     continue;
                 }
                 if (procId <= 0) continue;
-                if (isJavaProcess(procId)) out.add(port);
+                long gp = gamePid;
+                if (gp > 0) {
+                    // 知道游戏进程号时只认它：房主「先开游戏、后建房」也能认出来，
+                    // 不会再被 baseline 差分挡住。
+                    if (procId == gp) out.add(port);
+                } else if (isJavaProcess(procId)) {
+                    out.add(port);
+                }
             }
         } catch (Exception e) {
             lastScanError = java.time.LocalTime.now() + " "
@@ -646,6 +684,10 @@ public final class RelayService {
         cancel = true;
         // 离开房间先把本机从在线名单里注销，房主那边的人数立刻就少一个。
         RoomCodeService.stopPresence();
+        agentPort = 0;
+        gamePid = 0;
+        hostPort = 0;
+        roomOwned = false;
         setState(State.of("offline"));
     }
 
@@ -679,11 +721,38 @@ public final class RelayService {
         pid = -1;
         activeNetwork = "";
         hostPort = 0;
+        agentPort = 0;
+        gamePid = 0;
+        roomOwned = false;
         setState(State.of("offline"));
     }
 
     public static int hostPort() {
         return hostPort;
+    }
+
+    /** 当前是不是房主（包含「房号刚到手、EasyTier 内核还在起」的那几秒）。 */
+    public static boolean isHostingRoom() {
+        if (roomOwned) return true;
+        State s = current;
+        return s != null && s.isHost();
+    }
+
+    /**
+     * 启动游戏时记下进程号：端口扫描按它过滤，只认这一个进程的监听端口。
+     * 这样「游戏先开着、再建房」也能扫到已经存在的局域网端口。
+     */
+    public static void noteGamePid(long gameProcessId) {
+        gamePid = gameProcessId > 0 ? gameProcessId : 0;
+    }
+
+    /**
+     * 游戏内 agent 报上来的准确端口（stdout 里的 {@code [JWH-AutoLan] READY port=N}）。
+     * 房主进世界后 agent 自己 publishServer，端口是它定的，直接采信比端口扫描可靠。
+     */
+    public static void noteAgentPort(int port) {
+        if (port <= 0 || port > 65535) return;
+        agentPort = port;
     }
 
     /** 已启动内核时返回它的 pid，否则 -1。 */

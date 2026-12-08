@@ -27,6 +27,18 @@ New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $natives -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $testRoot "saves") -Force | Out-Null
 
+# 不写这份 options.txt 的话，客户端首次启动会停在 "Welcome to Minecraft!" 的
+# Narrator 提示页，quickPlay 永远等不到，测试就一直是「没进世界」。
+$optLines = @(
+    "onboardAccessibility:false",
+    "narrator:0",
+    "narratorHotkey:false",
+    "skipMultiplayerWarning:true",
+    "pauseOnLostFocus:false",
+    "tutorialStep:none"
+)
+[IO.File]::WriteAllLines((Join-Path $testRoot "options.txt"), $optLines, (New-Object Text.UTF8Encoding $false))
+
 # 只复制存档副本，避免动到用户的世界
 $srcSave = Join-Path $mc ("saves\" + $SaveName)
 if (-not (Test-Path -LiteralPath $srcSave)) { throw "save not found: $srcSave" }

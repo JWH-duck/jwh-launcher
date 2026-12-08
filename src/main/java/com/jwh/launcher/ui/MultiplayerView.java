@@ -248,6 +248,9 @@ public final class MultiplayerView {
             RoomCodeService.Ticket t = RoomCodeService.alloc(playerName(app));
             activeShort = t.shortCode;
             expectedCode = t.code;
+            // 号一拿到就开始心跳：服务端 90 秒没心跳就把房间从大厅摘掉，
+            // 而整合包大的时候「建房 → 进世界 → 开局域网」经常远超 90 秒。
+            RoomCodeService.startHeartbeat(t.shortCode);
             Platform.runLater(() -> showShortCode(t.shortCode, false));
             RelayService.host(t.code, t.shortCode);
             return t;

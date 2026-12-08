@@ -45,12 +45,17 @@ public final class AutoLanInject {
      */
     public static void appendIfHosting(List<String> cmd, Path configDir) {
         if (cmd == null || configDir == null) return;
-        RelayService.State st = RelayService.state();
-        if (st == null || !st.isHost()) return;
+        if (!RelayService.isHostingRoom()) return;
         try {
             Path dir = configDir.resolve("autolan");
             Path jar = export(dir);
             Path log = dir.resolve("agent.log");
+            // 每次启动游戏都清空：上一局残留的 READY 会让排障时误判成这一局已经开好了，
+            // 文件也会随每局不断变长。
+            try {
+                Files.deleteIfExists(log);
+            } catch (IOException ignored) {
+            }
             cmd.add("-javaagent:" + jar + "=out=" + log);
         } catch (IOException e) {
             System.err.println("[JWH] 注入自动开局域网失败：" + e.getMessage());

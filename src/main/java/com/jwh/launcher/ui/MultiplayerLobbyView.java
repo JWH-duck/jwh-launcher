@@ -677,6 +677,9 @@ public class MultiplayerLobbyView {
             RoomCodeService.Ticket t = RoomCodeService.alloc(playerName(), visibility, pwdMode ? pwd : "", roomTitle);
             MultiplayerView.activeShort = t.shortCode;
             MultiplayerView.expectedCode = t.code;
+            // 号一拿到就开始心跳：服务端 90 秒没心跳就会把房间从大厅摘掉，
+            // 加载大整合包时「建房 → 进世界 → 开局域网」这一段很容易超过 90 秒。
+            RoomCodeService.startHeartbeat(t.shortCode);
             RelayService.host(t.code, t.shortCode);
             return t;
         }, t -> {

@@ -1339,6 +1339,11 @@ public class GameLauncher {
         pb.directory(lc.workingDir().toFile());
         pb.redirectErrorStream(true);
         Process p = pb.start();
+        // 房主端口识别的两条依据：①知道是哪个进程开的（扫描只认它）；
+        // ②游戏内 agent 自己在 stdout 上打出准确端口，比扫端口可靠。
+        if (com.jwh.launcher.net.RelayService.isHostingRoom()) {
+            com.jwh.launcher.net.RelayService.noteGamePid(p.pid());
+        }
 
         Thread t = new Thread(() -> {
             try (var in = p.getInputStream();
@@ -1347,6 +1352,19 @@ public class GameLauncher {
                 while ((line = reader.readLine()) != null) {
                     if (logLine != null) logLine.accept(line);
                     if (logFile0 != null) logFile0.println(line);
+                    // 游戏内 agent 开局域网后打 [JWH-AutoLan] READY port=N：房主房间立刻拿到准确端口。
+                    int at = line == null ? -1 : line.indexOf("READY port=");
+                    if (at >= 0) {
+                        try {
+                            String num = line.substring(at + "READY port=".length()).trim();
+                            int d = 0;
+                            while (d < num.length() && Character.isDigit(num.charAt(d))) d++;
+                            if (d > 0) {
+                                com.jwh.launcher.net.RelayService.noteAgentPort(Integer.parseInt(num.substring(0, d)));
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
                 }
             } catch (Exception ignored) {
             }
