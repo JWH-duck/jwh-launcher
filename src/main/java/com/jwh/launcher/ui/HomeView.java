@@ -2112,11 +2112,9 @@ public class HomeView {
 
     /** 主页「联机大厅」入口：进入内置联机大厅（公开房 / 密码房列表、房号搜索、创建房间）。 */
     private void multiplayer() {
-        LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
-        if (v == null) {
-            Ui.error("无法启动", "请先在左侧选择一个已安装的版本。");
-            return;
-        }
+        // 大厅本身不启动游戏，只是看房间 / 找房间，所以不能再拿「有没有选中版本」当门槛：
+        // 之前没装实例的新玩家点这里只会弹「请先在左侧选择一个已安装的版本」，看起来就是大厅打不开。
+        // 真正需要版本的环节（建房后开局域网、房客启动游戏）由大厅 / launchToServer 在那里再拦。
         app.showMultiplayer();
     }
 
@@ -2124,7 +2122,8 @@ public class HomeView {
     public void launchToServer(String addr) {
         LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
         if (v == null) {
-            Ui.error("无法启动", "请先在左侧选择一个已安装的版本。");
+            Ui.error("无法启动", "当前没有可用的游戏版本：请先在左侧「下载版本 / 加载器」装一个版本"
+                    + "（或选一个已安装的版本），再回到联机房间启动游戏。");
             return;
         }
         if (v.mcBase() != null && !supportsQuickPlay(v.id())) {

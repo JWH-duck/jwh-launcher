@@ -57,6 +57,8 @@ public class MultiplayerLobbyView {
     /** 房间名称：大厅列表上给人看的那行字，默认取房主最近进的存档名，建房前可改。 */
     private TextField titleField;
     private Label createHint;
+    /** 一个可用实例都没有时的一行提示：大厅照常能看，但开世界 / 启动游戏要先去装版本。 */
+    private Label noVerHint;
 
     private boolean loading;
 
@@ -104,7 +106,62 @@ public class MultiplayerLobbyView {
     public void refresh() {
         waitingShort = null;
         syncConfig();
+        updateNoVerHint();
         loadRooms(false);
+    }
+
+    /** 一个能真正启动的实例都没有时，把提示摆出来；有实例就彻底收起，不占版面。 */
+    private void updateNoVerHint() {
+        InstanceState st = instanceState();
+        boolean ok = st == InstanceState.OK;
+        noVerHint.setText(st == InstanceState.NONE ? HINT_NONE : HINT_NOT_SELECTED);
+        noVerHint.setVisible(!ok);
+        noVerHint.setManaged(!ok);
+    }
+
+    /**
+     * 实例状态：大厅能打开，但建房 / 开局域网 / 启动游戏需要一个真正存在的实例。
+     *
+     * <p>这三种要分开说，否则提示会骗人：一个版本都没装（NONE）和「装过、但当前选中的那个被删了」
+     * （NOT_SELECTED）是两种完全不同的下一步。</p>
+     */
+    private enum InstanceState { OK, NONE, NOT_SELECTED }
+
+    private static final String HINT_NONE = "你还没有安装游戏版本：大厅里的房间可以照常看，"
+            + "但创建房间后开不了世界、进房后也启动不了游戏。先在左侧「下载版本 / 加载器」装一个版本。";
+    private static final String HINT_NOT_SELECTED = "当前选中的实例已经不存在了：大厅里的房间可以照常看，"
+            + "但创建房间 / 启动游戏前，要先回主页左侧选一个已安装的版本。";
+
+    private InstanceState instanceState() {
+        try {
+            if (existsVersion(app.config.selectedVersionId)) return InstanceState.OK;
+            return anyVersionExists() ? InstanceState.NOT_SELECTED : InstanceState.NONE;
+        } catch (Exception e) {
+            return InstanceState.NOT_SELECTED;
+        }
+    }
+
+    /** 是否有可启动的实例：config 里选中的版本目录与 {@code <id>.json} 都在才算。 */
+    private boolean existsVersion(String id) {
+        if (id == null || id.isBlank()) return false;
+        java.nio.file.Path dir = app.config.versionsPath().resolve(id);
+        return java.nio.file.Files.isRegularFile(dir.resolve(id + ".json"));
+    }
+
+    /** versions 下任意一个 {@code <id>/<id>.json} 在就算装过；找到第一个就停，慢盘上不做全遍历。 */
+    private boolean anyVersionExists() {
+        try {
+            java.nio.file.Path vs = app.config.versionsPath();
+            if (!java.nio.file.Files.isDirectory(vs)) return false;
+            try (java.util.stream.Stream<java.nio.file.Path> st = java.nio.file.Files.list(vs)) {
+                return st.anyMatch(p -> {
+                    String n = p.getFileName().toString();
+                    return java.nio.file.Files.isRegularFile(p.resolve(n + ".json"));
+                });
+            }
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 页面销毁时停止轮询。 */
@@ -173,6 +230,14 @@ public class MultiplayerLobbyView {
         stateLabel.setMinWidth(0);
         stateLabel.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
 
+        // ---- 无实例提示（默认隐藏，只有真没有可启动实例时才占一行）----
+        noVerHint = new Label(HINT_NONE);
+        noVerHint.setWrapText(true);
+        noVerHint.setMinWidth(0);
+        noVerHint.setVisible(false);
+        noVerHint.setManaged(false);
+        noVerHint.setStyle("-fx-text-fill:#e0b46a; -fx-font-size:11px;");
+
         // ---- 创建面板（默认收起） ----
         createPanel = buildCreatePanel();
         createPanel.setVisible(false);
@@ -199,7 +264,7 @@ public class MultiplayerLobbyView {
         scroll.getStyleClass().add("jwh-lobby-scroll");
         VBox.setVgrow(scroll, Priority.ALWAYS);
 
-        root.getChildren().addAll(titleRow, createPanel, searchRow, stateLabel, scroll);
+        root.getChildren().addAll(titleRow, createPanel, searchRow, noVerHint, stateLabel, scroll);
     }
 
     /** 顶部内联创建面板：房间类型（公开 / 密码）+ 4 位密码 + 创建。 */
@@ -577,6 +642,16 @@ public class MultiplayerLobbyView {
     // ------------------------------------------------------------------ 创建房间
 
     private void createRoom() {
+        // 没有可启动实例时房间开不了世界（房主只能一直「未就绪」，房客会白等 90 秒），
+        // 所以这里拦在建房之前，并把下一步说清楚。
+        InstanceState st = instanceState();
+        if (st != InstanceState.OK) {
+            createHint.setStyle("-fx-text-fill:#e07a8a; -fx-font-size:11px;");
+            createHint.setText(st == InstanceState.NONE
+                    ? "你还没有安装游戏版本，建了房也开不了世界。先在左侧「下载版本 / 加载器」装一个版本。"
+                    : "当前选中的实例已经不存在了，建房要用它开局域网。先回主页左侧选一个已安装的版本，再回来创建房间。");
+            return;
+        }
         boolean pwdMode = visPassword.isSelected();
         String pwd = pwdField.getText() == null ? "" : pwdField.getText().trim();
         if (pwdMode && !pwd.matches("\\d{4}")) {
