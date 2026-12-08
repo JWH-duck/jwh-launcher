@@ -49,6 +49,8 @@ import javafx.util.Duration;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 /**
@@ -77,6 +79,9 @@ public class LauncherApp extends Application {
     public List<JavaFinder.JavaRuntime> javaRuntimes;
     /** 当前已选 Java 的路径（由设置页 / 主页修改）。 */
     public volatile String selectedJavaPath = "";
+    /** 上次全盘 Java 扫描的时刻（毫秒），用于节流，避免每次点启动都重扫。 */
+    private volatile long lastJavaScanMs = 0L;
+    private static final long JAVA_RESCAN_MIN_MS = 3000L;
 
     /**
      * Java 匹配结果。
@@ -111,11 +116,12 @@ public class LauncherApp extends Application {
                 // 低于需求 → 继续自动匹配
             }
         }
-        // 3) 自动匹配（后台扫描未完成时同步补扫一次，仅启动/设置场景，可接受等待）
-        if (javaRuntimes == null) {
-            javaRuntimes = JavaFinder.find();
-            if (selectedJavaPath.isEmpty() && !javaRuntimes.isEmpty()) {
-                selectedJavaPath = javaRuntimes.get(0).javaExe().toString();
+        // 3) 自动匹配：缓存里没有"满足所需版本"的 Java（例如启动器开着的时候玩家刚装了
+        //    新 Java，或旧 Java 从环境变量里被挤掉）→ 节流重扫一次，装完就能立刻用上
+        long nowMs = System.currentTimeMillis();
+        if (javaRuntimes == null || !hasJavaAtLeast(javaRuntimes, need)) {
+            if (javaRuntimes == null || nowMs - lastJavaScanMs > JAVA_RESCAN_MIN_MS) {
+                refreshJavaRuntimes();
             }
         }
         if (javaRuntimes != null && !javaRuntimes.isEmpty()) {
@@ -129,6 +135,58 @@ public class LauncherApp extends Application {
             return new JavaChoice(top.javaExe(), need, top.major(), false);
         }
         return new JavaChoice(null, need, -1, false);
+    }
+
+    private boolean hasJavaAtLeast(List<JavaFinder.JavaRuntime> list, int need) {
+        if (list == null) return false;
+        for (JavaFinder.JavaRuntime r : list) {
+            if (r != null && javaMajorOf(r) >= need) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 全盘扫描 Java 并回写"已识别路径"。
+     *
+     * <p>玩家先装 Java 17 再装 Java 21 时，后装的安装器通常会把 JAVA_HOME / PATH 改成 21，
+     * 17 就只剩目录里那一份。这里把每次扫到的路径记进配置，下一次扫描时即使环境变量变了，
+     * 只要文件还在就继续纳入列表 —— 已装版本不会因为装了新版本而"消失"。</p>
+     *
+     * <p>可在后台线程调用（只在路径集合变化时才写盘）。</p>
+     */
+    public synchronized List<JavaFinder.JavaRuntime> refreshJavaRuntimes() {
+        if (config == null) {
+            javaRuntimes = JavaFinder.find();
+            lastJavaScanMs = System.currentTimeMillis();
+            return javaRuntimes;
+        }
+        JavaFinder.remember(config.javaKnownPaths);
+        List<JavaFinder.JavaRuntime> found = JavaFinder.find();
+        lastJavaScanMs = System.currentTimeMillis();
+
+        // 新扫到的排前面，历史路径（文件仍存在）补在后面，上限 24 条
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        for (JavaFinder.JavaRuntime r : found) {
+            if (r != null && r.javaExe() != null) merged.add(r.javaExe().toString());
+        }
+        for (String s : config.javaKnownPaths) {
+            if (s == null || s.isBlank()) continue;
+            try {
+                if (Files.isRegularFile(Path.of(s.trim()))) merged.add(s.trim());
+            } catch (Exception ignored) {
+            }
+        }
+        List<String> paths = new ArrayList<>(merged);
+        if (paths.size() > 24) paths = new ArrayList<>(paths.subList(0, 24));
+        if (!paths.equals(config.javaKnownPaths)) {
+            config.javaKnownPaths = paths;
+            ConfigManager.save(config);
+        }
+        javaRuntimes = found;
+        if (selectedJavaPath.isEmpty() && !found.isEmpty()) {
+            selectedJavaPath = found.get(0).javaExe().toString();
+        }
+        return found;
     }
 
     private int javaMajorOf(JavaFinder.JavaRuntime r) {
@@ -382,9 +440,8 @@ public class LauncherApp extends Application {
             }
         }));
         plan.add(new BootStep("正在探测 Java 运行时…", 0.33, () ->
-                Ui.async2(JavaFinder::find, found -> {
-                    javaRuntimes = found;
-                    if (selectedJavaPath.isEmpty() && !found.isEmpty()) {
+                Ui.async2(() -> refreshJavaRuntimes(), found -> {
+                    if (selectedJavaPath.isEmpty() && found != null && !found.isEmpty()) {
                         selectedJavaPath = found.get(0).javaExe().toString();
                     }
                 }, e -> { /* 静默：无 Java 时由设置页 / 启动引导兜底 */ })));
@@ -631,6 +688,22 @@ public class LauncherApp extends Application {
         if (!config.javaPath.isBlank() && !Files.isRegularFile(Path.of(config.javaPath))) {
             config.javaPath = "";
             changed = true;
+        }
+        // 已识别过的 Java：只保留文件仍然存在的（换电脑 / 卸载后自动淘汰）
+        if (config.javaKnownPaths != null && !config.javaKnownPaths.isEmpty()) {
+            List<String> alive = new ArrayList<>();
+            for (String s : config.javaKnownPaths) {
+                try {
+                    if (s != null && !s.isBlank() && Files.isRegularFile(Path.of(s.trim()))) {
+                        alive.add(s.trim());
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (alive.size() != config.javaKnownPaths.size()) {
+                config.javaKnownPaths = alive;
+                changed = true;
+            }
         }
         // 自定义背景图：不存在 → 清空并回退默认背景
         if (!config.bgImagePath.isBlank() && !Files.isRegularFile(Path.of(config.bgImagePath))) {
@@ -1416,6 +1489,10 @@ public class LauncherApp extends Application {
         setContent(settingsNode());
         setNavActiveFor(settingsView);
         setStatus("设置");
+        // 进设置页时后台重扫一次 Java（玩家可能刚在启动器开着的时候装了新版本），节流防止频繁切页重复扫
+        if (System.currentTimeMillis() - lastJavaScanMs > JAVA_RESCAN_MIN_MS) {
+            Ui.async2(() -> refreshJavaRuntimes(), found -> { }, e -> { });
+        }
         if (atMemory) {
             javafx.application.Platform.runLater(() -> {
                 SettingsView sv = ensureSettings();

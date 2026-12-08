@@ -33,6 +33,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -860,7 +861,33 @@ public class SettingsView {
 
     /** 后台重新扫描已安装 Java 并刷新下拉。 */
     private void rescanJava() {
-        Ui.async2(JavaFinder::find, found -> {
+        Ui.async2(() -> {
+            List<JavaFinder.JavaRuntime> found = app.refreshJavaRuntimes();
+            // 手动指定过的 Java 即使这次目录/注册表都没扫到，只要文件还在就留在下拉里（不让它凭空消失）
+            String cfgJava = app.config.javaPath == null ? "" : app.config.javaPath.trim();
+            if (!cfgJava.isBlank()) {
+                boolean has = false;
+                for (JavaFinder.JavaRuntime r : found) {
+                    if (r.javaExe() != null && r.javaExe().toString().equalsIgnoreCase(cfgJava)) {
+                        has = true;
+                        break;
+                    }
+                }
+                if (!has) {
+                    try {
+                        Path p = Path.of(cfgJava);
+                        if (Files.isRegularFile(p)) {
+                            String raw = JavaFinder.readVersion(p);
+                            List<JavaFinder.JavaRuntime> withCfg = new ArrayList<>(found);
+                            withCfg.add(new JavaFinder.JavaRuntime(p, JavaFinder.parseMajor(raw), raw));
+                            return withCfg;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            return found;
+        }, found -> {
             app.javaRuntimes = found;
             loading = true;
             try {

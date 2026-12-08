@@ -46,6 +46,14 @@ public class LauncherConfig {
     public String minecraftDir = DEFAULT_MC_DIR;
     /** 用户指定的 Java 路径，空 = 自动检测 */
     public String javaPath = "";
+    /**
+     * 曾经识别成功过的 java.exe 路径（最近若干条）。
+     *
+     * <p>装第二个 Java 时，安装器常把 JAVA_HOME / PATH 改成新装的那一个，
+     * 老版本就从环境变量里消失、看起来像「装了新的就丢了旧的」。这里把识别过的路径记下来，
+     * 下次扫描时只要文件还在就一并纳入，环境变量怎么变都不影响已装 Java 的可见性。</p>
+     */
+    public List<String> javaKnownPaths = new ArrayList<>();
     /** 最大内存 MB */
     public int maxMemory = 4096;
     /** 最小内存 MB */
@@ -191,6 +199,7 @@ public class LauncherConfig {
         JSONObject o = new JSONObject();
         o.put("minecraftDir", minecraftDir);
         o.put("javaPath", javaPath);
+        o.put("javaKnownPaths", new JSONArray(javaKnownPaths));
         o.put("maxMemory", maxMemory);
         o.put("minMemory", minMemory);
         o.put("memoryMode", memoryMode);
@@ -230,6 +239,15 @@ public class LauncherConfig {
         LauncherConfig c = new LauncherConfig();
         if (o.has("minecraftDir")) c.minecraftDir = o.optString("minecraftDir", DEFAULT_MC_DIR);
         if (o.has("javaPath")) c.javaPath = o.optString("javaPath", "");
+        if (o.has("javaKnownPaths")) {
+            JSONArray kp = o.optJSONArray("javaKnownPaths");
+            if (kp != null) {
+                for (int i = 0; i < kp.length() && c.javaKnownPaths.size() < 24; i++) {
+                    String s = kp.optString(i, "").trim();
+                    if (!s.isEmpty() && !c.javaKnownPaths.contains(s)) c.javaKnownPaths.add(s);
+                }
+            }
+        }
         if (o.has("maxMemory")) c.maxMemory = o.optInt("maxMemory", 4096);
         if (o.has("minMemory")) c.minMemory = o.optInt("minMemory", 1024);
         if (o.has("memoryMode")) c.memoryMode = o.optString("memoryMode", "auto");

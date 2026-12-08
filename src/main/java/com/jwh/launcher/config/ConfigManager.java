@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 /**
  * 配置持久化：读写固定用户目录下的 config.json（%APPDATA%\JWH-Launcher\config.json）。
@@ -43,13 +44,34 @@ public class ConfigManager {
         return new LauncherConfig();
     }
 
+    private static final Object SAVE_LOCK = new Object();
+
+    /**
+     * 保存配置。写临时文件后原子替换，避免后台刷新（如 Java 扫描回写）与界面保存
+     * 同时写盘时留下半个 JSON 导致配置损坏。
+     */
     public static void save(LauncherConfig c) {
         Path p = configPath();
+        String text;
         try {
-            Files.createDirectories(p.getParent());
-            Files.writeString(p, c.toJson().toString(2), StandardCharsets.UTF_8);
-        } catch (IOException e) {
+            text = c.toJson().toString(2);
+        } catch (Exception e) {
             e.printStackTrace();
+            return;
+        }
+        synchronized (SAVE_LOCK) {
+            try {
+                Files.createDirectories(p.getParent());
+                Path tmp = p.resolveSibling(p.getFileName().toString() + ".tmp");
+                Files.writeString(tmp, text, StandardCharsets.UTF_8);
+                try {
+                    Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (Exception notAtomic) {
+                    Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
         }
     }
 

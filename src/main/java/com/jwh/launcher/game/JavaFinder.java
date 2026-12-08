@@ -30,6 +30,30 @@ public class JavaFinder {
         }
     }
 
+    /**
+     * 曾经识别成功过的 java.exe 路径（进程内共享，由 LauncherApp 从配置注入并回写）。
+     *
+     * <p>装第二个 Java 时安装器经常改写 JAVA_HOME / PATH，老版本会从环境变量里"消失"。
+     * 已识别过的路径记在这里，下次扫描只要文件还在就继续纳入，不受环境变量影响。</p>
+     */
+    private static final List<String> REMEMBERED = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** 注入"已知路径"（通常来自配置文件），并返回当前记住的路径。 */
+    public static List<String> remember(List<String> paths) {
+        if (paths != null) {
+            for (String s : paths) {
+                if (s == null || s.isBlank()) continue;
+                String v = s.trim();
+                if (!REMEMBERED.contains(v)) REMEMBERED.add(v);
+            }
+        }
+        return new ArrayList<>(REMEMBERED);
+    }
+
+    public static List<String> remembered() {
+        return new ArrayList<>(REMEMBERED);
+    }
+
     /** 扫描系统，返回按版本降序的 Java 列表。 */
     public static List<JavaRuntime> find() {
         List<Path> candidates = new ArrayList<>();
@@ -38,30 +62,9 @@ public class JavaFinder {
         if (jh != null && !jh.isBlank()) candidates.add(Path.of(jh, "bin", javaExeName()));
         // 当前运行的 JVM
         candidates.add(Path.of(System.getProperty("java.home"), "bin", javaExeName()));
-        // Windows 常见目录
+        // Windows 常见安装目录
         if (OSUtil.isWindows()) {
-            String pf = System.getenv("ProgramFiles");
-            String pfX86 = System.getenv("ProgramFiles(x86)");
-            String local = System.getenv("LOCALAPPDATA");
-            for (String base : new String[]{pf, pfX86, local + "\\Programs", pf + "\\Microsoft"}) {
-                if (base == null) continue;
-                Path b = Path.of(base);
-                if (!Files.isDirectory(b)) continue;
-                try (Stream<Path> s = Files.list(b)) {
-                    s.filter(Files::isDirectory).forEach(d -> {
-                        Path j = d.resolve("bin").resolve(javaExeName());
-                        if (Files.exists(j)) candidates.add(j);
-                        // Eclipse Adoptium 等二级结构
-                        Path j2 = d.resolve("jre").resolve("bin").resolve(javaExeName());
-                        if (Files.exists(j2)) candidates.add(j2);
-                    });
-                } catch (IOException ignored) {
-                }
-            }
-            // Windows 注册表登记的所有 Java（含不在标准目录的新装版本）
-            collectRegistryJava(candidates);
-            // PATH 里的 java（scoop / chocolatey / 自定义安装）
-            collectPathJava(candidates);
+            collectWindowsCandidates(candidates);
         }
         // mac / linux
         Path[] extras = {
@@ -81,6 +84,15 @@ public class JavaFinder {
             }
         }
 
+        // 曾经识别成功过的路径：环境变量被新装的 Java 改掉之后，已装的旧版本仍然要能找到
+        for (String s : REMEMBERED) {
+            try {
+                Path p = Path.of(s.trim());
+                if (Files.isRegularFile(p)) candidates.add(p);
+            } catch (Exception ignored) {
+            }
+        }
+
         List<JavaRuntime> runtimes = new ArrayList<>();
         for (Path p : candidates) {
             try {
@@ -97,33 +109,150 @@ public class JavaFinder {
         return runtimes;
     }
 
-    /** 用 reg.exe 读取 JavaSoft 注册表键下的 JavaHome，覆盖所有新安装/非标准目录的 Java。 */
+    /** Windows 全部候选来源：常规目录 + 厂商安装目录（再往下两层）+ 注册表 + PATH。 */
+    private static void collectWindowsCandidates(List<Path> candidates) {
+        String pf = System.getenv("ProgramFiles");
+        String pfX86 = System.getenv("ProgramFiles(x86)");
+        String local = System.getenv("LOCALAPPDATA");
+        String userHome = System.getProperty("user.home");
+
+        // 1) 常规目录一层：Program Files\Microsoft\jdk-xx、Program Files\(x86)\... 等
+        for (String base : new String[]{pf, pfX86,
+                local == null ? null : local + "\\Programs",
+                pf == null ? null : pf + "\\Microsoft"}) {
+            if (base == null) continue;
+            try {
+                Path b = Path.of(base);
+                if (!Files.isDirectory(b)) continue;
+                try (Stream<Path> s = Files.list(b)) {
+                    s.filter(Files::isDirectory).forEach(d -> probeJdkRoot(d, candidates));
+                }
+            } catch (IOException ignored) {
+            }
+        }
+
+        // 2) 厂商容器再往下找两层：
+        //    Program Files\Java\jdk-17.0.8\bin\java.exe（Oracle 容器目录，原来只扫一层必漏）
+        //    Program Files\Eclipse Adoptium\jdk-21.0.5.11-hotspot\bin\java.exe（Temurin 默认路径）
+        //    %LOCALAPPDATA%\Programs\Eclipse Adoptium\...、%USERPROFILE%\.jdks\<name>、
+        //    scoop\apps\<app>\current\bin\java.exe
+        for (String vendor : vendorContainers(pf, pfX86, local, userHome)) {
+            collectDeep(Path.of(vendor), candidates, 2);
+        }
+
+        // 3) 注册表（Oracle JavaSoft + Temurin/Microsoft/Azul 等各家安装记录）
+        collectRegistryJava(candidates);
+        // 4) PATH 里的 java（scoop shims / chocolatey / 自定义安装）
+        collectPathJava(candidates);
+    }
+
+    private static String[] vendorContainers(String pf, String pfX86, String local, String userHome) {
+        List<String> out = new ArrayList<>();
+        String[][] pairs = {
+                {pf, "Java"}, {pf, "Eclipse Adoptium"}, {pf, "AdoptOpenJDK"},
+                {pf, "Zulu"}, {pf, "BellSoft"}, {pf, "Amazon Corretto"}, {pf, "Semeru"},
+                {pf, "Microsoft"}, {pf, "JetBrains"},
+                {pfX86, "Java"}, {pfX86, "Eclipse Adoptium"}, {pfX86, "Zulu"},
+                {local == null ? null : local + "\\Programs", "Eclipse Adoptium"},
+                {local == null ? null : local + "\\Programs", "Java"},
+                {userHome, ".jdks"},
+                {userHome, "scoop\\apps"},
+        };
+        for (String[] p : pairs) {
+            if (p[0] == null || p[0].isBlank()) continue;
+            out.add(Path.of(p[0], p[1]).toString());
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /** 在给定目录下按深度找 JDK 根（自己 + 子目录 + 子目录的子目录）。 */
+    private static void collectDeep(Path dir, List<Path> candidates, int depth) {
+        try {
+            if (!Files.isDirectory(dir)) return;
+            probeJdkRoot(dir, candidates);
+            if (depth <= 0) return;
+            try (Stream<Path> s = Files.list(dir)) {
+                s.filter(Files::isDirectory).forEach(d -> collectDeep(d, candidates, depth - 1));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 一个目录本身若是 JDK 根（含 bin/java.exe），就把可执行文件加进候选。 */
+    private static void probeJdkRoot(Path dir, List<Path> candidates) {
+        for (String rel : new String[]{
+                "bin\\" + javaExeName(),
+                "jre\\bin\\" + javaExeName(),
+                "Contents\\Home\\bin\\" + javaExeName()}) {
+            Path exe = dir.resolve(rel);
+            if (Files.isRegularFile(exe)) {
+                candidates.add(exe);
+                return;
+            }
+        }
+    }
+
+    /**
+     * 读注册表里各家 JDK 的安装记录。
+     *
+     * <p>不按具体值名匹配（JavaHome / InstallationPath / Path 各家不同），而是放大到
+     * 「该键下任何 REG_SZ 值，只要它是个本地路径且该路径下真有 java.exe」就采纳——
+     * 这样 Temurin 的 Eclipse Adoptium 键、微软 JDK 的 Microsoft\JDK 键都能命中。</p>
+     */
     private static void collectRegistryJava(List<Path> candidates) {
         String[] roots = {
                 "HKLM\\SOFTWARE\\JavaSoft",
                 "HKCU\\SOFTWARE\\JavaSoft",
-                "HKLM\\SOFTWARE\\WOW6432Node\\JavaSoft"
+                "HKLM\\SOFTWARE\\WOW6432Node\\JavaSoft",
+                "HKLM\\SOFTWARE\\Eclipse Adoptium",
+                "HKCU\\SOFTWARE\\Eclipse Adoptium",
+                "HKLM\\SOFTWARE\\Eclipse Foundation",
+                "HKLM\\SOFTWARE\\AdoptOpenJDK",
+                "HKLM\\SOFTWARE\\Microsoft\\JDK",
+                "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\JDK",
+                "HKLM\\SOFTWARE\\Azul Systems",
+                "HKLM\\SOFTWARE\\Amazon\\Corretto"
         };
         for (String root : roots) {
             try {
-                Process p = new ProcessBuilder("reg.exe", "query", root, "/s", "/v", "JavaHome")
+                Process p = new ProcessBuilder("reg.exe", "query", root, "/s")
                         .redirectErrorStream(true).start();
                 String out = new String(p.getInputStream().readAllBytes(),
                         java.nio.charset.StandardCharsets.UTF_8);
                 if (!p.waitFor(5, TimeUnit.SECONDS)) p.destroyForcibly();
                 for (String line : out.split("\\r?\\n")) {
-                    int idx = line.indexOf("JavaHome");
+                    int idx = line.lastIndexOf("REG_SZ");
                     if (idx < 0) continue;
-                    String rest = line.substring(idx + "JavaHome".length());
-                    int vIdx = rest.lastIndexOf("REG_SZ");
-                    if (vIdx < 0) continue;
-                    String path = rest.substring(vIdx + "REG_SZ".length()).trim();
-                    if (!path.isEmpty()) {
-                        candidates.add(Path.of(path, "bin", javaExeName()));
-                    }
+                    String value = line.substring(idx + "REG_SZ".length()).trim();
+                    addJavaHomeCandidate(candidates, value);
                 }
             } catch (Exception ignored) {
             }
+        }
+    }
+
+    /** 把注册表里的一个安装目录值转成 java.exe 候选（目录里没有 java.exe 就当没看见）。 */
+    private static void addJavaHomeCandidate(List<Path> candidates, String home) {
+        try {
+            if (home == null || home.isBlank()) return;
+            String v = home.replace("\"", "").trim();
+            if (!v.toLowerCase(java.util.Locale.ROOT).endsWith("\\bin\\java.exe")) {
+                Path h = Path.of(v);
+                if (!h.isAbsolute()) return;
+                for (String rel : new String[]{"bin\\" + javaExeName(),
+                        "jre\\bin\\" + javaExeName(),
+                        "Contents\\Home\\bin\\" + javaExeName()}) {
+                    Path exe = h.resolve(rel);
+                    if (Files.isRegularFile(exe)) {
+                        candidates.add(exe);
+                        return;
+                    }
+                }
+            } else {
+                Path exe = Path.of(v);
+                if (Files.isRegularFile(exe)) candidates.add(exe);
+            }
+        } catch (Exception ignored) {
         }
     }
 
