@@ -2178,17 +2178,24 @@ public class HomeView {
         LauncherApp.JavaChoice jc = app.resolveJava(v.id(), null);
         if (jc.javaExe() == null) {
             boolean go = Ui.confirm("未找到 Java",
-                    "该版本需要 Java " + jc.needMajor() + "，但电脑上没有检测到满足要求的 Java。\n"
-                            + "点「确定」前往 JWHL 官网下载 Java " + jc.needMajor() + "（17 / 21 / 25 安装包，下载更快），装好后回到这里即可自动识别。");
-            if (go) app.openUrl("https://jwhl.top/#java");
+                    "该版本需要 Java " + jc.needMajor() + "，但电脑上没有检测到满足要求的 Java。\n\n"
+                            + "点「确定」由启动器直接下载并安装 Java " + jc.needMajor()
+                            + "（约 45 MB，解压即用、不需要管理员权限，装完自动识别）；\n"
+                            + "点「否」改用浏览器打开官网手动下载。");
+            if (go) {
+                app.installJava(jc.needMajor());
+                return;
+            }
+            app.openUrl("https://jwhl.top/#java");
             return;
         }
         if (jc.actualMajor() < jc.needMajor()) {
             boolean go = Ui.confirm("Java 版本不够",
-                    "该版本需要 Java " + jc.needMajor() + "，当前可用的是 Java " + jc.actualMajor() + "，可能无法启动。\n"
-                            + "点「确定」前往 JWHL 官网下载 Java " + jc.needMajor() + "；点「否」仍用当前 Java 启动（可能报错）。");
+                    "该版本需要 Java " + jc.needMajor() + "，当前可用的是 Java " + jc.actualMajor() + "，可能无法启动。\n\n"
+                            + "点「确定」由启动器自动下载并安装 Java " + jc.needMajor() + "；\n"
+                            + "点「否」仍用当前 Java 启动（可能报错）。");
             if (go) {
-                app.openUrl("https://jwhl.top/#java");
+                app.installJava(jc.needMajor());
                 return;
             }
         }
@@ -2196,10 +2203,11 @@ public class HomeView {
         if (jc.actualMajor() - jc.needMajor() >= 2) {
             boolean go = Ui.confirm("Java 版本过高",
                     "该版本官方推荐 Java " + jc.needMajor() + "，当前配置的是 Java " + jc.actualMajor()
-                            + "（高出较多），可能出现兼容问题（例如游戏内语言列表加载失败、调不了语言）。\n"
-                            + "点「确定」前往 JWHL 官网下载 Java " + jc.needMajor() + "；点「否」仍用当前 Java 启动。");
+                            + "（高出较多），可能出现兼容问题（例如游戏内语言列表加载失败、调不了语言）。\n\n"
+                            + "点「确定」由启动器自动下载并安装 Java " + jc.needMajor() + "；\n"
+                            + "点「否」仍用当前 Java 启动。");
             if (go) {
-                app.openUrl("https://jwhl.top/#java");
+                app.installJava(jc.needMajor());
                 return;
             }
         }

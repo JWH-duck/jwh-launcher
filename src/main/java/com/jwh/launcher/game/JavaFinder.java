@@ -148,7 +148,12 @@ public class JavaFinder {
 
     private static String[] vendorContainers(String pf, String pfX86, String local, String userHome) {
         List<String> out = new ArrayList<>();
+        // 本启动器自己下载安装的 JRE（%APPDATA%\JWH-Launcher\runtime\jre-17 等）：
+        // 这部分不经过安装器，注册表和 PATH 里都没有，只能靠目录扫描认回来。
+        String appData = System.getenv("APPDATA");
         String[][] pairs = {
+                {appData, "JWH-Launcher\\runtime"},
+                {local, "JWHL\\runtime"},
                 {pf, "Java"}, {pf, "Eclipse Adoptium"}, {pf, "AdoptOpenJDK"},
                 {pf, "Zulu"}, {pf, "BellSoft"}, {pf, "Amazon Corretto"}, {pf, "Semeru"},
                 {pf, "Microsoft"}, {pf, "JetBrains"},
@@ -278,14 +283,28 @@ public class JavaFinder {
         return OSUtil.isWindows() ? "java.exe" : "java";
     }
 
-    /** 运行 java -version 读取版本字符串。 */
+    /**
+     * 运行 java -version 读取版本字符串。
+     *
+     * <p>第一次执行 java.exe 时，杀毒软件往往要先做一次扫描，弱一点的机器上会卡十几秒。
+     * 原来只等 10 秒，超时就被当成"没有 Java"丢掉，玩家看到的现象就是"明明装了却读不到"。
+     * 现在等 30 秒，并且超时后再试一次（第二次没有扫描开销，基本秒回）。</p>
+     */
     public static String readVersion(Path javaExe) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String v = readVersionOnce(javaExe);
+            if (v != null) return v;
+        }
+        return null;
+    }
+
+    private static String readVersionOnce(Path javaExe) {
         try {
             Process p = new ProcessBuilder(javaExe.toString(), "-version")
                     .redirectErrorStream(true).start();
             String out = new String(p.getInputStream().readAllBytes(),
                     java.nio.charset.StandardCharsets.UTF_8);
-            if (!p.waitFor(10, TimeUnit.SECONDS)) {
+            if (!p.waitFor(30, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 return null;
             }

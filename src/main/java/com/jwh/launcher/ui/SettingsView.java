@@ -577,6 +577,16 @@ public class SettingsView {
         if (app.javaRuntimes != null) javaBox.getItems().addAll(app.javaRuntimes);
         Button rescanJava = ghostBtn("自动搜索…");
         rescanJava.setOnAction(e -> rescanJava());
+        // 一键下载：启动器自己下 JRE zip 并解到可写目录，不弹 UAC、不跳浏览器
+        Button dlJava = ghostBtn("下载 Java");
+        javafx.scene.control.ContextMenu dlMenu = new javafx.scene.control.ContextMenu();
+        for (int mj : new int[]{17, 21, 25}) {
+            javafx.scene.control.MenuItem mi = new javafx.scene.control.MenuItem(
+                    "Java " + mj + "（约 " + (mj == 17 ? 42 : mj == 21 ? 47 : 56) + " MB）");
+            mi.setOnAction(e -> app.installJava(mj));
+            dlMenu.getItems().add(mi);
+        }
+        dlJava.setOnAction(e -> dlMenu.show(dlJava, javafx.geometry.Side.BOTTOM, 0, 0));
         Button pickJava = ghostBtn("手动导入");
         pickJava.setOnAction(e -> {
             FileChooser fc = new FileChooser();
@@ -591,7 +601,7 @@ public class SettingsView {
                 javaBox.getSelectionModel().select(0);
             }
         });
-        HBox rowJava = new HBox(10, javaBox, rescanJava, pickJava);
+        HBox rowJava = new HBox(10, javaBox, dlJava, rescanJava, pickJava);
         rowJava.setAlignment(Pos.CENTER_LEFT);
         v.getChildren().add(rowJava);
 

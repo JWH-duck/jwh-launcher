@@ -202,6 +202,51 @@ public class LauncherApp extends Application {
         }
     }
 
+    /**
+     * 由启动器自己下载并安装指定主版本的 Java（JRE zip 解到配置目录的 runtime 下），
+     * 装完立刻登记、选中并写盘，玩家不需要离开启动器、不需要管理员权限。
+     *
+     * <p>这是「玩家去官网下 Java」的替代路径：那条路要下 168 MB 的 JDK MSI、要过 UAC，
+     * 失败时表现为"装完启动器读不到"，而且会被镜像站的 WAF 拦。</p>
+     */
+    public void installJava(int major) {
+        Ui.ProgressHandle progress = Ui.progressDialog("正在安装 Java " + major, "准备下载…");
+        java.util.concurrent.atomic.AtomicReference<JavaFinder.JavaRuntime> got =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Ui.asyncProgress(
+                sink -> {
+                    try {
+                        got.set(com.jwh.launcher.game.JavaDownload.install(major, sink));
+                    } catch (Exception ex) {
+                        throw new RuntimeException(ex.getMessage(), ex);
+                    }
+                },
+                msg -> {
+                    setStatus(msg);
+                    progress.setMessage(msg);
+                },
+                ok -> {
+                    progress.close();
+                    JavaFinder.JavaRuntime rt = got.get();
+                    refreshJavaRuntimes();
+                    if (rt != null && rt.javaExe() != null) {
+                        selectedJavaPath = rt.javaExe().toString();
+                        config.javaPath = selectedJavaPath;
+                        if (!config.javaKnownPaths.contains(selectedJavaPath)) {
+                            config.javaKnownPaths.add(0, selectedJavaPath);
+                        }
+                        ConfigManager.save(config);
+                        Ui.info("Java " + rt.major() + " 已就绪",
+                                "已安装到：\n" + rt.javaExe().getParent().getParent()
+                                        + "\n\n已自动选中该 Java，可以直接启动游戏了。");
+                    }
+                },
+                e -> {
+                    progress.close();
+                    Ui.error("Java 安装失败", e);
+                });
+    }
+
     /** 打开外部网页（如 Java 下载引导、维基页面）。 */
     public void openUrl(String url) {
         try {
@@ -766,12 +811,12 @@ public class LauncherApp extends Application {
         body.getChildren().add(head);
 
         if (needJava) {
-            Label l = new Label("点击下方「确定」将打开 JWHL 官网的 Java 下载区（17 / 21 / 25 安装包，"
-                    + "并发加速下载），安装完成后即可使用启动器。");
+            Label l = new Label("点「一键安装 Java」由启动器自己下载 JRE（约 45 MB，多源自动切换），"
+                    + "不需要管理员权限，装完自动识别，可直接使用启动器。");
             l.setWrapText(true);
             l.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-            Label link = new Label("JWHL 官网：https://jwhl.top/#java");
-            link.setStyle("-fx-text-fill:" + Ui.ACCENT + "; -fx-underline:true; -fx-font-size:13px;");
+            Label link = new Label("想自己装？官网 Java 下载区：https://jwhl.top/#java");
+            link.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:13px;");
             body.getChildren().addAll(l, link);
             if (noGame) {
                 Label extra = new Label("（另：检测到你也没有游戏版本，可之后在「下载中心」一键下载游戏本体）");
@@ -791,9 +836,16 @@ public class LauncherApp extends Application {
         HBox btns = new HBox(10);
         btns.setAlignment(Pos.CENTER_LEFT);
         if (needJava) {
-            Button go = new Button("确定，去下载 Java");
+            Button go = new Button("一键安装 Java");
             go.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white; -fx-font-weight:bold; -fx-padding:8 20;");
             go.setOnAction(e -> {
+                dlg.close();
+                installJava(21);
+            });
+            Button site = new Button("打开官网下载");
+            site.setStyle("-fx-background-color:" + btnBg + "; -fx-text-fill:" + Ui.TEXT
+                    + "; -fx-background-radius:6; -fx-padding:8 20; -fx-cursor:hand;");
+            site.setOnAction(e -> {
                 try {
                     getHostServices().showDocument("https://jwhl.top/#java");
                 } catch (Exception ex) {
@@ -801,7 +853,7 @@ public class LauncherApp extends Application {
                 }
                 dlg.close();
             });
-            btns.getChildren().add(go);
+            btns.getChildren().addAll(go, site);
         } else {
             Button openSite = new Button("打开 Minecraft 官网下载");
             openSite.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white; -fx-font-weight:bold; -fx-padding:8 20;");
