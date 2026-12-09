@@ -54,12 +54,25 @@ public final class Downloader {
             ArtifactProbe.purge(target);
         }
 
-        // 2) 源排序：官方源基线更高，但连续失败会被镜像反超（按本机真实表现）
-        List<String> ordered = SourceRouter.order(urls);
+        // 2) 候选源展开：Modrinth CDN 的链接自动追加自有中继（国内直连 CDN 只有 15KB/s，
+        //    这是「整合包/mod 下载失败」的主因），非 Modrinth 链接原样通过
+        List<String> candidates = new java.util.ArrayList<>();
+        for (String u : urls) {
+            for (String c : ModrinthRelay.expand(u)) {
+                if (c != null && !c.isBlank() && !candidates.contains(c)) candidates.add(c);
+            }
+        }
+        // 3) 源排序：自有中继与官方源按本机真实表现排序，连续失败会被反超
+        List<String> ordered = SourceRouter.order(candidates.toArray(new String[0]));
         if (ordered.isEmpty()) return false;
         int sources = ordered.size();
         long budgetMs = Math.max(10_000L, (long) (policy.budgetSec() > 0 ? policy.budgetSec() : 300) * 1000L);
-        long perSource = Math.max(10_000L, budgetMs / sources);
+        // 每源预算按「最多两份」切分：候选源变多（官方 + 两级中继）时不要把 30MB 大文件的
+        // 单源时间切成三份，否则慢速但可用的源永远下不完就被换掉
+        long perSource = Math.max(20_000L, sources <= 1 ? budgetMs : budgetMs / Math.min(sources, 2));
+        // 大文件靠多轮断点续传累计字节：慢速源单轮跑不完不算失败，只要还在推进就继续
+        int attempts = expectedSize >= 24L * 1024 * 1024 ? 8
+                : expectedSize >= 8L * 1024 * 1024 ? 6 : 2;
         long deadline = System.currentTimeMillis() + budgetMs;
 
         boolean hasMirror = false;
@@ -81,16 +94,18 @@ public final class Downloader {
             // 换源前清残片：不同源的字节不能拼在一起（这正是"长度对、头错位"坏包的来源）
             if (i > 0) ArtifactProbe.purgeResidue(target);
             long sourceDeadline = Math.min(deadline, System.currentTimeMillis() + perSource);
-            for (int attempt = 0; attempt < 2; attempt++) {
+            for (int attempt = 0; attempt < attempts; attempt++) {
                 if (isCancelled(ctl)) {
                     ArtifactProbe.purge(target);
                     return false;
                 }
                 if (System.currentTimeMillis() > sourceDeadline) break;
                 long t0 = System.currentTimeMillis();
+                long before = partialBytes(target);
                 boolean transferred = Http.download(url, target, ctl,
                         readTimeout(kind, expectedSize, policy));
                 long ms = System.currentTimeMillis() - t0;
+                long after = partialBytes(target);
                 if (isCancelled(ctl)) {
                     ArtifactProbe.purge(target);
                     return false;
@@ -109,11 +124,18 @@ public final class Downloader {
                     ArtifactProbe.purge(target);
                     break;
                 }
-                SourceRouter.fail(url, ms, "io");
-                DownloadLog.io(tag, url, ms);
-                // 12 秒内就失败的源基本都是 404/403/TCP 连不上这类硬失败
-                // （真慢速网络至少要拖几十秒），同一源再试一次只是白等，直接换源
-                if (ms < 12000L) break;
+                // 「没下完」和「这个源坏了」是两件事：慢速源单轮超时但字节在推进，
+                // 不能记成一整轮失败（否则国内慢速但可用的中继会被连续 8 轮打成最差源）
+                if (after > before) {
+                    SourceRouter.success(url, ms);
+                    DownloadLog.io(tag, url, ms);
+                } else {
+                    SourceRouter.fail(url, ms, "io");
+                    DownloadLog.io(tag, url, ms);
+                }
+                // 12 秒内就失败且一字节未进的源基本都是 404/403/TCP 连不上这类硬失败，
+                // 同一源再试一次只是白等，直接换源
+                if (ms < 12000L && after <= before) break;
             }
         }
         }
@@ -138,5 +160,26 @@ public final class Downloader {
 
     private static boolean isCancelled(Http.DownloadControl ctl) {
         return ctl != null && ctl.isCancelled();
+    }
+
+    /** 目标文件及断点残片（.part / .segN）当前总字节，用来判断这轮是否真的推进了。 */
+    private static long partialBytes(Path target) {
+        long n = 0;
+        try {
+            if (Files.exists(target)) n += Files.size(target);
+        } catch (Exception ignored) {
+        }
+        String base = target.getFileName().toString();
+        java.util.List<String> suffixes = new java.util.ArrayList<>();
+        suffixes.add(".part");
+        for (int i = 0; i < 8; i++) suffixes.add(".seg" + i);
+        for (String s : suffixes) {
+            Path p = target.resolveSibling(base + s);
+            try {
+                if (Files.exists(p)) n += Files.size(p);
+            } catch (Exception ignored) {
+            }
+        }
+        return n;
     }
 }

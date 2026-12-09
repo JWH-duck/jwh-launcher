@@ -48,10 +48,29 @@ public final class SourceRouter {
         ensureLoaded();
         if (cands.size() <= 1) return cands;
         Map<String, Integer> score = new LinkedHashMap<>();
-        for (String u : cands) score.put(u, score(u));
+        Map<String, Integer> tier = new LinkedHashMap<>();
+        for (String u : cands) {
+            score.put(u, score(u));
+            tier.put(u, tier(u));
+        }
         List<String> out = new ArrayList<>(cands);
-        out.sort((a, b) -> Integer.compare(score.get(b), score.get(a)));
+        // 先按层级（自有中继 → 官方 → 其他镜像），再按同层历史表现。
+        // 不能让历史失败记录把自有中继整层压到官方源后面：中继是我们能修的，
+        // 官方 CDN 单连接在国内只有 15KB/s，排在前面才是失败根源。
+        out.sort((a, b) -> {
+            int t = Integer.compare(tier.get(a), tier.get(b));
+            return t != 0 ? t : Integer.compare(score.get(b), score.get(a));
+        });
         return out;
+    }
+
+    /** 源层级：0 自有直连中继、1 自有 CF 中继、2 官方源、3 其他镜像/第三方。 */
+    private static int tier(String url) {
+        String host = hostOf(url);
+        if ("dl.jwhl.top".equals(host)) return 0;
+        if ("jwhl.top".equals(host) || host.endsWith(".jwhl.top")) return 1;
+        if (isOfficial(host)) return 2;
+        return 3;
     }
 
     private static int score(String url) {

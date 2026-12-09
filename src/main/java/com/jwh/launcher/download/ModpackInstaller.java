@@ -101,6 +101,7 @@ public class ModpackInstaller {
                     sb.append("\n· ").append(t.label());
                 }
                 if (failed.size() > 4) sb.append("\n· 等 ").append(failed.size()).append(" 个文件");
+                sb.append("\n已自动切换过备用下载源，请检查网络后重试。");
                 throw new IOException(sb.toString());
             }
             return installFromLocalFile(tmp, packId, listener);
@@ -263,6 +264,7 @@ public class ModpackInstaller {
                     sb.append("\n· ").append(t.label());
                 }
                 if (failed.size() > 4) sb.append("\n· 等 ").append(failed.size()).append(" 个文件");
+                sb.append("\n已自动切换过备用下载源，请检查网络后重试。");
                 throw new IOException(sb.toString());
             }
         }
