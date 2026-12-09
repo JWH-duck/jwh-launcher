@@ -5,6 +5,7 @@ import com.jwh.launcher.config.ConfigManager;
 import com.jwh.launcher.config.LauncherConfig;
 import com.jwh.launcher.game.GameInstaller;
 import com.jwh.launcher.game.GameLauncher;
+import com.jwh.launcher.game.InstanceMeta;
 import com.jwh.launcher.game.LocalVersions;
 import com.jwh.launcher.download.BbsmcMaps;
 import com.jwh.launcher.download.IconCache;
@@ -1709,13 +1710,14 @@ public class HomeView {
         this.instancePopup.setY(y);
     }
 
-    /** 实例下拉列表：单击切换选中（有选中效果），双击直接启动。 */
+    /** 实例下拉列表：单击切换选中（有选中效果），双击打开实例管理；行尾可重命名 / 管理 / 删除。 */
     private javafx.scene.Node buildInstanceMenu() {
         VBox list = new VBox(4);
-        // 顶部留出 30px，给悬停气泡「实例管理／删除」使用（气泡自绘在弹层内部，
+        // 顶部留出 30px，给悬停气泡「重命名／实例管理／删除」使用（气泡自绘在弹层内部，
         // 不用 Tooltip —— 独立 Popup 里的 Tooltip 会被弹层的 autoHide 立即关掉）
         list.setPadding(new Insets(30, 6, 6, 6));
-        list.setPrefWidth(292);
+        // 292 时名称只剩 ~120px，加长到 330 让整合包中文名能完整读出一行
+        list.setPrefWidth(330);
         list.setStyle("-fx-background-color:" + Ui.PANEL + "; -fx-background-radius:12;"
                 + "-fx-effect: dropshadow(gaussian, rgba(0,0,0,0.20), 14, 0, 0, 4);");
         List<LocalVersions.LocalVersion> items = this.versionList.getItems();
@@ -1776,13 +1778,49 @@ public class HomeView {
         ic.setFitHeight(28);
         ic.setPreserveRatio(true);
         ic.setSmooth(false);
+        // 主标题 = 实例名（自定义名 / 整合包原名优先，否则沿用短版本名）；有自定义名时补一行真实版本
         Label name = new Label(v.shortName());
         name.setStyle("-fx-font-size:13px; -fx-text-fill:" + Ui.TEXT + ";");
         name.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
         name.setMaxWidth(Double.MAX_VALUE);
-        HBox.setHgrow(name, Priority.ALWAYS);
+        String detail = v.detailName();
+        Label sub = new Label(detail);
+        sub.setStyle("-fx-font-size:10px; -fx-text-fill:" + Ui.TEXT_DIM + ";");
+        sub.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+        sub.setMaxWidth(Double.MAX_VALUE);
+        sub.setVisible(!detail.isEmpty());
+        sub.setManaged(!detail.isEmpty());
+        VBox info = detail.isEmpty() ? new VBox(name) : new VBox(1, name, sub);
+        info.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(info, Priority.ALWAYS);
         Region spacer = new Region();
         spacer.setMinWidth(6);
+        // 行尾「✎」：重命名该实例（只改显示名，目录与存档不受影响）
+        Button ren = new Button("\u270E");
+        String renNormal = "-fx-background-color:transparent; -fx-font-size:14px; -fx-text-fill:" + Ui.TEXT_DIM + ";"
+                + "-fx-padding:0; -fx-background-radius:6;";
+        ren.setStyle(renNormal);
+        ren.setMinSize(26, 26);
+        ren.setPrefSize(26, 26);
+        ren.setMaxSize(26, 26);
+        ren.setFocusTraversable(false);
+        ren.setCursor(Cursor.HAND);
+        ren.setOnMouseEntered(e -> {
+            ren.setStyle("-fx-background-color:transparent; -fx-font-size:14px; -fx-text-fill:" + Ui.ACCENT + ";"
+                    + "-fx-padding:0; -fx-background-radius:6;");
+            this.showRowHint(ren, "重命名");
+        });
+        ren.setOnMouseExited(e -> {
+            ren.setStyle(renNormal);
+            this.hideRowHint();
+        });
+        ren.setOnAction(e -> {
+            if (this.instancePopup != null) {
+                this.instancePopup.hide();
+            }
+            this.renameInstance(v);
+        });
+
         // 行尾「⋯」：打开该实例的实例管理页。
         // 用 Button 而不是 Label：Label 在这套 Popup 里点不中（命中区域过小/被行节点抢走事件），
         // 换成实体按钮后 26x26 的点击区域稳定可点。
@@ -1835,7 +1873,7 @@ public class HomeView {
             }
             this.deleteVersion(v);
         });
-        HBox row = new HBox(4, ic, name, spacer, more, del);
+        HBox row = new HBox(4, ic, info, spacer, ren, more, del);
         row.setAlignment(Pos.CENTER_LEFT);
         row.setPadding(new Insets(6, 10, 6, 8));
         row.setCursor(Cursor.HAND);
@@ -1895,9 +1933,29 @@ public class HomeView {
             return;
         }
         this.versionList.getSelectionModel().select(v);
-        this.app.showSubPage("实例管理 - " + v.id(),
+        this.app.showSubPage("实例管理 - " + v.displayName(),
                 InstanceManagerView.content(this.app, v.id()),
                 () -> this.app.showHome());
+    }
+
+    /**
+     * 重命名实例：只写实例目录里的显示名元数据，版本 id / 目录 / 存档 / 联机参数一律不变。
+     * 「恢复默认」= 清掉自定义名（整合包实例会退回整合包原名，纯下载版本退回 id）。
+     */
+    private void renameInstance(LocalVersions.LocalVersion v) {
+        if (v == null) {
+            return;
+        }
+        String initial = v.hasCustomName() ? v.customName() : "";
+        String name = Ui.promptInstanceName("重命名实例",
+                "给这个实例起一个容易区分的名字（只改显示名，目录、存档与联机不受影响）。",
+                initial, "例如：机械动力生存");
+        if (name == null) {
+            return; // 取消
+        }
+        InstanceMeta.rename(this.app.config, v.id(), name);
+        this.refresh();
+        this.app.showToast(name.isEmpty() ? "已恢复默认名称" : "实例已重命名为「" + name + "」");
     }
 
     /** 辅助按钮统一样式。 */

@@ -3,6 +3,7 @@ package com.jwh.launcher.ui;
 import com.jwh.launcher.LauncherApp;
 import com.jwh.launcher.download.IconCache;
 import com.jwh.launcher.download.ModrinthApi;
+import com.jwh.launcher.game.InstanceMeta;
 import com.jwh.launcher.game.LocalVersions;
 import com.jwh.launcher.util.Http;
 import com.jwh.launcher.util.ModNames;
@@ -77,10 +78,30 @@ public class InstanceManagerView {
         InstanceManagerView v = new InstanceManagerView(app, versionId);
         VBox box = new VBox(8);
         box.setPadding(new Insets(12));
-        Label head = new Label("「" + versionId + "」实例文件（只显示选中的这一实例，版本隔离开启时 Mod 等随版本隔离）");
+        String shownName = instanceName(app, versionId);
+        Label head = new Label("「" + shownName + "」实例文件"
+                + (shownName.equals(versionId) ? "" : "（目录 " + versionId + "）")
+                + "（只显示选中的这一实例，版本隔离开启时 Mod 等随版本隔离）");
         head.setStyle("-fx-text-fill:" + Ui.TEXT + "; -fx-font-size:14px; -fx-font-weight:bold;");
         head.setWrapText(true);
         head.setMinWidth(0);
+
+        Button rename = new Button("重命名");
+        rename.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        rename.setStyle(auxButton());
+        rename.setOnAction(e -> {
+            String cur = customNameOf(app, versionId);
+            String name = Ui.promptInstanceName("重命名实例",
+                    "给这个实例起一个容易区分的名字（只改显示名，目录、存档与联机不受影响）。",
+                    cur, "例如：机械动力生存");
+            if (name == null) return;
+            InstanceMeta.rename(app.config, versionId, name);
+            // 名字要立刻反映在页面标题与主页下拉：重建本页（当前 Tab 由 TabPane 重新选中首项可接受）
+            String newTitle = instanceName(app, versionId);
+            app.showSubPage("实例管理 - " + newTitle,
+                    InstanceManagerView.content(app, versionId), () -> app.showHome());
+            app.showToast(name.isEmpty() ? "已恢复默认名称" : "实例已重命名为「" + name + "」");
+        });
 
         Button exportPack = new Button("导出整合包");
         // 标题很长时（如 quilt-loader-0.31.0-beta.4-1.21.1）按钮不能被压成「导出整…」
@@ -89,7 +110,7 @@ public class InstanceManagerView {
         exportPack.setOnAction(e -> v.exportModpack());
         javafx.scene.layout.Region spacer = new javafx.scene.layout.Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        HBox headRow = new HBox(8, head, spacer, exportPack);
+        HBox headRow = new HBox(8, head, spacer, rename, exportPack);
         headRow.setAlignment(Pos.CENTER_LEFT);
 
         TabPane tabs = new TabPane();
@@ -113,6 +134,30 @@ public class InstanceManagerView {
 
         box.getChildren().addAll(headRow, tabs);
         return box;
+    }
+
+    /** 次按钮样式（重命名等）：与主页辅助按钮同一套配色与圆角。 */
+    private static String auxButton() {
+        return "-fx-background-color:" + Ui.PANEL + "; -fx-text-fill:" + Ui.TEXT
+                + "; -fx-background-radius:6; -fx-padding:8 10;";
+    }
+
+    /** 实例显示名：自定义名 / 整合包原名优先，取不到时回退到版本 id（目录名）。 */
+    private static String instanceName(LauncherApp app, String versionId) {
+        try {
+            for (LocalVersions.LocalVersion lv : new LocalVersions(app.config).scan()) {
+                if (lv.id().equals(versionId)) return lv.displayName();
+            }
+        } catch (Exception ignored) {
+        }
+        InstanceMeta.Meta m = InstanceMeta.read(app.config, versionId);
+        return m == null || m.effectiveName() == null ? versionId : m.effectiveName();
+    }
+
+    /** 弹重命名框时的初始值：只填玩家自己起过的名字；没起过留空，避免把默认显示名写死成自定义名。 */
+    private static String customNameOf(LauncherApp app, String versionId) {
+        InstanceMeta.Meta m = InstanceMeta.read(app.config, versionId);
+        return m == null || !m.hasCustomName() ? "" : m.name().trim();
     }
 
     // ---------- 整合包一键导出（整个实例打包成可分发 / 可再导入的 zip） ----------

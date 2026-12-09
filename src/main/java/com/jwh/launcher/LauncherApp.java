@@ -6,6 +6,7 @@ import com.jwh.launcher.config.ConfigManager;
 import com.jwh.launcher.config.LauncherConfig;
 import com.jwh.launcher.game.GameLauncher;
 import com.jwh.launcher.game.JavaFinder;
+import com.jwh.launcher.game.InstanceMeta;
 import com.jwh.launcher.game.LocalVersions;
 import com.jwh.launcher.download.ModpackInstaller;
 import com.jwh.launcher.download.PackInstaller;
@@ -1193,7 +1194,10 @@ public class LauncherApp extends Application {
             pause.setOnFinished(ev -> {
                 if (packProgress == ph) packProgress = null;
                 ph.close();
-                showToast("整合包导入完成（" + packId + "）。可在主页 / 下载中心查看已安装版本。");
+                // 提示用整合包名而不是目录 id：导入后玩家在主页列表里看到的就是这个名字
+                InstanceMeta.Meta meta = InstanceMeta.read(config, packId);
+                String shown = meta == null || meta.effectiveName() == null ? packId : meta.effectiveName();
+                showToast("整合包导入完成（" + shown + "）。可在主页 / 下载中心查看已安装版本。");
             });
             pause.play();
         }, err -> {

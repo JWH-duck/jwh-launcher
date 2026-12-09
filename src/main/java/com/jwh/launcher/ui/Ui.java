@@ -404,6 +404,37 @@ public final class Ui {
         return v.isEmpty() ? null : v;
     }
 
+    /**
+     * 实例重命名输入框（三按钮：确定 / 恢复默认 / 取消）。
+     *
+     * @return 新名称（已 trim）；空串表示「恢复默认名称」；null 表示取消
+     */
+    public static String promptInstanceName(String title, String msg, String initial, String placeholder) {
+        javafx.scene.control.Label body = new javafx.scene.control.Label(msg == null ? "" : msg);
+        body.setWrapText(true);
+        body.setMaxWidth(430);
+
+        javafx.scene.control.TextField field =
+                new javafx.scene.control.TextField(initial == null ? "" : initial);
+        field.setPromptText(placeholder == null ? "" : placeholder);
+        field.setPrefWidth(430);
+        field.setStyle("-fx-background-color:" + BG_LIGHT + "; -fx-text-fill:" + TEXT + ";"
+                + "-fx-prompt-text-fill:#8a9099; -fx-background-radius:6;"
+                + "-fx-border-color:" + BORDER + "; -fx-border-radius:6; -fx-padding:7 9 7 9; -fx-font-size:13px;");
+
+        javafx.scene.layout.VBox box = new javafx.scene.layout.VBox(10, body, field);
+        box.setPadding(new javafx.geometry.Insets(4, 0, 0, 0));
+
+        String ok = new JwhDialog<String>(title, box, java.util.List.of(
+                new JwhDialog.ButtonDef<>("确定", "ok", false),
+                new JwhDialog.ButtonDef<>("恢复默认", "", false),
+                new JwhDialog.ButtonDef<>("取消", null, true))).showAndWait();
+        if (ok == null) return null;
+        if (ok.isEmpty()) return "";
+        String v = field.getText() == null ? "" : field.getText().trim();
+        return v.isEmpty() ? "" : v;
+    }
+
     /** 进度对话框句柄：后台线程可安全更新状态文本与进度值，结束后关闭对话框。 */
     public static final class ProgressHandle {
         private final javafx.stage.Stage stage;

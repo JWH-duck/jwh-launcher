@@ -2,6 +2,7 @@ package com.jwh.launcher.download;
 
 import com.jwh.launcher.config.LauncherConfig;
 import com.jwh.launcher.game.GameInstaller;
+import com.jwh.launcher.game.InstanceMeta;
 import com.jwh.launcher.loader.FabricQuiltInstaller;
 import com.jwh.launcher.loader.ForgeInstaller;
 import com.jwh.launcher.util.Http;
@@ -203,6 +204,8 @@ public class ModpackInstaller {
         // 4. 装基础版本 → 复制为独立整合包实例（libraries / assets 共享，无需复制）
         Instance inst = createInstance(mc, kind, loaderVer, packId, listener);
         vd = inst.versionDir();
+        // 清单里的原始名称写进实例元数据：目录 id 是清洗后的小写串，主页列表要显示这个原名
+        InstanceMeta.writeImport(config, packId, index.optString("name", ""), "Modrinth");
         // 5. 释放整合包 overrides（地图存档 saves / 配置 config / 资源包等）→ 实例目录
         int ovTotal = overrides.size();
         int ovDone = 0;

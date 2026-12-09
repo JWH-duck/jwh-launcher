@@ -2,6 +2,7 @@ package com.jwh.launcher.download;
 
 import com.jwh.launcher.config.LauncherConfig;
 import com.jwh.launcher.game.GameInstaller;
+import com.jwh.launcher.game.InstanceMeta;
 import com.jwh.launcher.util.CurseForgeKey;
 import com.jwh.launcher.util.Http;
 import com.jwh.launcher.util.ModpackImporter;
@@ -229,12 +230,15 @@ public class PackInstaller {
             }
 
             String name = mf.optString("name", "");
-            String packId = uniqueId(sanitize(name.isBlank() ? packFile.getFileName().toString().replaceAll("\\..*$", "") : name,
-                    "curseforge-pack"));
+            // 目录 id 必须清洗（小写字母数字），但显示名保留清单里的原始名称（可含中文/空格）
+            String packName = name.isBlank()
+                    ? packFile.getFileName().toString().replaceAll("\\..*$", "") : name.trim();
+            String packId = uniqueId(sanitize(name.isBlank() ? packName : name, "curseforge-pack"));
             if (l != null) l.onProgress("解析 CurseForge 整合包（" + mc + "）", 0, 1);
             ModpackInstaller.Instance inst = new ModpackInstaller(config)
                     .createInstance(mc, kind, loaderVer, packId, l);
             Path vd = inst.versionDir();
+            InstanceMeta.writeImport(config, packId, packName, "CurseForge");
 
             // overrides：清单字段可自定义路径，为空则不铺任何文件
             String ov = mf.optString("overrides", "overrides");
@@ -420,12 +424,15 @@ public class PackInstaller {
                 lv = fabric;
             }
             String name = instanceName(root);
+            String packName = name.isBlank()
+                    ? packFile.getFileName().toString().replaceAll("\\..*$", "") : name.trim();
             String packId = uniqueId(sanitize(name,
                     packFile.getFileName().toString().replaceAll("\\..*$", "")));
             if (l != null) l.onProgress("解析 MultiMC 整合包（" + mc + "）", 0, 1);
             ModpackInstaller.Instance inst = new ModpackInstaller(config)
                     .createInstance(mc, kind, lv, packId, l);
             Path vd = inst.versionDir();
+            InstanceMeta.writeImport(config, packId, packName, "MultiMC");
             Path payload = findPayload(root);
             if (payload != null) {
                 if (l != null) l.onProgress("释放整合包文件", 0, 1);
@@ -505,12 +512,15 @@ public class PackInstaller {
             if (mf.has("addons")) return finishMcbbs(tmp, root, basePrefix, mf, l);
             String mc = mf.optString("gameVersion", mf.optString("game_version", ""));
             if (mc.isBlank()) throw new IllegalStateException("整合包未声明游戏版本，无法安装。");
-            String packId = uniqueId(sanitize(mf.optString("name", ""),
-                    packFile.getFileName().toString().replaceAll("\\..*$", "")));
+            String name = mf.optString("name", "");
+            String fileBase = packFile.getFileName().toString().replaceAll("\\..*$", "");
+            String packName = name.isBlank() ? fileBase : name.trim();
+            String packId = uniqueId(sanitize(name, fileBase));
             if (l != null) l.onProgress("解析 HMCL 整合包（" + mc + "）", 0, 1);
             ModpackInstaller.Instance inst = new ModpackInstaller(config)
                     .createInstance(mc, ModpackInstaller.LoaderKind.VANILLA, "", packId, l);
             Path vd = inst.versionDir();
+            InstanceMeta.writeImport(config, packId, packName, "HMCL");
             Path payload = findPayload(root);
             if (payload != null) {
                 if (l != null) l.onProgress("释放整合包文件", 0, 1);
@@ -595,12 +605,14 @@ public class PackInstaller {
             kind = ModpackInstaller.LoaderKind.FABRIC;
             lv = addons.optString("fabric");
         }
+        String packName = meta.optString("name", "").trim();
         String packId = uniqueId(sanitize(meta.optString("name", ""),
                 "mcbbs-pack"));
         if (l != null) l.onProgress("解析 MCBBS 整合包（" + mc + "）", 0, 1);
         ModpackInstaller.Instance inst = new ModpackInstaller(config)
                 .createInstance(mc, kind, lv, packId, l);
         Path vd = inst.versionDir();
+        InstanceMeta.writeImport(config, packId, packName.isBlank() ? packId : packName, "MCBBS");
         Path ov = root.resolve("overrides");
         if (!Files.isDirectory(ov)) ov = root.resolve(".minecraft");
         if (Files.isDirectory(ov)) {
@@ -710,6 +722,8 @@ public class PackInstaller {
             new GameInstaller(config).repair(targetId, (step, done, total) -> {
                 if (l != null) l.onProgress(step, done, total);
             });
+            // 这类包没有清单名称，用包内版本目录名（通常就是整合包名）做显示名
+            InstanceMeta.writeImport(config, targetId, vid, "客户端目录包");
             if (l != null) l.onProgress("整合包安装完成", 1, 1);
             return targetId;
         } finally {

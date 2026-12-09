@@ -25,7 +25,20 @@ public class LocalVersions {
     }
 
     public record LocalVersion(String id, String mainClass, boolean hasJar, long sizeBytes,
-                               String mcBase, String loaderName, String loaderVer) {
+                               String mcBase, String loaderName, String loaderVer, String customName) {
+
+        /** 是否带玩家自定义名 / 整合包原名（列表里需要补一行真实版本信息）。 */
+        public boolean hasCustomName() {
+            return customName != null && !customName.isBlank();
+        }
+
+        /** 加载器信息："1.21.1 · Fabric 0.16.9"；无加载器返回空串。 */
+        public String loaderLabel() {
+            if (loaderName == null || loaderName.isBlank()) return "";
+            return mcBase + " · " + loaderName
+                    + (loaderVer == null || loaderVer.isBlank() ? "" : " " + loaderVer);
+        }
+
         /** 粗略判断：json 中 mainClass 含 "forge"/"neoforge"/"fabric"/"quilt" 时为加载器版本。 */
         public String kind() {
             String m = (mainClass == null ? "" : mainClass.toLowerCase()) + " " + id.toLowerCase();
@@ -35,8 +48,9 @@ public class LocalVersions {
             return "原版";
         }
 
-        /** 通用显示名：加载器版本显示为 "1.21.1 · NeoForge 21.1.264"，原版直接显示 id。 */
+        /** 通用显示名：自定义名/整合包名优先；其次加载器版本显示为 "1.21.1 · NeoForge 21.1.264"；原版直接显示 id。 */
         public String displayName() {
+            if (hasCustomName()) return customName.trim();
             if (loaderName != null && !loaderName.isBlank()) {
                 return mcBase + " · " + loaderName + (loaderVer == null || loaderVer.isBlank() ? "" : " " + loaderVer);
             }
@@ -45,11 +59,24 @@ public class LocalVersions {
 
         /** 简名（不含加载器版本号）："1.21.1 · NeoForge"，原版直接显示 id。用于实例下拉等窄列表。 */
         public String shortName() {
+            if (hasCustomName()) return customName.trim();
             if (loaderName != null && !loaderName.isBlank()) {
                 return mcBase + " · " + loaderName;
             }
             return id;
         }
+
+        /**
+         * 列表副标题：有自定义名/整合包名时显示真实版本信息（"1.21.1 · Fabric 0.16.9"，
+         * 纯原版或无加载器时给目录 id），让玩家一眼看出这是哪个版本；
+         * 没有自定义名时返回空串（主标题已经是版本信息，不重复）。
+         */
+        public String detailName() {
+            if (!hasCustomName()) return "";
+            String loader = loaderLabel();
+            return loader.isBlank() ? id : loader;
+        }
+
     }
 
     public List<LocalVersion> scan() {
@@ -89,7 +116,8 @@ public class LocalVersions {
                             size,
                             parseMcBase(o, id),
                             parseLoaderName(o, id),
-                            parseLoaderVer(id)));
+                            parseLoaderVer(id),
+                            readCustomName(id)));
                 } catch (Exception ignored) {
                     // json 损坏则忽略
                 }
@@ -98,6 +126,12 @@ public class LocalVersions {
         }
         list.sort(Comparator.comparing((LocalVersion v) -> v.id).reversed());
         return list;
+    }
+
+    /** 实例显示名：自定义名优先，其次整合包导入时记下的原名；都没有返回 null（界面回退到 id/加载器名）。 */
+    private String readCustomName(String id) {
+        InstanceMeta.Meta meta = InstanceMeta.read(config, id);
+        return meta == null ? null : meta.effectiveName();
     }
 
     /** 通用可见列表：隐藏被加载器版本继承的基础版本（如原版 1.21.1 已被 NeoForge 使用）。

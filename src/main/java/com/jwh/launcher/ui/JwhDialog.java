@@ -114,6 +114,14 @@ public class JwhDialog<R> {
             if (viewport instanceof javafx.scene.layout.Region r) {
                 r.setStyle("-fx-background-color: transparent;");
             }
+            // 输入类弹窗（重命名 / 新建房间等）：打开后光标直接落在输入框里
+            for (Node n : box.lookupAll(".text-field")) {
+                if (n instanceof javafx.scene.control.TextField tf) {
+                    tf.requestFocus();
+                    tf.selectAll();
+                    break;
+                }
+            }
             Window o = stage.getOwner();
             if (o != null) {
                 stage.setX(o.getX() + (o.getWidth() - stage.getWidth()) / 2);
