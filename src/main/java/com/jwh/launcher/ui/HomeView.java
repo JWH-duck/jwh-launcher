@@ -2285,25 +2285,20 @@ public class HomeView {
             return;
         }
 
-        // Mod 兼容性预检：缺少前置 / 冲突 / 版本不匹配，有问题弹窗提示解决办法，可取消启动
+        // Mod 兼容性预检：只做记录，不再弹窗打断启动。
+        // 「缺少前置 / 前置版本不匹配 / Mod 冲突」都只是按 jar 元数据做的静态推断，
+        // 多数情况游戏照样能进；真正起不来时退出流程会带上具体条目，无需在启动前拦一道。
         Path modsDir = app.config.gameDirFor(v.id()).resolve("mods");
         List<ModCheck.Issue> modIssues = ModCheck.check(modsDir, v.mcBase(), v.loaderVer(),
                 Runtime.version().feature());
-        if (!modIssues.isEmpty()) {
-            StringBuilder sb = new StringBuilder("检测到 " + modIssues.size() + " 个 Mod 兼容性问题：\n\n");
-            for (ModCheck.Issue it : modIssues) {
-                sb.append("【").append(it.type()).append("】").append(it.modFile()).append("\n")
-                        .append("  ").append(it.message()).append("\n")
-                        .append("  解决办法：").append(it.solution()).append("\n\n");
-            }
-            sb.append("仍要启动吗？（建议先按上面的办法处理后重启）");
-            if (!Ui.confirm("Mod 兼容性检查", sb.toString())) {
-                app.setStatus("已取消启动（存在 Mod 兼容性问题）");
-                return;
-            }
-        }
 
         app.gameLog.clear();
+        if (!modIssues.isEmpty()) {
+            app.gameLog.appendText("[JWH] Mod 兼容性预检：" + modIssues.size() + " 条疑似问题（不阻止启动）\n");
+            for (ModCheck.Issue it : modIssues) {
+                app.gameLog.appendText("  【" + it.type() + "】" + it.modFile() + " — " + it.message() + "\n");
+            }
+        }
         app.setStatus("正在启动 " + v.id());
         launchBtn.setDisable(true);
         // 进游戏就把背景音乐停下，免得和游戏声音撞在一起
