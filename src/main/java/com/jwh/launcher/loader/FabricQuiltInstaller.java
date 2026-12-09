@@ -77,6 +77,10 @@ public class FabricQuiltInstaller {
                 return body;
             } catch (Exception e) {
                 last = e;
+                // 「这个加载器没有为该游戏版本生成 profile」时 meta 直接返回 404，这是正常的
+                // 无适配，不是网络故障（26.4 发布当天 Quilt 尚未跟进就是这种情形）。
+                // 直接回空列表，由 UI 提示改用别的加载器，绝不能把 "HTTP 404 @ <url>" 抛到状态栏。
+                if (isNoAdapt(e)) return "[]";
             }
         }
         if (last != null && p == Platform.QUILT) {
@@ -84,6 +88,12 @@ public class FabricQuiltInstaller {
             throw last;
         }
         return null;
+    }
+
+    /** meta 的 404/410 表示「无此版本适配」，不是网络异常。 */
+    private static boolean isNoAdapt(Throwable e) {
+        String m = e == null ? null : e.getMessage();
+        return m != null && (m.contains("HTTP 404") || m.contains("HTTP 410"));
     }
 
     /** 查询加载器版本列表（按版本号降序）。返回 [{version, stable}]。 */

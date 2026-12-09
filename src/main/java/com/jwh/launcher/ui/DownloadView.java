@@ -592,17 +592,33 @@ public class DownloadView {
                         loaderBox.getItems().add(s[1] == null || s[1].isEmpty() ? s[0] : s[0] + "（" + s[1] + "）");
                     }
                     loaderBox.getSelectionModel().selectFirst();
+                    // 成功拿到（哪怕是空）就清掉上一条错误：切换平台/版本后旧报错不能留在状态栏，
+                    // 否则会出现「界面选的是 Fabric、红字却来自 Quilt」的错位。
+                    if (finalList.isEmpty()) {
+                        app.setStatus(noAdaptHint(plat, mc));
+                    } else {
+                        app.setStatus("");
+                    }
                 });
             } catch (Exception e) {
+                String msg = e.getMessage();
+                boolean noAdapt = msg != null && (msg.contains("HTTP 404") || msg.contains("HTTP 410"));
                 Platform.runLater(() -> {
                     loaderBox.getItems().setAll("默认最新稳定版");
                     loaderBox.getSelectionModel().selectFirst();
-                    app.setStatus("加载器版本列表获取失败：" + e.getMessage() + "（可稍后重试）");
+                    app.setStatus(noAdapt ? noAdaptHint(plat, mc) : "加载器版本列表获取失败，请稍后重试");
                 });
             }
         }, "loader-version-query");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** 「该加载器暂未适配此游戏版本」的可执行提示：不再暴露原始 HTTP 404 与外部地址。 */
+    private static String noAdaptHint(String plat, String mc) {
+        if ("Quilt".equals(plat)) return "Quilt 暂未支持 " + mc + "，可改用 Fabric";
+        if ("Fabric".equals(plat)) return "Fabric 暂未支持 " + mc + "，可改选其他加载器";
+        return plat + " 暂未支持 " + mc;
     }
 
     private Path javaRuntime() {

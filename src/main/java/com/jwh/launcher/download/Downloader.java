@@ -83,7 +83,6 @@ public final class Downloader {
         // 所以所有源都失败后再整轮重试一次，命中可用节点的概率明显提高
         int rounds = hasMirror ? 2 : 1;
         for (int round = 0; round < rounds; round++) {
-        if (round > 0) ArtifactProbe.purgeResidue(target);
         for (int i = 0; i < sources; i++) {
             if (isCancelled(ctl)) {
                 ArtifactProbe.purge(target);
@@ -91,8 +90,9 @@ public final class Downloader {
             }
             if (System.currentTimeMillis() > deadline) break;
             String url = ordered.get(i);
-            // 换源前清残片：不同源的字节不能拼在一起（这正是"长度对、头错位"坏包的来源）
-            if (i > 0) ArtifactProbe.purgeResidue(target);
+            // 换源不再清残片：同一 Modrinth 版本的文件在各源上是同一份字节，单连接遇到 200 会
+            // 从头重写（不会拼接错位），遇到 206 才追加；分段残片按段独立续传。清掉残片的后果是
+            // 每换一次源就把已下的几十 MB 归零，慢速中继上大包永远下不完。
             long sourceDeadline = Math.min(deadline, System.currentTimeMillis() + perSource);
             for (int attempt = 0; attempt < attempts; attempt++) {
                 if (isCancelled(ctl)) {

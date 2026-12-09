@@ -231,6 +231,10 @@ public final class Http {
                 return getTextOnce(url, headers);
             } catch (IOException e) {
                 last = e;
+                // 4xx 是确定性答案（404=没有这个版本/资源，403=无权限），重试只会再拿到同一个 4xx，
+                // 只会让「该加载器无此版本适配」白等 2 秒以上。
+                String m = e.getMessage();
+                if (m != null && m.contains("HTTP 4")) throw e;
                 if (attempt < 2) {
                     try {
                         Thread.sleep(1000);
@@ -474,7 +478,11 @@ public final class Http {
                 + (readTimeoutSec <= 30
                         ? Math.max(15_000L, readTimeoutSec * 2000L)
                         : Math.max(60_000L, readTimeoutSec * 2000L));
-        if (trySegmented(url, target, ctl, readTimeoutSec, deadline)) return true;
+        if (trySegmented(url, target, ctl, readTimeoutSec, deadline) == SEG_OK) return true;
+        // 分段失败（SEG_FAILED）时残片必须留着：4 段各是独立文件、按字节区间顺序写入，
+        // 长度就是该段已下字节数，下一轮从 start+have 续传即可。删掉会让已经下过的几十 MB
+        // 归零——30MB 大包在 100KB/s 的中继上永远到不了终点，表现就是「到 90% 变慢、卡 99%」。
+        if (LAST_SEGMENTED.get()) return false;
         for (int attempt = 0; attempt < 3; attempt++) {
             if (System.currentTimeMillis() > deadline) return false;
             LAST_STATUS.set(0);
@@ -521,8 +529,16 @@ public final class Http {
     private static final int SEGMENTS = 4;
     private static final long SEGMENT_MIN = 1_000_000L; // 1MB 以上才分段
 
-    /** 4 段并行分段下载；返回 false 表示不可行/失败，调用方回退单连接。 */
-    private static boolean trySegmented(String url, Path target, DownloadControl ctl, int readTimeoutSec, long deadline) {
+    private static final int SEG_OK = 2;      // 分段完成
+    private static final int SEG_USABLE = 1;  // 不可分段（无 Range / 太小 / 前置探测失败）→ 回退单连接
+    private static final int SEG_FAILED = 0;  // 支持分段但本轮没下完 → 保留残片，下一轮续传，不回退单连接
+
+    /** 上一次 trySegmented 是否已判定「这个源支持分段」：决定失败后能否回退单连接。 */
+    private static final ThreadLocal<Boolean> LAST_SEGMENTED = ThreadLocal.withInitial(() -> false);
+
+    /** 4 段并行分段下载；返回值见 SEG_*。 */
+    private static int trySegmented(String url, Path target, DownloadControl ctl, int readTimeoutSec, long deadline) {
+        LAST_SEGMENTED.set(false);
         try {
             HttpRequest head = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(25))
@@ -530,10 +546,11 @@ public final class Http {
                     .method("HEAD", HttpRequest.BodyPublishers.noBody())
                     .build();
             HttpResponse<Void> hr = clientFor(url).send(head, HttpResponse.BodyHandlers.discarding());
-            if (hr.statusCode() != 200) return false;
-            if (!"bytes".equalsIgnoreCase(hr.headers().firstValue("Accept-Ranges").orElse(""))) return false;
+            if (hr.statusCode() != 200) return SEG_USABLE;
+            if (!"bytes".equalsIgnoreCase(hr.headers().firstValue("Accept-Ranges").orElse(""))) return SEG_USABLE;
             long total = hr.headers().firstValueAsLong("Content-Length").orElse(-1);
-            if (total < SEGMENT_MIN) return false;
+            if (total < SEGMENT_MIN) return SEG_USABLE;
+            LAST_SEGMENTED.set(true);
             Path dir = target.getParent();
             if (dir != null) Files.createDirectories(dir);
             // 不再「大小相同即视为已完成」：坏包总长度也是对的（拼接错位的产物），
@@ -553,27 +570,54 @@ public final class Http {
             boolean allOk = true;
             for (var f : futures) {
                 try {
-                    if (!f.get()) allOk = false;
+                    // 整体受同一个 deadline 约束：4 段并行，串行等待时也不能把预算翻四倍
+                    long left = deadline - System.currentTimeMillis();
+                    if (left <= 0) {
+                        allOk = false;
+                        f.cancel(true);
+                        continue;
+                    }
+                    if (!f.get(left, java.util.concurrent.TimeUnit.MILLISECONDS)) allOk = false;
                 } catch (Exception e) {
                     allOk = false;
                 }
             }
             pool.shutdown();
             if (!allOk) {
-                // 各段进度不连续，顺序拼接必然错位（会产出「长度对、内容错」的文件），
-                // 因此不能保留残片，直接丢弃后由单流从头下载。
+                // 残片按段独立、从各自起点顺序写入，长度即该段已下字节，下一轮从 start+have 续传，
+                // 拼接一致性由合并前的逐段长度校验兜底。这里绝不能删残片（删掉=进度归零）。
+                long segBytes = 0;
                 for (Path p : parts) {
                     try {
-                        Files.deleteIfExists(p);
+                        segBytes += Files.exists(p) ? Files.size(p) : 0;
                     } catch (Exception ignore) {
                     }
                 }
-                return false;
+                if (segBytes == 0) {
+                    // HEAD 声称支持 Range 但实际一段都没下下来（源对 GET+Range 回 200 全量）：
+                    // 分段这条路对这个源不通，清掉空残片，回退单连接。
+                    for (Path p : parts) {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (Exception ignore) {
+                        }
+                    }
+                    return SEG_USABLE;
+                }
+                return SEG_FAILED;
             }
-            // 合并前校验每段完整性：未下完的段保留续传，不合并
+            // 合并前校验每段完整性：段长与 HEAD 声明不符说明数据不可信，此时才丢弃残片
             for (int i = 0; i < SEGMENTS; i++) {
                 long expect = Math.min(total, (i + 1) * seg) - i * seg;
-                if (Files.size(parts.get(i)) != expect) return false;
+                if (Files.size(parts.get(i)) != expect) {
+                    for (Path p : parts) {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (Exception ignore) {
+                        }
+                    }
+                    return SEG_USABLE;
+                }
             }
             Path tmp = target.resolveSibling(target.getFileName() + ".part");
             Files.deleteIfExists(tmp);
@@ -585,12 +629,13 @@ public final class Http {
             for (Path p : parts) Files.deleteIfExists(p);
             if (Files.size(tmp) != total) {
                 Files.deleteIfExists(tmp);
-                return false;
+                return SEG_USABLE;
             }
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            return true;
+            return SEG_OK;
         } catch (Exception e) {
-            return false;
+            // HEAD 阶段/建目录失败：没有可利用的残片，允许调用方回退单连接
+            return LAST_SEGMENTED.get() ? SEG_FAILED : SEG_USABLE;
         }
     }
 
@@ -615,9 +660,12 @@ public final class Http {
                     .build();
             CompletableFuture<HttpResponse<Long>> fut = DL_CLIENT.sendAsync(req,
                     appendFileHandler(part, ctl, false)); // 分段必须 206，200 全量视为失败
-            long remain = Math.min(
-                    readTimeoutSec <= 30 ? Math.max(10_000L, readTimeoutSec * 1000L) : 60_000L,
-                    Math.max(5_000, deadline - System.currentTimeMillis()));
+            // 大文件的分段可用整个剩余预算（4 段并发、每段只负责 1/4），不再把每段卡在 60s：
+            // 中继单连接约 120KB/s 时，7.5MB 一段要 60s 以上，卡 60s 会让每轮都失败、残片反复作废。
+            long left = Math.max(5_000, deadline - System.currentTimeMillis());
+            long remain = readTimeoutSec <= 30
+                    ? Math.min(Math.max(10_000L, readTimeoutSec * 1000L), left)
+                    : left;
             try {
                 fut.get(remain, java.util.concurrent.TimeUnit.MILLISECONDS);
                 return true; // handler 已完成长度校验；完整段校验由合并时统一做
