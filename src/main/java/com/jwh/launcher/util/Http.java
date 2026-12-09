@@ -166,23 +166,40 @@ public final class Http {
      * java -jar 直接报 Invalid or corrupt jarfile）。分段残片无法安全复用，一律丢弃。
      */
     private static void discardSegmentParts(Path target) {
-        String n = target.getFileName().toString();
-        for (int i = 0; i < 8; i++) {
+        for (Path p : segmentParts(target)) {
             try {
-                Files.deleteIfExists(target.resolveSibling(n + ".seg" + i));
+                Files.deleteIfExists(p);
             } catch (Exception ignore) {
                 // 清理失败不阻断下载
             }
         }
     }
 
+    /** 该目标文件的所有分段残片（块数由大小决定，不再固定 0~7）。 */
+    private static List<Path> segmentParts(Path target) {
+        List<Path> out = new java.util.ArrayList<>();
+        Path dir = target.getParent();
+        if (dir == null || !Files.isDirectory(dir)) return out;
+        String prefix = target.getFileName().toString() + ".seg";
+        try (var s = Files.list(dir)) {
+            s.filter(p -> {
+                String fn = p.getFileName().toString();
+                if (!fn.startsWith(prefix)) return false;
+                String rest = fn.substring(prefix.length());
+                if (rest.isEmpty()) return false;
+                for (int i = 0; i < rest.length(); i++) {
+                    if (!Character.isDigit(rest.charAt(i))) return false;
+                }
+                return true;
+            }).forEach(out::add);
+        } catch (Exception ignore) {
+        }
+        return out;
+    }
+
     /** 是否存在分段残片（有残片说明 .part 可能被污染，不能当续传前缀用）。 */
     private static boolean hasSegmentResidue(Path target) {
-        String n = target.getFileName().toString();
-        for (int i = 0; i < 8; i++) {
-            if (Files.exists(target.resolveSibling(n + ".seg" + i))) return true;
-        }
-        return false;
+        return !segmentParts(target).isEmpty();
     }
 
     private Http() {
@@ -478,9 +495,26 @@ public final class Http {
                 + (readTimeoutSec <= 30
                         ? Math.max(15_000L, readTimeoutSec * 2000L)
                         : Math.max(60_000L, readTimeoutSec * 2000L));
+        // 先测速再决定策略：CDN 对单 IP 的并发连接有惩罚，快链路拆段只会更慢。
+        // 1MB 探测在 2MB/s 时约 0.5 秒，慢链路最多占 3 秒，比「先拆段跑 70 秒再发现方向错了」划算。
+        if (cancelled(ctl)) return false;
+        // 只对「大文件」调用测速（小文件用短读超时，直接走原路径，不额外发探测请求）
+        Probe pr = readTimeoutSec > 30 ? probe(url, target, deadline) : new Probe(0, 0, false);
+        if (pr.whole) return true;
+        if (pr.bps >= FAST_LINK_BPS) {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (System.currentTimeMillis() > deadline) return false;
+                LAST_STATUS.set(0);
+                if (downloadOnce(url, target, ctl, readTimeoutSec, deadline)) return true;
+                if (cancelled(ctl)) return false;
+                int sc = LAST_STATUS.get();
+                if (sc >= 400 && sc < 500 && sc != 416) return false;
+            }
+            return false;
+        }
         if (trySegmented(url, target, ctl, readTimeoutSec, deadline) == SEG_OK) return true;
-        // 分段失败（SEG_FAILED）时残片必须留着：4 段各是独立文件、按字节区间顺序写入，
-        // 长度就是该段已下字节数，下一轮从 start+have 续传即可。删掉会让已经下过的几十 MB
+        // 分段失败（SEG_FAILED）时残片必须留着：各块是独立文件、按字节区间顺序写入，
+        // 长度就是该块已下字节数，下一轮从 start+have 续传即可。删掉会让已经下过的几十 MB
         // 归零——30MB 大包在 100KB/s 的中继上永远到不了终点，表现就是「到 90% 变慢、卡 99%」。
         if (LAST_SEGMENTED.get()) return false;
         for (int attempt = 0; attempt < 3; attempt++) {
@@ -526,8 +560,103 @@ public final class Http {
 
     /** 最近一次响应状态码（按线程隔离）：供 download() 区分「这个源没这个文件」与「传输被打断」。 */
     private static final ThreadLocal<Integer> LAST_STATUS = ThreadLocal.withInitial(() -> 0);
-    private static final int SEGMENTS = 4;
+    /** 同时在飞的块数：单连接被运营商/CF 限在 600~700KB/s，多连接才能把链路吃满。 */
+    private static final int SEG_THREADS = 8;
+    /** 每块最小 2MB：块太小会让请求数暴涨，块太大又会回到「最后一块独占尾部」的老问题。 */
+    private static final long SEG_BLOCK_MIN = 2L << 20;
+    /** 大文件按「目标块数」切：500MB 包切成 32 块（约 16MB/块），避免生成上百个分片文件。 */
+    private static final int SEG_BLOCK_TARGET = 32;
     private static final long SEGMENT_MIN = 1_000_000L; // 1MB 以上才分段
+    /**
+     * 全局分段连接上限。整合包一次下多个文件时（文件级线程 × 每文件 8 块）会出现几十条连接，
+     * 相互抢带宽、还会触发对端公平限速，反而比少连接更慢；这里统一压到 16 条在飞。
+     */
+    private static final java.util.concurrent.Semaphore SEG_SLOTS =
+            new java.util.concurrent.Semaphore(16);
+
+    /**
+     * 单连接「够快」的判定线（字节/秒）。实测同一时段同一个 30MB 包经 Cloudflare 中继：
+     * 单请求连续下载 2.0MB/s，8 条 Range 并发反而只有 0.39MB/s（CDN 对单 IP 的并发连接有惩罚），
+     * 15 条 2MB 串行请求 0.92MB/s（每次请求都要重新走边缘节点）。
+     * 所以链路够快时必须走单连接一条流，只有单连接被限到爬行速度才值得拆段。
+     */
+    private static final double FAST_LINK_BPS = 300.0 * 1024;
+
+    /**
+     * 链路测速：只下前 1MB 并计时（最多等 3 秒，慢了就掐断）。
+     * 顺带把探测到的字节留给后续：整个对象不足 1MB 说明已经下完，1MB 前缀则直接交给单连接续传，
+     * 不重复下载。
+     */
+    private static final class Probe {
+        final double bps;
+        final long bytes;
+        /** 整个文件已经在探测阶段下完。 */
+        final boolean whole;
+
+        Probe(double bps, long bytes, boolean whole) {
+            this.bps = bps;
+            this.bytes = bytes;
+            this.whole = whole;
+        }
+    }
+
+    private static Probe probe(String url, Path target, long deadline) {
+        Path probeFile = target.resolveSibling(target.getFileName() + ".probe");
+        Path part = target.resolveSibling(target.getFileName() + ".part");
+        CancelFlag flag = new CancelFlag();
+        boolean finished = false;
+        long t0 = System.currentTimeMillis();
+        try {
+            Files.deleteIfExists(probeFile);
+            Path dir = target.getParent();
+            if (dir != null) Files.createDirectories(dir);
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(12))
+                    .header("User-Agent", UA)
+                    .header("Range", "bytes=0-1048575")
+                    .GET()
+                    .build();
+            CompletableFuture<HttpResponse<Long>> fut =
+                    DL_CLIENT.sendAsync(req, appendFileHandler(probeFile, flag, false));
+            long window = Math.min(3_000L, Math.max(800L, deadline - t0));
+            try {
+                fut.get(window, java.util.concurrent.TimeUnit.MILLISECONDS);
+                finished = true;
+            } catch (java.util.concurrent.TimeoutException te) {
+                flag.cancel();
+                fut.cancel(true);
+            }
+        } catch (Exception ignore) {
+            // 探测失败（源不支持 Range/网络错误）：当作未知，交给分段逻辑自己判断
+        }
+        long ms = Math.max(1L, System.currentTimeMillis() - t0);
+        long bytes = 0;
+        try {
+            if (Files.exists(probeFile)) bytes = Files.size(probeFile);
+        } catch (Exception ignore) {
+        }
+        double bps = bytes * 1000.0 / ms;
+        try {
+            // 响应读完且不足 1MB：整个对象就是这么大，探测结果直接就是成品
+            if (finished && bytes > 0 && bytes < 1_048_576L) {
+                Files.move(probeFile, target, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+                return new Probe(bps, bytes, true);
+            }
+            // 只是前缀：留给后面的单连接续传，避免从头再下一遍
+            if (bytes > 0) {
+                Files.move(probeFile, part, StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                Files.deleteIfExists(probeFile);
+            }
+        } catch (Exception ignore) {
+            try {
+                Files.deleteIfExists(probeFile);
+            } catch (Exception ignored) {
+            }
+        }
+        return new Probe(bps, bytes, false);
+    }
 
     private static final int SEG_OK = 2;      // 分段完成
     private static final int SEG_USABLE = 1;  // 不可分段（无 Range / 太小 / 前置探测失败）→ 回退单连接
@@ -555,46 +684,78 @@ public final class Http {
             if (dir != null) Files.createDirectories(dir);
             // 不再「大小相同即视为已完成」：坏包总长度也是对的（拼接错位的产物），
             // 旧短路会让这类文件永远跳过校验、永远被复用。
-            long seg = (total + SEGMENTS - 1) / SEGMENTS;
+            // 块划分：固定 4 段时最后一段独占 25% 数据，且往往正是最慢那条连接，
+            // 进度到 75% 之后只剩一条流在跑，体感就是「90% 以后特别慢」。
+            // 改成 2MB 小块 + 8 路工作队列（谁先下完谁领下一块），慢连接只影响自己那块。
+            long block = Math.max(SEG_BLOCK_MIN, (total + SEG_BLOCK_TARGET - 1) / SEG_BLOCK_TARGET);
+            int n = (int) ((total + block - 1) / block);
+            String name = target.getFileName().toString();
             List<Path> parts = new java.util.ArrayList<>();
-            List<java.util.concurrent.Future<Boolean>> futures = new java.util.ArrayList<>();
-            java.util.concurrent.ExecutorService pool =
-                    java.util.concurrent.Executors.newFixedThreadPool(SEGMENTS);
-            for (int i = 0; i < SEGMENTS; i++) {
-                final long start = i * seg;
-                final long end = Math.min(total - 1, start + seg - 1);
-                final Path part = target.resolveSibling(target.getFileName() + ".seg" + i);
-                parts.add(part);
-                futures.add(pool.submit(() -> downloadSegment(url, part, start, end, ctl, readTimeoutSec, deadline)));
+            long[] starts = new long[n];
+            long[] ends = new long[n];
+            for (int i = 0; i < n; i++) {
+                starts[i] = (long) i * block;
+                ends[i] = Math.min(total - 1, starts[i] + block - 1);
+                parts.add(target.resolveSibling(name + ".seg" + i));
             }
-            boolean allOk = true;
-            for (var f : futures) {
-                try {
-                    // 整体受同一个 deadline 约束：4 段并行，串行等待时也不能把预算翻四倍
-                    long left = deadline - System.currentTimeMillis();
-                    if (left <= 0) {
-                        allOk = false;
-                        f.cancel(true);
-                        continue;
-                    }
-                    if (!f.get(left, java.util.concurrent.TimeUnit.MILLISECONDS)) allOk = false;
-                } catch (Exception e) {
-                    allOk = false;
+            DownloadControl segCtl = ctl == null ? null : new DownloadControl() {
+                @Override
+                public boolean isCancelled() {
+                    return ctl.isCancelled();
                 }
+
+                @Override
+                public void onBytes(long bytes) {
+                    // 多块并发各写各的分片文件，单块字节数对整体进度没有意义（进度按分片总大小统计）
+                }
+            };
+            int threads = Math.min(SEG_THREADS, n);
+            java.util.concurrent.ExecutorService pool =
+                    java.util.concurrent.Executors.newFixedThreadPool(threads);
+            java.util.concurrent.atomic.AtomicInteger cursor = new java.util.concurrent.atomic.AtomicInteger(0);
+            for (int w = 0; w < threads; w++) {
+                pool.submit(() -> {
+                    while (!cancelled(segCtl) && System.currentTimeMillis() < deadline) {
+                        int idx = cursor.getAndIncrement();
+                        if (idx >= n) return;
+                        int i = idx;
+                        // 全局 16 条在飞：多文件同时下载时排队领连接，而不是把链路挤爆
+                        while (true) {
+                            try {
+                                if (SEG_SLOTS.tryAcquire(500, java.util.concurrent.TimeUnit.MILLISECONDS)) break;
+                            } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                                return;
+                            }
+                            if (cancelled(segCtl) || System.currentTimeMillis() >= deadline) return;
+                        }
+                        try {
+                            downloadSegment(url, parts.get(i), starts[i], ends[i], segCtl, readTimeoutSec, deadline);
+                        } finally {
+                            SEG_SLOTS.release();
+                        }
+                    }
+                });
             }
             pool.shutdown();
+            long wait = Math.max(1_000L, deadline - System.currentTimeMillis());
+            try {
+                pool.awaitTermination(wait, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            pool.shutdownNow();
+            long segBytes = 0;
+            boolean allOk = true;
+            for (int i = 0; i < n; i++) {
+                long expect = ends[i] - starts[i] + 1;
+                long have = Files.exists(parts.get(i)) ? Files.size(parts.get(i)) : 0;
+                segBytes += have;
+                if (have != expect) allOk = false;
+            }
             if (!allOk) {
-                // 残片按段独立、从各自起点顺序写入，长度即该段已下字节，下一轮从 start+have 续传，
-                // 拼接一致性由合并前的逐段长度校验兜底。这里绝不能删残片（删掉=进度归零）。
-                long segBytes = 0;
-                for (Path p : parts) {
-                    try {
-                        segBytes += Files.exists(p) ? Files.size(p) : 0;
-                    } catch (Exception ignore) {
-                    }
-                }
                 if (segBytes == 0) {
-                    // HEAD 声称支持 Range 但实际一段都没下下来（源对 GET+Range 回 200 全量）：
+                    // HEAD 声称支持 Range 但一段都没下下来（源对 GET+Range 回 200 全量）：
                     // 分段这条路对这个源不通，清掉空残片，回退单连接。
                     for (Path p : parts) {
                         try {
@@ -604,22 +765,11 @@ public final class Http {
                     }
                     return SEG_USABLE;
                 }
+                // 残片按块独立、从各自起点顺序写入，长度即该块已下字节，下一轮从 start+have 续传，
+                // 拼接一致性由合并前的逐块长度校验兜底。这里绝不能删残片（删掉=进度归零）。
                 return SEG_FAILED;
             }
-            // 合并前校验每段完整性：段长与 HEAD 声明不符说明数据不可信，此时才丢弃残片
-            for (int i = 0; i < SEGMENTS; i++) {
-                long expect = Math.min(total, (i + 1) * seg) - i * seg;
-                if (Files.size(parts.get(i)) != expect) {
-                    for (Path p : parts) {
-                        try {
-                            Files.deleteIfExists(p);
-                        } catch (Exception ignore) {
-                        }
-                    }
-                    return SEG_USABLE;
-                }
-            }
-            Path tmp = target.resolveSibling(target.getFileName() + ".part");
+            Path tmp = target.resolveSibling(name + ".part");
             Files.deleteIfExists(tmp);
             try (var out = Files.newOutputStream(tmp)) {
                 for (Path p : parts) {

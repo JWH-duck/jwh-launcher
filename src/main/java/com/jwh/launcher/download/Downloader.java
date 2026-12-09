@@ -133,6 +133,14 @@ public final class Downloader {
                     SourceRouter.fail(url, ms, "io");
                     DownloadLog.io(tag, url, ms);
                 }
+                // 慢源让位：一条连接被运营商/CF 限到 150KB/s 以下时，磨到预算耗尽也只是
+                // 「能下完但极慢」。跑满 20 秒仍达不到这个速率、且后面还有别的源没试，
+                // 就保留残片换源（分块残片按字节区间独立，换源可续，不会归零）。
+                double kbps = (after - before) * 1000.0 / Math.max(1, ms) / 1024.0;
+                if ((after - before) > 0 && ms >= 20_000L && kbps < 150.0 && i + 1 < sources) {
+                    DownloadLog.io(tag, url, ms);
+                    break;
+                }
                 // 12 秒内就失败且一字节未进的源基本都是 404/403/TCP 连不上这类硬失败，
                 // 同一源再试一次只是白等，直接换源
                 if (ms < 12000L && after <= before) break;

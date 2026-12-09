@@ -427,8 +427,8 @@ public class DownloadView {
             progress.accept("准备下载…");
             try {
                 if (!installed) {
-                    // 阶段1 游戏文件下载：占整体 0~90%（字节整体进度优先，总字节未知时按文件数）
-                    setOverallStage(0.0, 0.9);
+                    // 阶段1 游戏文件下载：占整体 0~75%（字节整体进度优先，总字节未知时按文件数）
+                    setOverallStage(0.0, 0.75);
                     inst.install(v.id(), v.url(), new GameInstaller.InstallListener() {
                         @Override
                         public void onProgress(String step, int done, int total) {
@@ -448,7 +448,7 @@ public class DownloadView {
                 if (withLoader && !inst.isCancelled()) {
                     progress.accept("正在安装 " + plat + " 加载器…");
                     // 阶段2 加载器安装：补装加载器占整体 0~100%；融合下载占 90~100%（不回退）
-                    setOverallStage(installed ? 0.0 : 0.9, installed ? 1.0 : 0.1);
+                    setOverallStage(installed ? 0.0 : 0.75, installed ? 1.0 : 0.25);
                     installLoaderInternal(plat, v.id(), loaderVersion, progress);
                 }
             } catch (Exception ex) {
@@ -521,11 +521,23 @@ public class DownloadView {
         if ("Fabric".equals(plat) || "Quilt".equals(plat)) {
             FabricQuiltInstaller.Platform p = "Fabric".equals(plat)
                     ? FabricQuiltInstaller.Platform.FABRIC : FabricQuiltInstaller.Platform.QUILT;
-            new FabricQuiltInstaller(app.config).install(p, mc, loaderVersion, (step, done, total) -> {
-                overallStepLabel = step;
-                progress.accept(step);
-                updateRealProgress(done, total);
-            });
+            new FabricQuiltInstaller(app.config).install(p, mc, loaderVersion,
+                    new com.jwh.launcher.game.GameInstaller.InstallListener() {
+                        @Override
+                        public void onProgress(String step, int done, int total) {
+                            overallStepLabel = step;
+                            progress.accept(step);
+                            updateRealProgress(done, total);
+                        }
+
+                        // 加载器阶段内部补齐原版主程序/依赖库/素材时，用真实字节推进整体进度，
+                        // 否则这里只会停在阶段起点（旧版就是画面钉在 90% 不动）
+                        @Override
+                        public void onBytes(String step, long done, long total) {
+                            overallStepLabel = step;
+                            updateOverallBytes(done, total);
+                        }
+                    });
         } else {
             ForgeInstaller.Platform p = "Forge".equals(plat)
                     ? ForgeInstaller.Platform.FORGE : ForgeInstaller.Platform.NEOFORGE;
@@ -533,10 +545,19 @@ public class DownloadView {
                 throw new IllegalStateException(mc + " 没有 NeoForge 适配（NeoForge 自 1.20.2 起），请改用 Forge / Fabric / Quilt");
             }
             new ForgeInstaller(app.config).install(p, mc, loaderVersion, javaRuntime(), line -> progress.accept(line),
-                    (step, done, total) -> {
-                        overallStepLabel = step;
-                        progress.accept(step);
-                        updateRealProgress(done, total);
+                    new com.jwh.launcher.game.GameInstaller.InstallListener() {
+                        @Override
+                        public void onProgress(String step, int done, int total) {
+                            overallStepLabel = step;
+                            progress.accept(step);
+                            updateRealProgress(done, total);
+                        }
+
+                        @Override
+                        public void onBytes(String step, long done, long total) {
+                            overallStepLabel = step;
+                            updateOverallBytes(done, total);
+                        }
                     });
         }
     }
