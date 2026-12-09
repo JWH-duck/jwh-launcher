@@ -81,9 +81,17 @@ public class PackInstaller {
 
     /** 解压到独立临时目录（调用方负责删除）。zip / 7z / rar 统一走 {@link com.jwh.launcher.util.Archive}。 */
     private Path unpack(Path packFile) throws Exception {
+        return unpack(packFile, null);
+    }
+
+    /** 同上，并按压缩包条目回报解压进度（220 MB 级大包解压要几十秒，没有进度条玩家会以为卡死）。 */
+    private Path unpack(Path packFile, ModpackInstaller.Listener l) throws Exception {
         Path tmp = Files.createTempDirectory("jwh-pack-");
         try {
-            com.jwh.launcher.util.Archive.extract(packFile, tmp);
+            if (l != null) l.onProgress("解压整合包", 0, 0);
+            com.jwh.launcher.util.Archive.extract(packFile, tmp, (done, total) -> {
+                if (l != null) l.onProgress("解压整合包 " + done + "/" + Math.max(total, 1), done, Math.max(total, 1));
+            });
         } catch (Exception e) {
             com.jwh.launcher.util.ModpackImporter.deleteRecursively(tmp);
             throw e;
@@ -124,19 +132,25 @@ public class PackInstaller {
         return id;
     }
 
-    /** 复制目录树（src 不存在时静默跳过）。 */
+    /** 复制目录树（src 不存在时静默跳过）。先数文件再逐个复制，进度条才有真实分母。 */
     private static void copyTree(Path src, Path dst, ModpackInstaller.Listener l) throws IOException {
         if (src == null || !Files.isDirectory(src)) return;
-        int[] n = {0};
+        List<Path> files;
         try (var s = Files.walk(src)) {
-            for (Path p : s.toList()) {
-                if (Files.isDirectory(p)) continue;
-                Path rel = src.relativize(p);
-                Path out = dst.resolve(rel.toString()).normalize();
-                if (!out.startsWith(dst)) continue;
-                Files.createDirectories(out.getParent());
-                Files.copy(p, out, StandardCopyOption.REPLACE_EXISTING);
-                if (l != null && (++n[0] % 50 == 0)) l.onProgress("释放整合包文件 " + n[0], n[0], n[0] + 1);
+            files = s.filter(Files::isRegularFile).toList();
+        }
+        int total = files.size();
+        int n = 0;
+        for (Path p : files) {
+            Path rel = src.relativize(p);
+            Path out = dst.resolve(rel.toString()).normalize();
+            if (!out.startsWith(dst)) continue;
+            Files.createDirectories(out.getParent());
+            Files.copy(p, out, StandardCopyOption.REPLACE_EXISTING);
+            n++;
+            // 每 20 个报一次，几万个小文件也不会把回调刷爆
+            if (l != null && (n % 20 == 0 || n == total)) {
+                l.onProgress("释放整合包文件 " + n + "/" + total, n, Math.max(total, 1));
             }
         }
     }
@@ -183,7 +197,7 @@ public class PackInstaller {
      */
     private String installCurseForge(Path packFile, String basePrefix,
                                      ModpackInstaller.Listener l) throws Exception {
-        Path tmp = unpack(packFile);
+        Path tmp = unpack(packFile, l);
         try {
             Path root = packRoot(tmp, basePrefix);
             Path mfFile = root.resolve("manifest.json");
@@ -365,7 +379,7 @@ public class PackInstaller {
     // ---------- MultiMC / Prism（mmc-pack.json） ----------
 
     private String installMmc(Path packFile, String basePrefix, ModpackInstaller.Listener l) throws Exception {
-        Path tmp = unpack(packFile);
+        Path tmp = unpack(packFile, l);
         try {
             Path root = packRoot(tmp, basePrefix);
             Path mfFile = root.resolve("mmc-pack.json");
@@ -482,7 +496,7 @@ public class PackInstaller {
 
     private String installManifestPack(Path packFile, String basePrefix,
                                        ModpackInstaller.Listener l, String manifestName) throws Exception {
-        Path tmp = unpack(packFile);
+        Path tmp = unpack(packFile, l);
         try {
             Path root = packRoot(tmp, basePrefix);
             Path mfFile = root.resolve(manifestName);
@@ -537,7 +551,7 @@ public class PackInstaller {
     // ---------- MCBBS（mcbbs.packmeta / 带 addons 的 manifest.json） ----------
 
     private String installMcbbs(Path packFile, String basePrefix, ModpackInstaller.Listener l) throws Exception {
-        Path tmp = unpack(packFile);
+        Path tmp = unpack(packFile, l);
         try {
             Path root = packRoot(tmp, basePrefix);
             JSONObject meta = packMeta(root);
@@ -611,7 +625,7 @@ public class PackInstaller {
     // ---------- 带启动器的包（内层还有 modpack.zip / modpack.mrpack） ----------
 
     private String installBundle(Path packFile, String basePrefix, ModpackInstaller.Listener l) throws Exception {
-        Path tmp = unpack(packFile);
+        Path tmp = unpack(packFile, l);
         try {
             Path root = packRoot(tmp, basePrefix);
             Path inner = root.resolve("modpack.zip");
@@ -636,7 +650,7 @@ public class PackInstaller {
      * 包内 libraries 合并到全局库，根级 mods / config / saves 补进实例。
      */
     private String installCompress(Path packFile, String basePrefix, ModpackInstaller.Listener l) throws Exception {
-        Path tmp = unpack(packFile);
+        Path tmp = unpack(packFile, l);
         try {
             Path root = packRoot(tmp, basePrefix);
             VerDir vd = findVersionDir(root);

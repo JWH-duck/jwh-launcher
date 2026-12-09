@@ -136,6 +136,15 @@ public final class Archive {
 
     /** 解压整个包到目标目录（带路径穿越防护）；传目录则整体复制过去。 */
     public static void extract(Path file, Path target) throws IOException {
+        extract(file, target, null);
+    }
+
+    /**
+     * 同上，并按条目回报进度：progress.accept(已完成条目数, 总条目数)。
+     * 7z / rar 走外部解压组件时拿不到逐条进度，只在开始时回 0/total、结束时回 total/total。
+     */
+    public static void extract(Path file, Path target,
+                               java.util.function.BiConsumer<Integer, Integer> progress) throws IOException {
         List<String> names = list(file);
         for (String n : names) {
             if (n.startsWith("/") || n.contains("../") || n.equals("..")) {
@@ -143,25 +152,30 @@ public final class Archive {
             }
         }
         Files.createDirectories(target);
+        int total = names.size();
         if (Files.isDirectory(file)) {
+            int done = 0;
             for (String n : names) {
                 Path src = file.resolve(n).normalize();
                 Path out = target.resolve(n).normalize();
                 if (!out.startsWith(target)) throw new IOException("整合包内含非法路径条目：" + n);
                 Files.createDirectories(out.getParent());
                 Files.copy(src, out, StandardCopyOption.REPLACE_EXISTING);
+                if (progress != null) progress.accept(++done, total);
             }
             return;
         }
         if (isZip(file)) {
             try {
-                extractZip(file, target);
+                extractZip(file, target, progress);
                 return;
             } catch (IOException ignored) {
                 // 同上：JDK 解不了的 zip 交给 bsdtar
             }
         }
+        if (progress != null && total > 0) progress.accept(0, total);
         tarExtract(file, target);
+        if (progress != null && total > 0) progress.accept(total, total);
     }
 
     private static void tarExtract(Path file, Path target) throws IOException {
@@ -192,9 +206,12 @@ public final class Archive {
         }
     }
 
-    private static void extractZip(Path file, Path target) throws IOException {
+    private static void extractZip(Path file, Path target,
+                                   java.util.function.BiConsumer<Integer, Integer> progress) throws IOException {
         try (ZipFile zf = new ZipFile(file.toFile())) {
             Enumeration<? extends ZipEntry> en = zf.entries();
+            int total = zf.size();
+            int done = 0;
             while (en.hasMoreElements()) {
                 ZipEntry e = en.nextElement();
                 String n = e.getName().replace('\\', '/');
@@ -208,6 +225,7 @@ public final class Archive {
                         Files.copy(in, out, StandardCopyOption.REPLACE_EXISTING);
                     }
                 }
+                if (progress != null) progress.accept(++done, total);
             }
         }
     }

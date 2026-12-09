@@ -336,6 +336,14 @@ public class LauncherApp extends Application {
     /** 顶栏右上角的内置音乐播放器（全页面共用一份，切页不中断播放）。 */
     private com.jwh.launcher.ui.MusicBar musicBar;
 
+    /** 拖入整合包导入中标志：同一时间只允许一个包在装，避免拖两次互相踩目录。 */
+    private volatile boolean packImporting;
+    /** 当前导入进度对话框；导入结束、失败或取消时由 {@link #closePackProgress()} 关闭。 */
+    private Ui.ProgressHandle packProgress;
+    /** 导入总进度折算器：把安装器各阶段折算成一条总进度。 */
+    private final com.jwh.launcher.ui.PackProgress packProgressModel =
+            new com.jwh.launcher.ui.PackProgress();
+
     /** 顶栏音乐播放器（可能尚未构建，调用方自行判空）。 */
     public com.jwh.launcher.ui.MusicBar musicBar() {
         return musicBar;
@@ -1078,18 +1086,40 @@ public class LauncherApp extends Application {
         return false;
     }
 
-    /** 拖入整合包：先按包内清单判型（不看后缀），再走对应的完整安装流程。 */
+    /** 拖入整合包：先按包内清单判型（不看后缀），再走对应的完整安装流程。全程带进度条。 */
     private void importModpack(java.io.File packFile) {
-        // 7z / rar 判型要走外部解压组件读条目，大包可能耗时几秒，放后台线程避免冻结界面
+        if (packImporting) {
+            showToast("已有整合包正在导入，等它装完再拖下一个。");
+            return;
+        }
+        packImporting = true;
+        packProgressModel.reset();
+        // 拖入即给反馈：判型要走外部解压组件读条目，大包可能耗时几秒，先开不确定进度条
+        Ui.ProgressHandle ph = Ui.progressDialog("导入整合包", "正在识别整合包…", true);
+        ph.setProgress(Double.NaN);
+        packProgress = ph;
         setStatus("正在识别整合包…");
         Ui.async2(() -> ModpackImporter.detect(packFile.toPath()),
                 det -> onPackDetected(packFile, det),
-                ex -> Ui.error("导入整合包失败", new RuntimeException(
-                        "压缩包读取失败，可能已损坏。" + (ex.getMessage() == null ? "" : ex.getMessage()))));
+                ex -> {
+                    packImporting = false;
+                    closePackProgress();
+                    Ui.error("导入整合包失败", new RuntimeException(
+                            "压缩包读取失败，可能已损坏。" + (ex.getMessage() == null ? "" : ex.getMessage())));
+                });
+    }
+
+    /** 关闭导入进度窗（后台线程也可能调用，Ui.ProgressHandle 内部已切回 FX 线程）。 */
+    private void closePackProgress() {
+        Ui.ProgressHandle ph = packProgress;
+        packProgress = null;
+        if (ph != null) ph.close();
     }
 
     private void onPackDetected(java.io.File packFile, ModpackImporter.Detection det) {
         if (!det.known()) {
+            packImporting = false;
+            closePackProgress();
             Ui.error("导入整合包失败", new RuntimeException("无法识别这个压缩包的结构。\n"
                     + ModpackImporter.explainUnknown(packFile.toPath()) + "\n\n"
                     + "支持 CurseForge / Modrinth / HMCL / MultiMC(Prism) / MCBBS / 带启动器的包 / .minecraft 客户端包，"
@@ -1106,22 +1136,73 @@ public class LauncherApp extends Application {
             case COMPRESS -> ".minecraft 客户端包";
             default -> "整合包";
         };
+        // 模态确认弹窗与进度窗不能并行，先收掉识别进度窗
+        closePackProgress();
         boolean go = Ui.confirm("导入整合包", "检测到 " + label + "：\n" + packFile.getName()
                 + "\n\n是否导入？\n将创建独立实例，自动安装所需游戏与加载器并释放全部内容。");
-        if (!go) return;
+        if (!go) {
+            packImporting = false;
+            setStatus("已取消导入整合包");
+            return;
+        }
+        final Ui.ProgressHandle ph = Ui.progressDialog("正在导入整合包", label + " · 准备中…", true);
+        ph.setProgress(0.04);
+        packProgress = ph;
         setStatus("正在导入整合包…");
+        // 安装器有些阶段（无头安装加载器、外部解压组件）长时间没有回调，靠定时器缓慢推进兜底
+        final javafx.animation.Timeline ticker = new javafx.animation.Timeline(
+                new KeyFrame(Duration.millis(500), ev -> ph.setProgress(packProgressModel.tick())));
+        ticker.setCycleCount(javafx.animation.Animation.INDEFINITE);
+        ticker.play();
         Ui.async2(() -> {
             try {
                 PackInstaller inst = new PackInstaller(config);
-                return inst.install(packFile.toPath(), det,
-                        (step, done, total) -> javafx.application.Platform.runLater(() -> setStatus(step)));
+                // 安装器回调可能来自多个下载线程：进度值走 PackProgress（内部同步），
+                // 界面刷新在这里按"百分比变化 / 400ms 一次文字"节流，避免几千次回调刷爆 FX 线程
+                final Object gate = new Object();
+                final int[] lastPct = {-1};
+                final long[] lastMsgAt = {0L};
+                return inst.install(packFile.toPath(), det, (step, done, total) -> {
+                    double frac = packProgressModel.advance(step, done, total);
+                    int pct = (int) Math.round(frac * 100);
+                    long now = System.currentTimeMillis();
+                    boolean showPct;
+                    boolean showMsg;
+                    synchronized (gate) {
+                        showPct = pct != lastPct[0];
+                        showMsg = showPct || now - lastMsgAt[0] >= 400L;
+                        if (showPct) lastPct[0] = pct;
+                        if (showMsg) lastMsgAt[0] = now;
+                    }
+                    if (showPct) ph.setProgress(frac);
+                    if (showMsg) ph.setMessage(step);
+                });
             } catch (Throwable t) {
                 throw new RuntimeException(t.getMessage() == null ? t.toString() : t.getMessage(), t);
             }
         }, packId -> {
+            ticker.stop();
+            packImporting = false;
             refreshAll();
-            showToast("整合包导入完成（" + packId + "）。可在主页 / 下载中心查看已安装版本。");
-        }, err -> Ui.error("导入整合包失败", err));
+            ph.setProgress(1.0);
+            ph.setMessage("导入完成");
+            setStatus("整合包导入完成");
+            // 停在 100% 一小会儿再关，别让玩家只看到闪一下
+            javafx.animation.PauseTransition pause =
+                    new javafx.animation.PauseTransition(Duration.millis(900));
+            pause.setOnFinished(ev -> {
+                if (packProgress == ph) packProgress = null;
+                ph.close();
+                showToast("整合包导入完成（" + packId + "）。可在主页 / 下载中心查看已安装版本。");
+            });
+            pause.play();
+        }, err -> {
+            ticker.stop();
+            packImporting = false;
+            closePackProgress();
+            setStatus("导入整合包失败");
+            Ui.error("导入整合包失败", err);
+        });
     }
 
     /** 标题栏外层容器：左侧让出收起态导航宽 64，标题栏背景从导航右缘开始，导航向左探出。 */

@@ -409,12 +409,16 @@ public final class Ui {
         private final javafx.stage.Stage stage;
         private final javafx.scene.control.Label label;
         private final javafx.scene.control.ProgressBar bar;
+        /** 百分比文字（未要求显示时为 null）。 */
+        private final javafx.scene.control.Label pctLabel;
 
         private ProgressHandle(javafx.stage.Stage stage, javafx.scene.control.Label label,
-                               javafx.scene.control.ProgressBar bar) {
+                               javafx.scene.control.ProgressBar bar,
+                               javafx.scene.control.Label pctLabel) {
             this.stage = stage;
             this.label = label;
             this.bar = bar;
+            this.pctLabel = pctLabel;
         }
 
         /** 更新状态文本（线程安全，内部切回 FX 线程）。 */
@@ -432,8 +436,11 @@ public final class Ui {
                 if (bar == null) return;
                 if (Double.isNaN(v) || v < 0) {
                     bar.setProgress(javafx.scene.control.ProgressBar.INDETERMINATE_PROGRESS);
+                    if (pctLabel != null) pctLabel.setText("");
                 } else {
-                    bar.setProgress(Math.min(1.0, Math.max(0.0, v)));
+                    double f = Math.min(1.0, Math.max(0.0, v));
+                    bar.setProgress(f);
+                    if (pctLabel != null) pctLabel.setText((int) Math.round(f * 100) + "%");
                 }
             });
         }
@@ -450,22 +457,45 @@ public final class Ui {
      * 进度值通过 {@link ProgressHandle#setProgress} 上报；未上报数值时进度条保持 0。
      */
     public static ProgressHandle progressDialog(String title, String message) {
+        return progressDialog(title, message, false);
+    }
+
+    /**
+     * 同上，showPercent=true 时在进度条下方右侧显示百分比数字（导入整合包这类长任务用）。
+     */
+    public static ProgressHandle progressDialog(String title, String message, boolean showPercent) {
         javafx.stage.Stage stage = new javafx.stage.Stage(javafx.stage.StageStyle.TRANSPARENT);
         stage.setTitle(title);
 
         javafx.scene.control.Label label = new javafx.scene.control.Label(message == null ? "" : message);
         label.setWrapText(true);
         label.setMaxWidth(430);
-        label.setStyle("-fx-text-fill:" + TEXT + "; -fx-font-size:13px;");
+        // 进度窗固定深色壳体：跟随主题的半透明底会让后面的主界面透出来，文字糊成一片
+        label.setStyle("-fx-text-fill:#e8eaed; -fx-font-size:13px;");
 
         javafx.scene.control.ProgressBar bar = new javafx.scene.control.ProgressBar();
         bar.setProgress(0.0);
         bar.setPrefWidth(430);
         bar.setStyle("-fx-accent:" + ACCENT + ";");
 
-        javafx.scene.layout.VBox box = new javafx.scene.layout.VBox(12, label, bar);
+        // 百分比数字单独一行右对齐：进度条本体保持 430 宽不被挤压
+        javafx.scene.control.Label pctLabel =
+                showPercent ? new javafx.scene.control.Label("") : null;
+        javafx.scene.Node barArea;
+        if (pctLabel != null) {
+            pctLabel.setMaxWidth(430);
+            pctLabel.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
+            pctLabel.setStyle("-fx-text-fill:#9aa3ae; -fx-font-size:12px;");
+            barArea = new javafx.scene.layout.VBox(6, bar, pctLabel);
+        } else {
+            barArea = bar;
+        }
+
+        javafx.scene.layout.VBox box = new javafx.scene.layout.VBox(12, label, barArea);
         box.setPadding(new javafx.geometry.Insets(20, 22, 20, 22));
-        box.setStyle("-fx-background-color:" + BG + "; -fx-background-radius:16; -fx-border-radius:16;");
+        box.setStyle("-fx-background-color:rgba(16,19,24,0.96); -fx-background-radius:16;"
+                + "-fx-border-radius:16; -fx-border-color:rgba(255,255,255,0.10); -fx-border-width:1;"
+                + "-fx-effect:dropshadow(gaussian, rgba(0,0,0,0.45), 24, 0.2, 0, 8);");
 
         javafx.scene.Scene scene = new javafx.scene.Scene(box);
         scene.setFill(javafx.scene.paint.Color.TRANSPARENT);
@@ -497,6 +527,6 @@ public final class Ui {
             }
         });
         stage.show();
-        return new ProgressHandle(stage, label, bar);
+        return new ProgressHandle(stage, label, bar, pctLabel);
     }
 }
