@@ -38,6 +38,13 @@ public final class InstallerPatcher {
 
     private static final String TARGET_CLASS = "net/minecraftforge/installer/DownloadUtils.class";
 
+    /** NeoForge 官方 maven 主机在国内大面积不可达（实测 connect 直接失败），改写到官方 CDN。 */
+    private static final String NF_HOST_OLD = "maven.neoforged.net";
+    private static final String NF_HOST_NEW = "neoforged.forgecdn.net";
+
+    /** 安装器里按 maven 坐标下载的清单文件：URL 全部硬编码在这两个 JSON 里。 */
+    private static final String[] URL_JSON_ENTRIES = {"install_profile.json", "version.json"};
+
     /** 官方安装器带 JAR 签名；改写过的条目会让签名校验失败，必须连同摘要一起剥掉。 */
     private static final java.util.regex.Pattern SIGNATURE_FILE = java.util.regex.Pattern.compile(
             "^META-INF/(?:[^/]+\\.(?:SF|RSA|DSA|EC)|SIG-[^/]+)$",
@@ -54,7 +61,8 @@ public final class InstallerPatcher {
         try {
             if (!Files.isRegularFile(installerJar)) return installerJar;
             Map<String, byte[]> entries = readEntries(installerJar);
-            if (!entries.containsKey(TARGET_CLASS)) return installerJar;
+            boolean rewriteHost = containsInScanned(entries, NF_HOST_OLD);
+            if (!entries.containsKey(TARGET_CLASS) && !rewriteHost) return installerJar;
 
             Path patched = installerJar.resolveSibling(
                     installerJar.getFileName().toString().replaceAll("\\.jar$", "") + "-jwhpatched.jar");
@@ -65,26 +73,44 @@ public final class InstallerPatcher {
                     && Files.size(patched) > 100_000L
                     && Files.getLastModifiedTime(patched).toMillis()
                             >= Files.getLastModifiedTime(installerJar).toMillis()
-                    && isPatchedUsable(patched)) {
+                    && isPatchedUsable(patched)
+                    && (!rewriteHost || !containsInJson(readEntries(patched), NF_HOST_OLD))) {
                 return patched;
             }
 
             byte[] orig = entries.get(TARGET_CLASS);
-            ClassReader cr = new ClassReader(orig);
-            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_FRAMES);
-            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
-                @Override
-                public MethodVisitor visitMethod(int access, String name, String desc,
-                                                 String sig, String[] ex) {
-                    MethodVisitor mv = super.visitMethod(access, name, desc, sig, ex);
-                    if ("getIps".equals(name)
-                            && "(Ljava/lang/String;)Ljava/util/List;".equals(desc)) {
-                        return new GetIpsVisitor(mv);
+            if (orig != null) {
+                ClassReader cr = new ClassReader(orig);
+                ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_FRAMES);
+                cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                    @Override
+                    public MethodVisitor visitMethod(int access, String name, String desc,
+                                                     String sig, String[] ex) {
+                        MethodVisitor mv = super.visitMethod(access, name, desc, sig, ex);
+                        if ("getIps".equals(name)
+                                && "(Ljava/lang/String;)Ljava/util/List;".equals(desc)) {
+                            return new GetIpsVisitor(mv);
+                        }
+                        return mv;
                     }
-                    return mv;
+                }, 0);
+                entries.put(TARGET_CLASS, cw.toByteArray());
+            }
+
+            // NeoForge 下载源改写：官方 maven.neoforged.net 国内常直接连接失败（实测 15s 无响应），
+            // 官方 CDN neoforged.forgecdn.net 是同一棵 maven 树（sha1 与清单逐字节一致，已实测），
+            // 换掉主机名即可让安装器自己那套下载走通，不必逐个预热。
+            if (rewriteHost) {
+                for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+                    String n = e.getKey();
+                    if (n.endsWith(".class")) {
+                        byte[] b = rewriteClassLdc(e.getValue(), NF_HOST_OLD, NF_HOST_NEW);
+                        if (b != null) e.setValue(b);
+                    } else if (isUrlJson(n)) {
+                        e.setValue(rewriteText(e.getValue(), NF_HOST_OLD, NF_HOST_NEW));
+                    }
                 }
-            }, 0);
-            entries.put(TARGET_CLASS, cw.toByteArray());
+            }
             // 改了字节就必须去掉签名：否则 JVM 抛 SecurityException: SHA-384 digest error，
             // 安装器在创建窗口之前就退出（表现为"装 Forge 没反应/失败"）。
             byte[] mf = entries.get("META-INF/MANIFEST.MF");
@@ -101,6 +127,78 @@ public final class InstallerPatcher {
         } catch (Exception e) {
             // 补丁是优化项，任何异常都回退原包，不能让补丁本身阻断安装。
             return installerJar;
+        }
+    }
+
+    /** 扫描会被改写的条目（.class 与两份清单 json），判断包内是否还含目标字符串。 */
+    private static boolean containsInScanned(Map<String, byte[]> entries, String needle) {
+        for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+            String n = e.getKey();
+            if (!n.endsWith(".class") && !isUrlJson(n)) continue;
+            // 仅做 ASCII 子串查找，按 ISO-8859-1 解码不会误判也不会抛
+            if (new String(e.getValue(), java.nio.charset.StandardCharsets.ISO_8859_1)
+                    .contains(needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isUrlJson(String name) {
+        for (String s : URL_JSON_ENTRIES) {
+            if (s.equals(name)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 只查两份清单 JSON 是否还含旧主机。
+     * 不能用「扫描全部 class 字节」判幂等：ASM 重写后旧字符串会作为孤儿常量留在常量池里
+     * （LDC 已指向新值、不影响运行），按字节判断会永远判成「未改写」，每次安装都白重打一遍包。
+     */
+    private static boolean containsInJson(Map<String, byte[]> entries, String needle) {
+        for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+            if (!isUrlJson(e.getKey())) continue;
+            if (new String(e.getValue(), java.nio.charset.StandardCharsets.ISO_8859_1)
+                    .contains(needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static byte[] rewriteText(byte[] raw, String from, String to) {
+        String text = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+        if (!text.contains(from)) return raw;
+        return text.replace(from, to).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** 把类里所有含目标主机的 LDC 字符串常量替换掉；不含则返回 null（该条目原样保留）。 */
+    private static byte[] rewriteClassLdc(byte[] raw, String from, String to) {
+        if (!new String(raw, java.nio.charset.StandardCharsets.ISO_8859_1).contains(from)) return null;
+        try {
+            ClassReader cr = new ClassReader(raw);
+            ClassWriter cw = new ClassWriter(cr, 0);
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String name, String desc,
+                                                 String sig, String[] ex) {
+                    MethodVisitor mv = super.visitMethod(access, name, desc, sig, ex);
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitLdcInsn(Object value) {
+                            if (value instanceof String && ((String) value).contains(from)) {
+                                super.visitLdcInsn(((String) value).replace(from, to));
+                            } else {
+                                super.visitLdcInsn(value);
+                            }
+                        }
+                    };
+                }
+            }, 0);
+            return cw.toByteArray();
+        } catch (Exception e) {
+            return null; // 单个类改写失败不连累其余条目，域名替换退化为只改 JSON
         }
     }
 
