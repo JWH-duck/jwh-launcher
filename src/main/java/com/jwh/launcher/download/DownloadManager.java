@@ -43,6 +43,8 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
     private final int readTimeoutSec;
     private final int budgetSec;
     private final com.jwh.launcher.util.Http.DownloadControl externalCtl;
+    /** 是否允许 Modrinth 链接展开成自有中继；本地包原地安装时关闭。 */
+    private final boolean allowRelay;
     private final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
     // 队列级状态（run 内复用；并发时 currentLabel/currentTarget 为最近开始任务，仅用于进度展示）
     private final java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger();
@@ -65,11 +67,21 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
     /** @param externalCtl 可选外部取消源（UI 取消按钮的控制对象）：其取消状态与本队列合并生效 */
     public DownloadManager(int threads, ProgressListener listener, int readTimeoutSec, int budgetSec,
                            com.jwh.launcher.util.Http.DownloadControl externalCtl) {
+        this(threads, listener, readTimeoutSec, budgetSec, externalCtl, true);
+    }
+
+    /**
+     * @param allowRelay 是否允许 Modrinth 链接走自有中继。本地整合包原地安装传 false：
+     *                   玩家拖进来的包由玩家自己的网络直连官方源下载，不经中继。
+     */
+    public DownloadManager(int threads, ProgressListener listener, int readTimeoutSec, int budgetSec,
+                           com.jwh.launcher.util.Http.DownloadControl externalCtl, boolean allowRelay) {
         this.threads = Math.max(1, threads);
         this.listener = listener;
         this.readTimeoutSec = Math.max(5, readTimeoutSec);
         this.budgetSec = Math.max(10, budgetSec);
         this.externalCtl = externalCtl;
+        this.allowRelay = allowRelay;
     }
 
     /** 请求取消整个下载队列：正在下载的文件在下个检查点中止并删除未完整文件。 */
@@ -172,7 +184,7 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
         }
         ArtifactProbe.Kind kind = ArtifactProbe.Kind.of(t.target(), t.expectedSize());
         boolean ok = Downloader.fetch(t.target(), t.expectedSize(), kind, t.label(), this,
-                Downloader.Policy.of(readTimeoutSec, budgetSec), urls.toArray(new String[0]));
+                Downloader.Policy.of(readTimeoutSec, budgetSec), allowRelay, urls.toArray(new String[0]));
         if (ok) {
             completedBytes.addAndGet(Math.max(0, sizeOf(t.target()) - before));
             int d = done.incrementAndGet();

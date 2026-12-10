@@ -35,6 +35,16 @@ public final class Downloader {
 
     public static boolean fetch(Path target, long expectedSize, ArtifactProbe.Kind kind,
                                 String label, Http.DownloadControl ctl, Policy policy, String... urls) {
+        return fetch(target, expectedSize, kind, label, ctl, policy, true, urls);
+    }
+
+    /**
+     * @param allowRelay 是否允许把 Modrinth 链接展开成自有中继。本地整合包原地安装走玩家自己的
+     *                   网络，必须传 false——玩家没让流量绕道中继，就不该绕。
+     */
+    public static boolean fetch(Path target, long expectedSize, ArtifactProbe.Kind kind,
+                                String label, Http.DownloadControl ctl, Policy policy,
+                                boolean allowRelay, String... urls) {
         if (target == null || urls == null || urls.length == 0) return false;
         String tag = label == null ? target.getFileName().toString() : label;
         try {
@@ -55,13 +65,9 @@ public final class Downloader {
         }
 
         // 2) 候选源展开：Modrinth CDN 的链接自动追加自有中继（国内直连 CDN 只有 15KB/s，
-        //    这是「整合包/mod 下载失败」的主因），非 Modrinth 链接原样通过
-        List<String> candidates = new java.util.ArrayList<>();
-        for (String u : urls) {
-            for (String c : ModrinthRelay.expand(u)) {
-                if (c != null && !c.isBlank() && !candidates.contains(c)) candidates.add(c);
-            }
-        }
+        //    这是「整合包/mod 下载失败」的主因），非 Modrinth 链接原样通过；
+        //    allowRelay=false 时只留官方原始链接，不把流量导到中继上
+        List<String> candidates = candidatesOf(allowRelay, urls);
         // 3) 源排序：自有中继与官方源按本机真实表现排序，连续失败会被反超
         List<String> ordered = SourceRouter.order(candidates.toArray(new String[0]));
         if (ordered.isEmpty()) return false;
@@ -164,6 +170,24 @@ public final class Downloader {
             }
         }
         return Math.max(10, rt);
+    }
+
+    /**
+     * 候选源列表：允许中继时把 Modrinth CDN 链接展开成「自有中继 + 官方 CDN」多条；
+     * 不允许时只有调用方给的原始链接。
+     */
+    static List<String> candidatesOf(boolean allowRelay, String... urls) {
+        List<String> candidates = new java.util.ArrayList<>();
+        for (String u : urls) {
+            if (!allowRelay) {
+                if (u != null && !u.isBlank() && !candidates.contains(u)) candidates.add(u);
+                continue;
+            }
+            for (String c : ModrinthRelay.expand(u)) {
+                if (c != null && !c.isBlank() && !candidates.contains(c)) candidates.add(c);
+            }
+        }
+        return candidates;
     }
 
     private static boolean isCancelled(Http.DownloadControl ctl) {

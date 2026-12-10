@@ -1151,7 +1151,7 @@ public class LauncherApp extends Application {
                         packImporting = false;
                         showDownload();
                         DownloadView v = ensureDownload();
-                        if (v != null) v.openModpackDetail(located.hit(), located.versionId());
+                        if (v != null) v.openModpackDetail(located.hit(), located.versionId(), packFile.toPath());
                         setStatus("已定位到整合包，请确认版本后点安装");
                         showToast("这个包来自 Modrinth，已跳到对应整合包页面；确认版本后点「安装」。");
                     },

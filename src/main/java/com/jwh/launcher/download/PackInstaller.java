@@ -54,6 +54,9 @@ public class PackInstaller {
             case MODRINTH -> {
                 ModpackInstaller inst = new ModpackInstaller(config);
                 inst.setDownloadControl(ctl);
+                // 玩家拖进来的包在他自己机器上，原地装：内容一律走他本机直连官方源，
+                // 不把几百 MB 的流量引进自有中继
+                inst.setAllowRelay(false);
                 return inst.installLocal(packFile, l);
             }
             case CURSEFORGE -> {
@@ -300,20 +303,25 @@ public class PackInstaller {
             }
 
             if (!tasks.isEmpty()) {
+                // 原地安装：CurseForge 内容由启动器内直连官方源下载，不绕自有中继。
+                // 先单独发一条说明（进度条上的文案要短，否则会把进度条顶变形）
+                if (l != null) {
+                    l.onProgress("本地整合包：按包内清单在启动器内直连 CurseForge 官方源下载（不走加速中继）", 0, tasks.size());
+                }
                 DownloadManager dm = new DownloadManager(Math.max(1, config.downloadThreads),
                         new DownloadManager.ProgressListener() {
                             @Override
                             public void onProgress(int d, int t, long bytes, String label) {
                                 if (l != null) {
                                     String extra = bytes > 0 ? " · " + fmtBytes(bytes) : "";
-                                    l.onProgress("下载整合包内容 " + d + "/" + t + extra, d, t);
+                                    l.onProgress("启动器内直连下载 " + d + "/" + t + extra, d, t);
                                 }
                             }
 
                             @Override
                             public void onFinish(boolean success, int failed) {
                             }
-                        }, 150, 5400, ctl);
+                        }, 150, 5400, ctl, false);
                 List<DownloadManager.Task> failed = dm.run(tasks);
                 if (ctl != null && ctl.isCancelled()) throw new IOException("整合包安装已取消");
                 if (!failed.isEmpty()) {

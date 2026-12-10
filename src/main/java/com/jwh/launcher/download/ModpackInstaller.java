@@ -40,9 +40,16 @@ public class ModpackInstaller {
     }
 
     private final LauncherConfig config;
+    /** 是否允许 Modrinth 文件走自有中继。拖入的本地包原地安装关闭，走玩家自己的网络。 */
+    private boolean allowRelay = true;
 
     public ModpackInstaller(LauncherConfig config) {
         this.config = config;
+    }
+
+    /** 本地包原地安装时关闭中继：玩家的流量不进自有服务器。 */
+    public void setAllowRelay(boolean allow) {
+        this.allowRelay = allow;
     }
 
     /**
@@ -114,12 +121,27 @@ public class ModpackInstaller {
     }
 
     /**
-     * 从本地 .mrpack 文件安装整合包（拖入导入用）。
-     * packId 由包内 modrinth.index.json 的 name 生成。
-     * @return 安装后的独立版本 id
+     * 下载中心点「安装」，但玩家手里已经有这个包：直接用他的文件，不再重复下载这几百 KB。
+     * 文件不可用或读不出名称时回退到在线安装。
      */
-    public String installLocal(Path mrpackFile, Listener listener) throws Exception {
-        String packId = null;
+    public String install(ModrinthApi.Version version, Path localMrpack, Listener listener) throws Exception {
+        if (localMrpack == null || !Files.isRegularFile(localMrpack)) {
+            return install(version.projectId(), version, listener);
+        }
+        String packId;
+        try {
+            packId = packIdOf(localMrpack);
+        } catch (Exception ex) {
+            return install(version.projectId(), version, listener);
+        }
+        if (packId == null || packId.isBlank()) {
+            return install(version.projectId(), version, listener);
+        }
+        return installFromLocalFile(localMrpack, packId, listener);
+    }
+
+    /** 读 .mrpack 里 modrinth.index.json 的 name 并清洗成实例目录 id。 */
+    private String packIdOf(Path mrpackFile) throws Exception {
         try (ZipFile zf = new ZipFile(mrpackFile.toFile())) {
             ZipEntry idx = findEntry(zf, "modrinth.index.json");
             if (idx == null) {
@@ -131,9 +153,18 @@ public class ModpackInstaller {
                 if (name.isBlank()) {
                     throw new IllegalStateException("整合包未声明名称，无法安装。");
                 }
-                packId = sanitize(name);
+                return sanitize(name);
             }
         }
+    }
+
+    /**
+     * 从本地 .mrpack 文件安装整合包（拖入导入用）。
+     * packId 由包内 modrinth.index.json 的 name 生成。
+     * @return 安装后的独立版本 id
+     */
+    public String installLocal(Path mrpackFile, Listener listener) throws Exception {
+        String packId = packIdOf(mrpackFile);
         if (packId == null || packId.isBlank()) {
             throw new IllegalStateException("整合包名称无效，无法创建版本目录。");
         }
@@ -239,6 +270,13 @@ public class ModpackInstaller {
             }
         }
         if (!contentTasks.isEmpty()) {
+            // 本地包原地安装时先说明下载来源，玩家才知道这份流量是启动器内直连官方源、没绕中继。
+            // 说明单独发一条，进度条上的文案保持短，避免把进度条顶变形
+            if (!allowRelay && listener != null) {
+                listener.onProgress("本地整合包：按包内清单在启动器内直连官方源下载内容（不走加速中继）",
+                        0, contentTasks.size());
+            }
+            String prefix = allowRelay ? "下载整合包内容 " : "启动器内直连下载 ";
             DownloadManager dm = new DownloadManager(Math.max(1, config.downloadThreads),
                     new DownloadManager.ProgressListener() {
                         @Override
@@ -246,17 +284,18 @@ public class ModpackInstaller {
                             if (listener != null) {
                                 // 大文件下载中界面持续显示当前字节，避免「计数停在 27/47 像卡死」
                                 String extra = bytes > 0 ? " · " + fmtBytes(bytes) : "";
-                                listener.onProgress("下载整合包内容 " + d + "/" + t + extra, d, t);
+                                listener.onProgress(prefix + d + "/" + t + extra, d, t);
                             }
                         }
 
                         @Override
                         public void onFinish(boolean success, int failed) {
                         }
-                    }, 150, 5400, ctl);
+                    }, 150, 5400, ctl, allowRelay);
             List<DownloadManager.Task> failed = dm.run(contentTasks);
             if (!failed.isEmpty() && (ctl == null || !ctl.isCancelled())) {
-                // 第一轮失败的再单独跑一遍：失败多是瞬时抖动或节点轮换，重跑会命中另一条中继；
+                // 第一轮失败的再单独跑一遍：失败多是瞬时抖动或节点轮换，重跑会命中另一条中继
+                // （原地安装不展开中继，重跑只是给官方源一次机会）；
                 // 整批重跑要重下 400+ 个文件，代价不可接受，所以只重试失败清单
                 List<DownloadManager.Task> retry = new ArrayList<>(failed);
                 if (listener != null) {
@@ -273,7 +312,9 @@ public class ModpackInstaller {
                     sb.append("\n· ").append(t.label());
                 }
                 if (failed.size() > 4) sb.append("\n· 等 ").append(failed.size()).append(" 个文件");
-                sb.append("\n已依次尝试直连中继、Cloudflare 中继与官方 CDN，请稍后重试。");
+                sb.append(allowRelay
+                        ? "\n已依次尝试直连中继、Cloudflare 中继与官方 CDN，请稍后重试。"
+                        : "\n本包按原地安装处理，只连官方源（不走加速中继），官方源当前不通或过慢，请检查网络后重试。");
                 throw new IOException(sb.toString());
             }
         }

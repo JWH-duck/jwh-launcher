@@ -124,9 +124,17 @@ public class DownloadView {
      * <p>只负责导航，不自动开始安装——玩家确认版本无误后自己点「安装」。</p>
      */
     public void openModpackDetail(com.jwh.launcher.download.ModrinthApi.Hit hit, String versionId) {
+        openModpackDetail(hit, versionId, null);
+    }
+
+    /**
+     * @param localPack 玩家拖入的本地 .mrpack 路径：点「安装」时优先复用它，不再下载一遍。
+     */
+    public void openModpackDetail(com.jwh.launcher.download.ModrinthApi.Hit hit, String versionId,
+                                  java.nio.file.Path localPack) {
         if (hit == null || modpackTab == null) return;
         if (tabs != null) tabs.getSelectionModel().select(modpackTab.asTab());
-        modpackTab.openDetailPage(hit, versionId);
+        modpackTab.openDetailPage(hit, versionId, localPack);
     }
 
     public Node root() {

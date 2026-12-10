@@ -27,6 +27,8 @@ import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -54,6 +56,12 @@ public class ModpackTab {
     private final java.util.Map<String, String> displayNames = new java.util.HashMap<>();
     /** 版本下拉的 id → 纯游戏版本（neoforge-21.1.265 → 1.21.1，供搜索 API 使用）。 */
     private final java.util.Map<String, String> mcBases = new java.util.HashMap<>();
+
+    /** 拖入的本地 .mrpack 路径：跳到详情页后点「安装」直接用它，不再下载一遍这几百 KB。 */
+    private Path pendingLocalPack;
+    /** 本地包对应的项目 id 与打包版本号：项目或版本对不上就不用它，回退到在线下载。 */
+    private String pendingLocalProjectId;
+    private String pendingLocalVersionId;
 
     private final java.util.function.Consumer<com.jwh.launcher.util.Http.DownloadControl> attachCtrl;
     private final Runnable detachCtrl;
@@ -366,7 +374,7 @@ public class ModpackTab {
      * 上方默认选中整合包版本（同时显示该版本对应的游戏版本与加载器）。
      */
     private void openDetailPage(ModrinthApi.Hit hit) {
-        openDetailPage(hit, null);
+        openDetailPage(hit, null, null);
     }
 
     /**
@@ -375,6 +383,17 @@ public class ModpackTab {
      * <p>拖入的本地整合包会跳到这一页：先选中它自己的版本，玩家确认无误再点安装。匹配不上就落回最新版。</p>
      */
     void openDetailPage(ModrinthApi.Hit hit, String preselectVersionId) {
+        openDetailPage(hit, preselectVersionId, null);
+    }
+
+    /**
+     * @param localPack 拖入的本地 .mrpack；非空时点「安装」优先复用它，不再重新下载。
+     *                  只有项目和版本都对得上才复用，玩家改了版本就回退到在线下载。
+     */
+    void openDetailPage(ModrinthApi.Hit hit, String preselectVersionId, Path localPack) {
+        pendingLocalPack = localPack;
+        pendingLocalProjectId = localPack == null ? null : hit.projectId();
+        pendingLocalVersionId = localPack == null ? null : preselectVersionId;
         VBox page = new VBox(12);
         page.setPadding(new Insets(20));
         page.setStyle("-fx-background-color:" + Ui.BG_LIGHT + "; -fx-background-radius:20; -fx-background-insets:0;"
@@ -458,7 +477,9 @@ public class ModpackTab {
         verEmpty.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
         verList.setPlaceholder(verEmpty);
 
-        Label pickHint = new Label("安装后自动创建独立实例：装好该版本所需的加载器与全部 Mod，返回主页即可启动。");
+        Label pickHint = new Label(localPack != null
+                ? "将直接使用你拖入的本地整合包文件安装，不再重复下载；安装后自动创建独立实例。"
+                : "安装后自动创建独立实例：装好该版本所需的加载器与全部 Mod，返回主页即可启动。");
         pickHint.setWrapText(true);
         pickHint.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
 
@@ -529,8 +550,29 @@ public class ModpackTab {
             }
             sink.progress(0);
             sink.message("就绪");
-            installPack(hit, ver);
+            installPack(hit, ver, reusableLocalPack(hit, ver));
         });
+    }
+
+    /**
+     * 能不能直接用玩家拖进来的那个文件。必须三项都对上：同一个整合包、同一个版本、文件还在。
+     * 任何一项不满足都返回 null，回退到「重新下载几百 KB 的 .mrpack」。
+     */
+    private Path reusableLocalPack(ModrinthApi.Hit hit, ModrinthApi.Version ver) {
+        if (!canReuse(hit.projectId(), ver, pendingLocalProjectId, pendingLocalVersionId)) return null;
+        return Files.isRegularFile(pendingLocalPack) ? pendingLocalPack : null;
+    }
+
+    /**
+     * 本地包复用判定（不碰文件系统，便于直接验证）：项目与版本都得对得上。
+     * 玩家在详情页换了版本就不能拿旧文件硬装。
+     */
+    static boolean canReuse(String hitProjectId, ModrinthApi.Version ver,
+                            String pendingProjectId, String pendingVersionId) {
+        if (pendingProjectId == null || pendingVersionId == null) return false;
+        if (ver == null || hitProjectId == null) return false;
+        if (!pendingProjectId.equals(hitProjectId)) return false;
+        return pendingVersionId.equals(ver.versionNumber()) || pendingVersionId.equals(ver.id());
     }
 
     /** 版本列表里的发布日期：yyyy-MM-dd，缺失时显示占位。 */
@@ -541,7 +583,11 @@ public class ModpackTab {
                 .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd"));
     }
 
-    private void installPack(ModrinthApi.Hit hit, ModrinthApi.Version ver) {
+    /**
+     * @param localPack 非空时用玩家手上的 .mrpack 装，跳过 mrpack 本身的下载；
+     *                  为空走原来的在线安装（下载 .mrpack 再展开）。
+     */
+    private void installPack(ModrinthApi.Hit hit, ModrinthApi.Version ver, Path localPack) {
         sink.message("正在安装整合包…");
         sink.progress(Double.NaN);
         com.jwh.launcher.util.Http.DownloadControl ctl = new com.jwh.launcher.util.Http.CancelFlag();
@@ -549,7 +595,7 @@ public class ModpackTab {
         Ui.async2(() -> {
             ModpackInstaller inst = new ModpackInstaller(app.config);
             inst.setDownloadControl(ctl);
-            return inst.install(hit.projectId(), ver, new ModpackInstaller.Listener() {
+            ModpackInstaller.Listener l = new ModpackInstaller.Listener() {
                 @Override
                 public void onProgress(String step, int done, int total) {
                     javafx.application.Platform.runLater(() -> {
@@ -568,7 +614,10 @@ public class ModpackTab {
                         sink.message(step + "  整体进度 " + Math.round(bytesDone * 100.0 / bytesTotal) + "%");
                     });
                 }
-            });
+            };
+            return localPack != null
+                    ? inst.install(ver, localPack, l)
+                    : inst.install(hit.projectId(), ver, l);
         }, id -> {
             detachCtrl.run();
             if (ctl.isCancelled()) {
