@@ -500,13 +500,21 @@ public final class Ui {
 
         javafx.scene.control.Label label = new javafx.scene.control.Label(message == null ? "" : message);
         label.setWrapText(true);
+        // 文案标签同样钉死 430：遇到 mods/xxx-1.2.3.jar 这种超长不可断词，标签最小宽度会被
+        // 撑大，整个弹窗跟着变宽，进度条也会被拉长——这就是「进度条大小跟着路径变」的另一半原因
+        label.setMinWidth(430);
+        label.setPrefWidth(430);
         label.setMaxWidth(430);
         // 进度窗固定深色壳体：跟随主题的半透明底会让后面的主界面透出来，文字糊成一片
         label.setStyle("-fx-text-fill:#e8eaed; -fx-font-size:13px;");
 
         javafx.scene.control.ProgressBar bar = new javafx.scene.control.ProgressBar();
         bar.setProgress(0.0);
+        // 三段宽度一起钉死 430：只设 prefWidth 时，短文案会把弹窗收窄、长文案把进度条拉长，
+        // 进度条宽度跟着状态文字变，看起来像条被挤扁的进度条
         bar.setPrefWidth(430);
+        bar.setMinWidth(430);
+        bar.setMaxWidth(430);
         bar.setStyle("-fx-accent:" + ACCENT + ";");
 
         // 百分比数字单独一行右对齐：进度条本体保持 430 宽不被挤压

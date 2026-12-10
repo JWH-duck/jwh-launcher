@@ -21,7 +21,11 @@ public final class ModrinthRelay {
 
     /** Modrinth 官方 CDN 前缀；只有这个前缀的链接才走中继。 */
     private static final String CDN = "https://cdn.modrinth.com/";
-    /** 直连源站的加速域名（DNS 未配置时探测失败，自动不参与）。 */
+    /** 灰云直连源站的加速域名：不经 Cloudflare，大陆可直达，实测 1.1MB/s 量级。
+     *  <p>这是中继的首选：{@code jwhl.top} 走 Cloudflare，部分省份（如福建）整段不通，
+     *  用它当唯一中继等于没有中继。</p> */
+    private static final String HK = "https://hk.jwhl.top/dl-pack/";
+    /** 旧的直连加速域名（DNS 未配置时探测失败，自动不参与）。 */
     private static final String DIRECT = "https://dl.jwhl.top/dl-pack/";
     /** Cloudflare 前面的同一个中继，作兜底。 */
     private static final String CF = "https://jwhl.top/dl-pack/";
@@ -78,16 +82,18 @@ public final class ModrinthRelay {
     }
 
     /**
-     * 把单个候选 URL 展开为「直连中继 → CF 中继 → 官方」。
+     * 把单个候选 URL 展开为「灰云直连中继 → 旧直连中继 → Cloudflare 中继 → 官方」。
      * 非 Modrinth 链接原样返回，调用方无感。
      */
     public static List<String> expand(String url) {
-        List<String> out = new ArrayList<>(3);
+        List<String> out = new ArrayList<>(4);
         String path = relayPath(url);
         if (path == null) {
             out.add(url);
             return out;
         }
+        // 灰云直连排第一：不走 Cloudflare，福建这类 CF 不可达的地区才有可用中继
+        out.add(HK + path);
         if (directReachable()) out.add(DIRECT + path);
         out.add(CF + path);
         out.add(url);

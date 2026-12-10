@@ -255,6 +255,15 @@ public class ModpackInstaller {
                         }
                     }, 150, 5400, ctl);
             List<DownloadManager.Task> failed = dm.run(contentTasks);
+            if (!failed.isEmpty() && (ctl == null || !ctl.isCancelled())) {
+                // 第一轮失败的再单独跑一遍：失败多是瞬时抖动或节点轮换，重跑会命中另一条中继；
+                // 整批重跑要重下 400+ 个文件，代价不可接受，所以只重试失败清单
+                List<DownloadManager.Task> retry = new ArrayList<>(failed);
+                if (listener != null) {
+                    listener.onProgress("重试 " + retry.size() + " 个下载失败的文件", 0, retry.size());
+                }
+                failed = dm.run(retry);
+            }
             if (!failed.isEmpty()) {
                 if (ctl != null && ctl.isCancelled()) throw new IOException("整合包安装已取消");
                 StringBuilder sb = new StringBuilder("整合包内容下载失败：");
@@ -264,7 +273,7 @@ public class ModpackInstaller {
                     sb.append("\n· ").append(t.label());
                 }
                 if (failed.size() > 4) sb.append("\n· 等 ").append(failed.size()).append(" 个文件");
-                sb.append("\n已自动切换过备用下载源，请检查网络后重试。");
+                sb.append("\n已依次尝试直连中继、Cloudflare 中继与官方 CDN，请稍后重试。");
                 throw new IOException(sb.toString());
             }
         }

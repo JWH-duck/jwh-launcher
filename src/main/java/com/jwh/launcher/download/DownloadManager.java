@@ -84,9 +84,18 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
 
     /** Http.transfer 每写一块调用：转发「已完成字节 + 当前文件磁盘实际大小」给进度监听，
      *  让大文件下载过程中界面持续有真实推进（不再卡在同一个文件计数上）。 */
+    /** 进度回调节流：Http 每写一个数据块都会回调 onBytes，而当前实现要统计 10 个文件的
+     *  大小（target / .part / 8 个 .seg），一次 195MB 的整合包就是 2 万次以上 stat，
+     *  且全部在下载线程里同步做——这是「导入整合包比同类启动器慢很多」的主因之一。
+     *  界面刷新到 200ms 一次已经足够，多出来的回调只是白烧 IO。 */
+    private volatile long lastBytesCb;
+
     @Override
     public void onBytes(long ignored) {
         if (listener == null) return;
+        long now = System.currentTimeMillis();
+        if (now - lastBytesCb < 200L) return;
+        lastBytesCb = now;
         long disk = currentDiskBytes();
         listener.onProgress(done.get(), total, completedBytes.get() + disk, currentLabel);
     }
