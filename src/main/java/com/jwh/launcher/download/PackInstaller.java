@@ -159,6 +159,64 @@ public class PackInstaller {
         }
     }
 
+    /** 包内自带的内容目录：zip 里直接带着就原样铺进实例，不再联网重下。 */
+    private static final List<String> BUNDLED_DIRS = List.of(
+            "mods", "resourcepacks", "shaderpacks", "config", "defaultconfigs",
+            "saves", "datapacks", "kubejs", "scripts");
+
+    /** 包内自带的根级配置文件。 */
+    private static final List<String> BUNDLED_FILES = List.of(
+            "options.txt", "optionsof.txt", "servers.dat");
+
+    /**
+     * 铺包内自带内容（根级 mods / 资源包 / 光影 / 配置等）。
+     *
+     * <p>只补缺、不覆盖：overrides / payload 已经铺过的同名文件保持不动，避免盖掉作者的定制。</p>
+     *
+     * @return 实际落地的文件数量
+     */
+    private static int seedBundled(Path root, Path vd, ModpackInstaller.Listener l) throws IOException {
+        int n = 0;
+        for (String d : BUNDLED_DIRS) {
+            Path src = root.resolve(d);
+            if (Files.isDirectory(src)) n += copyTreeKeep(src, vd.resolve(d), l);
+        }
+        for (String f : BUNDLED_FILES) {
+            Path src = root.resolve(f);
+            if (!Files.isRegularFile(src)) continue;
+            Path out = vd.resolve(f);
+            if (Files.exists(out)) continue;
+            Files.createDirectories(out.getParent());
+            Files.copy(src, out, StandardCopyOption.REPLACE_EXISTING);
+            n++;
+        }
+        return n;
+    }
+
+    /** 同 {@link #copyTree}，但目标已存在时跳过（包内不带覆盖语义）。返回新写入的文件数。 */
+    private static int copyTreeKeep(Path src, Path dst, ModpackInstaller.Listener l) throws IOException {
+        if (src == null || !Files.isDirectory(src)) return 0;
+        List<Path> files;
+        try (var s = Files.walk(src)) {
+            files = s.filter(Files::isRegularFile).toList();
+        }
+        int total = files.size();
+        int n = 0;
+        for (Path p : files) {
+            Path rel = src.relativize(p);
+            Path out = dst.resolve(rel.toString()).normalize();
+            if (!out.startsWith(dst)) continue;
+            if (Files.exists(out)) continue;
+            Files.createDirectories(out.getParent());
+            Files.copy(p, out, StandardCopyOption.REPLACE_EXISTING);
+            n++;
+            if (l != null && (n % 20 == 0 || n == total)) {
+                l.onProgress("释放包内文件 " + n + "/" + total, n, Math.max(total, 1));
+            }
+        }
+        return n;
+    }
+
     /** 把清单声明的额外启动参数追加到实例版本 JSON。 */
     private void appendLaunchArgs(Path vd, String packId, List<String> jvm, List<String> game) throws IOException {
         Path json = vd.resolve(packId + ".json");
@@ -244,6 +302,7 @@ public class PackInstaller {
             InstanceMeta.writeImport(config, packId, packName, "CurseForge");
 
             // overrides：清单字段可自定义路径，为空则不铺任何文件
+            int bundled = 0;
             String ov = mf.optString("overrides", "overrides");
             if (!ov.isBlank()) {
                 Path ovDir = root.resolve(ov).normalize();
@@ -252,6 +311,10 @@ public class PackInstaller {
                     copyTree(ovDir, vd, l);
                 }
             }
+
+            // 包内自带内容（根级 mods / 资源包 / 光影 / 配置）：有就直接落地，后面同路径不再下载。
+            // 有些搬运包把 mods 放在 zip 根而不是 overrides 下，以前会被整段丢掉、再去联网重下
+            bundled = seedBundled(root, vd, l);
 
             // 内容：批量查 fileID → 按模块类型归档到 mods / resourcepacks / shaderpacks / saves
             JSONArray files = mf.optJSONArray("files");
@@ -296,6 +359,11 @@ public class PackInstaller {
                     String dir = classify(pf.modules(), fn);
                     Path dest = vd.resolve(dir).resolve(fn).normalize();
                     if (!dest.startsWith(vd)) continue;
+                    // 包内已经带了这个文件：直接用，不再重复下载
+                    if (Files.isRegularFile(dest) && Files.size(dest) > 0) {
+                        bundled++;
+                        continue;
+                    }
                     String fallback = pf.url().contains("mediafilez") ? null
                             : CurseForgeApi.cdnUrl(pf.fileId(), fn);
                     tasks.add(new DownloadManager.Task(pf.url(), dest, pf.size(), fn, fallback));
@@ -306,7 +374,10 @@ public class PackInstaller {
                 // 原地安装：CurseForge 内容由启动器内直连官方源下载，不绕自有中继。
                 // 先单独发一条说明（进度条上的文案要短，否则会把进度条顶变形）
                 if (l != null) {
-                    l.onProgress("本地整合包：按包内清单在启动器内直连 CurseForge 官方源下载（不走加速中继）", 0, tasks.size());
+                    String head = bundled > 0
+                            ? "本地整合包：包内已带 " + bundled + " 个内容文件直接使用，其余按清单在启动器内直连 CurseForge 官方源下载（不走加速中继）"
+                            : "本地整合包：按包内清单在启动器内直连 CurseForge 官方源下载（不走加速中继）";
+                    l.onProgress(head, 0, tasks.size());
                 }
                 DownloadManager dm = new DownloadManager(Math.max(1, config.downloadThreads),
                         new DownloadManager.ProgressListener() {
@@ -339,7 +410,8 @@ public class PackInstaller {
             if (!inst.baseExisted()) {
                 ModpackImporter.deleteRecursively(config.versionsPath().resolve(inst.baseId()));
             }
-            String note = "整合包安装完成：共 " + (tasks.size() + optional) + " 个内容文件";
+            String note = "整合包安装完成：包内直用 " + bundled + " 个，下载 " + tasks.size() + " 个";
+            if (bundled > 0 && tasks.isEmpty()) note = "整合包安装完成：包内自带 " + bundled + " 个内容文件，全部直接使用";
             if (optional > 0) note += "，跳过 " + optional + " 个可选文件";
             if (!missing.isEmpty()) note += "，缺 " + missing.size() + " 个（作者可能已删除）";
             if (l != null) l.onProgress(note, tasks.size(), Math.max(tasks.size(), 1));

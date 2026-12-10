@@ -256,6 +256,7 @@ public class ModpackInstaller {
         JSONArray files = index.optJSONArray("files");
         int total = files == null ? 0 : files.length();
         List<DownloadManager.Task> contentTasks = new ArrayList<>();
+        int fromPack = 0;
         if (files != null) {
             for (int i = 0; i < files.length(); i++) {
                 JSONObject fo = files.optJSONObject(i);
@@ -265,6 +266,11 @@ public class ModpackInstaller {
                 if (path.isBlank() || dl == null || dl.length() == 0) continue;
                 Path dest = vd.resolve(path).normalize();
                 if (!dest.startsWith(vd)) continue;
+                // 包内已带（overrides 里带了同名文件）：直接用，不再重复下载
+                if (Files.isRegularFile(dest) && Files.size(dest) > 0) {
+                    fromPack++;
+                    continue;
+                }
                 if (ctl != null && ctl.isCancelled()) throw new IOException("整合包安装已取消");
                 contentTasks.add(new DownloadManager.Task(dl.getString(0), dest, -1, path, null));
             }
@@ -273,8 +279,10 @@ public class ModpackInstaller {
             // 本地包原地安装时先说明下载来源，玩家才知道这份流量是启动器内直连官方源、没绕中继。
             // 说明单独发一条，进度条上的文案保持短，避免把进度条顶变形
             if (!allowRelay && listener != null) {
-                listener.onProgress("本地整合包：按包内清单在启动器内直连官方源下载内容（不走加速中继）",
-                        0, contentTasks.size());
+                String head = fromPack > 0
+                        ? "本地整合包：包内已带 " + fromPack + " 个内容文件直接使用，其余按清单在启动器内直连官方源下载（不走加速中继）"
+                        : "本地整合包：按包内清单在启动器内直连官方源下载内容（不走加速中继）";
+                listener.onProgress(head, 0, contentTasks.size());
             }
             String prefix = allowRelay ? "下载整合包内容 " : "启动器内直连下载 ";
             DownloadManager dm = new DownloadManager(Math.max(1, config.downloadThreads),
@@ -323,7 +331,12 @@ public class ModpackInstaller {
         if (!inst.baseExisted()) {
             deleteDir(config.versionsPath().resolve(inst.baseId()));
         }
-        if (listener != null) listener.onProgress("整合包安装完成", total, total);
+        if (listener != null) {
+            String done = fromPack > 0
+                    ? "整合包安装完成：包内直用 " + fromPack + " 个，下载 " + contentTasks.size() + " 个"
+                    : "整合包安装完成";
+            listener.onProgress(done, total, total);
+        }
         return packId;
     }
 
