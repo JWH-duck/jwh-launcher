@@ -366,6 +366,15 @@ public class ModpackTab {
      * 上方默认选中整合包版本（同时显示该版本对应的游戏版本与加载器）。
      */
     private void openDetailPage(ModrinthApi.Hit hit) {
+        openDetailPage(hit, null);
+    }
+
+    /**
+     * 同 {@link #openDetailPage(ModrinthApi.Hit)}，但版本列表加载完后优先选中打包时那个版本。
+     *
+     * <p>拖入的本地整合包会跳到这一页：先选中它自己的版本，玩家确认无误再点安装。匹配不上就落回最新版。</p>
+     */
+    void openDetailPage(ModrinthApi.Hit hit, String preselectVersionId) {
         VBox page = new VBox(12);
         page.setPadding(new Insets(20));
         page.setStyle("-fx-background-color:" + Ui.BG_LIGHT + "; -fx-background-radius:20; -fx-background-insets:0;"
@@ -486,8 +495,20 @@ public class ModpackTab {
                     : Long.compare(b.datePublished(), a.datePublished()));
             verList.getItems().setAll(sorted);
             if (!sorted.isEmpty()) {
-                verList.getSelectionModel().selectFirst();
-                verList.scrollTo(0);
+                // 拖入整合包带来的版本号优先选中；对不上（包被改名/版本已下架）就用最新版
+                int pick = 0;
+                if (preselectVersionId != null && !preselectVersionId.isBlank()) {
+                    for (int i = 0; i < sorted.size(); i++) {
+                        ModrinthApi.Version v = sorted.get(i);
+                        if (preselectVersionId.equals(v.id())
+                                || preselectVersionId.equals(v.versionNumber())) {
+                            pick = i;
+                            break;
+                        }
+                    }
+                }
+                verList.getSelectionModel().select(pick);
+                verList.scrollTo(pick);
             }
             verList.setDisable(sorted.isEmpty());
             installBtn.setDisable(sorted.isEmpty());

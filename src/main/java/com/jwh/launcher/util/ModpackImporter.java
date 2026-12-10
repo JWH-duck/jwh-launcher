@@ -253,6 +253,36 @@ public final class ModpackImporter {
         }
     }
 
+    /**
+     * Modrinth 清单里的身份信息：{@code name} 是整合包标题，{@code versionId} 是该版本号。
+     *
+     * <p>只用于在下载中心定位同名项目，取不到就返回 null，调用方按普通流程继续。</p>
+     */
+    public record ModrinthMeta(String name, String versionId) {
+    }
+
+    /**
+     * 读取 modrinth.index.json 的标题与版本号。
+     *
+     * <p>注意：清单里 {@code files[].downloads} 的 URL 中出现的 id 是包内各个模组的项目 id，
+     * 不是这个整合包自己的 id，所以只能靠标题在下载中心按名称匹配。</p>
+     */
+    public static ModrinthMeta readModrinthMeta(Path file, String basePrefix) {
+        try {
+            String base = basePrefix == null ? "" : basePrefix;
+            byte[] data = Archive.read(file, base + "modrinth.index.json");
+            if (data == null) return null;
+            org.json.JSONObject idx = new org.json.JSONObject(
+                    new String(data, java.nio.charset.StandardCharsets.UTF_8));
+            String name = idx.optString("name", "");
+            String vid = idx.optString("versionId", "");
+            if (name.isBlank()) return null;
+            return new ModrinthMeta(name.trim(), vid == null ? "" : vid.trim());
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
     /** 识别整合包结构类型（用于提示）。 */
     public static String detectType(Path root) {
         if (Files.exists(root.resolve("modrinth.index.json"))) return "Modrinth 整合包";

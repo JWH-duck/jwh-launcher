@@ -66,6 +66,8 @@ public class DownloadView {
     private ModrinthTab rpTab;
     private ModrinthTab loaderTab;
     private ModpackTab modpackTab;
+    /** 页签容器：拖入整合包跳转时需要切到整合包页签。 */
+    private TabPane tabs;
     /** 版本下载页的加载器融合选择（无（仅原版）/ Fabric / Quilt / Forge / NeoForge）。 */
     private ComboBox<String> loaderPlatform;
     private ComboBox<String> loaderVersionBox;
@@ -77,7 +79,7 @@ public class DownloadView {
     public DownloadView(LauncherApp app) {
         this.app = app;
 
-        TabPane tabs = new TabPane();
+        tabs = new TabPane();
         tabs.getStyleClass().add("jwh-download-tabs");
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         tabs.setStyle("-fx-background-color:transparent;");
@@ -114,6 +116,17 @@ public class DownloadView {
         topDivider.setStyle("-fx-background-color:#261c30; -fx-background-insets:0;");
         topDivider.setPrefHeight(8);
         page.getChildren().add(tabs);
+    }
+
+    /**
+     * 拖入整合包后跳到「安装整合包」页：切到整合包页签，打开带版本列表的详情页。
+     *
+     * <p>只负责导航，不自动开始安装——玩家确认版本无误后自己点「安装」。</p>
+     */
+    public void openModpackDetail(com.jwh.launcher.download.ModrinthApi.Hit hit, String versionId) {
+        if (hit == null || modpackTab == null) return;
+        if (tabs != null) tabs.getSelectionModel().select(modpackTab.asTab());
+        modpackTab.openDetailPage(hit, versionId);
     }
 
     public Node root() {

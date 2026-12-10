@@ -9,6 +9,7 @@ import com.jwh.launcher.game.JavaFinder;
 import com.jwh.launcher.game.InstanceMeta;
 import com.jwh.launcher.game.LocalVersions;
 import com.jwh.launcher.download.ModpackInstaller;
+import com.jwh.launcher.download.ModrinthApi;
 import com.jwh.launcher.download.PackInstaller;
 import com.jwh.launcher.ui.CommunityView;
 import com.jwh.launcher.ui.DownloadView;
@@ -1137,6 +1138,137 @@ public class LauncherApp extends Application {
             case COMPRESS -> ".minecraft 客户端包";
             default -> "整合包";
         };
+        // 只含清单的 .mrpack：先尝试在下载中心定位同名整合包，命中就跳过去由玩家确认版本
+        if (det.type() == ModpackImporter.PackType.MODRINTH) {
+            closePackProgress();
+            setStatus("正在匹配下载中心的整合包…");
+            Ui.async2(() -> locateModrinthPack(packFile.toPath(), det),
+                    located -> {
+                        if (located == null) {
+                            proceedPackInstall(packFile, det, label);
+                            return;
+                        }
+                        packImporting = false;
+                        showDownload();
+                        DownloadView v = ensureDownload();
+                        if (v != null) v.openModpackDetail(located.hit(), located.versionId());
+                        setStatus("已定位到整合包，请确认版本后点安装");
+                        showToast("这个包来自 Modrinth，已跳到对应整合包页面；确认版本后点「安装」。");
+                    },
+                    ex -> proceedPackInstall(packFile, det, label));
+            return;
+        }
+        proceedPackInstall(packFile, det, label);
+    }
+
+    /** 拖入的整合包在下载中心匹配到的项目。 */
+    private record LocatedPack(com.jwh.launcher.download.ModrinthApi.Hit hit, String versionId) {
+    }
+
+    /**
+     * 按清单标题在 Modrinth 找同名整合包项目。
+     *
+     * <p>清单里的 name 常常带前缀或括注（实测 {@code [OG] A Better MC} 对应的项目标题是 {@code Better MC}），
+     * 所以分三档匹配：完全相同 &gt; 去标点后相同 &gt; 去标点后互相包含。候选再拿 {@code versionId}
+     * 与该项目的版本号交叉校验，命中加分。分数不到 70 就返回 null 走普通导入流程，
+     * 宁可不下结论，也不把玩家跳到不相干的项目页上去。</p>
+     */
+    private LocatedPack locateModrinthPack(java.nio.file.Path pack, ModpackImporter.Detection det) {
+        try {
+            ModpackImporter.ModrinthMeta meta = ModpackImporter.readModrinthMeta(pack, det.basePrefix());
+            if (meta == null || meta.name().isBlank()) return null;
+            ModrinthApi api = new ModrinthApi();
+            // 清单标题常带方括号标签（实测 "[OG] A Better MC" 原样搜返回 0 条），
+            // 所以剥掉括注再搜一次，两轮结果按 projectId 去重合并
+            java.util.List<ModrinthApi.Hit> hits = new java.util.ArrayList<>();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (String q : searchQueries(meta.name())) {
+                try {
+                    for (ModrinthApi.Hit h : api.search(q, ModrinthApi.Type.MODPACK, null, null, 10)) {
+                        if (h.projectId() == null || !seen.add(h.projectId())) continue;
+                        hits.add(h);
+                    }
+                } catch (Exception ignored) {
+                    // 单轮搜索失败不影响另一轮
+                }
+            }
+            String nName = normTitle(meta.name());
+            java.util.List<ModrinthApi.Hit> cands = new java.util.ArrayList<>();
+            java.util.Map<String, Integer> scores = new java.util.HashMap<>();
+            for (ModrinthApi.Hit h : hits) {
+                if (h.title() == null) continue;
+                String nTitle = normTitle(h.title());
+                int s = 0;
+                if (h.title().trim().equalsIgnoreCase(meta.name())) {
+                    s = 100;
+                } else if (!nTitle.isEmpty() && nTitle.equals(nName)) {
+                    s = 90;
+                } else if (!nTitle.isEmpty() && !nName.isEmpty()
+                        && (nTitle.contains(nName) || nName.contains(nTitle))) {
+                    s = 70;
+                }
+                if (s == 0) continue;
+                cands.add(h);
+                scores.put(h.projectId(), s);
+            }
+            if (cands.isEmpty()) return null;
+            cands.sort((a, b) -> {
+                int byScore = scores.get(b.projectId()) - scores.get(a.projectId());
+                return byScore != 0 ? byScore : Long.compare(b.downloads(), a.downloads());
+            });
+            // 只对前三个候选拉版本清单，避免为一次拖入打十几个请求
+            ModrinthApi.Hit best = null;
+            int bestScore = -1;
+            int limit = Math.min(3, cands.size());
+            for (int i = 0; i < limit; i++) {
+                ModrinthApi.Hit h = cands.get(i);
+                int s = scores.get(h.projectId());
+                if (!meta.versionId().isBlank()) {
+                    try {
+                        for (ModrinthApi.Version v : api.allVersions(h.projectId())) {
+                            if (meta.versionId().equals(v.versionNumber())
+                                    || meta.versionId().equals(v.id())) {
+                                s += 30;
+                                break;
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // 版本列表拉不到就不加分，仍按标题相似度决定
+                    }
+                }
+                if (s > bestScore) {
+                    bestScore = s;
+                    best = h;
+                }
+            }
+            if (best == null || bestScore < 70) return null;
+            return new LocatedPack(best, meta.versionId());
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /** 搜索词候选：原始标题，再加一条剥掉 {@code [xxx]} / {@code （xxx）} 括注后的标题。 */
+    private static java.util.List<String> searchQueries(String name) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String raw = name == null ? "" : name.trim();
+        if (!raw.isEmpty()) out.add(raw);
+        String stripped = raw.replaceAll("[\\[【(（][^\\]】)）]*[\\]】)）]", " ")
+                .replaceAll("[\\p{P}\\p{Z}\\s]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (!stripped.isEmpty() && !stripped.equalsIgnoreCase(raw)) out.add(stripped);
+        return out;
+    }
+
+    /** 标题归一化：小写并去掉所有标点与空白，用于容忍 {@code [OG] } 这类前缀。 */
+    private static String normTitle(String s) {
+        if (s == null) return "";
+        return s.toLowerCase(java.util.Locale.ROOT).replaceAll("[\\p{P}\\p{Z}\\s]+", "");
+    }
+
+    /** 原导入流程：确认弹窗 → PackInstaller 全程安装。 */
+    private void proceedPackInstall(java.io.File packFile, ModpackImporter.Detection det, String label) {
         // 模态确认弹窗与进度窗不能并行，先收掉识别进度窗
         closePackProgress();
         boolean go = Ui.confirm("导入整合包", "检测到 " + label + "：\n" + packFile.getName()
