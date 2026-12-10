@@ -1375,8 +1375,13 @@ public class GameLauncher {
                           SkinServer skin, String quickPlay,
                           Consumer<String> logLine, Consumer<Integer> onExit) throws IOException {
         LaunchCommand lc = buildCommand(versionId, account, javaExe, skin, quickPlay);
+        // 首次启动准备：新版本第一次打开不弹「选择语言」「辅助功能」引导页，直接进主菜单且默认简体中文
+        boolean firstRunPatched = FirstRunSetup.apply(lc.workingDir());
         // 首行输出完整启动命令，便于排查（含 javaagent、全部游戏参数）
         if (logLine != null) {
+            if (firstRunPatched) {
+                logLine.accept("[JWH] 首次启动准备：已设为简体中文并跳过引导页");
+            }
             logLine.accept("[JWH] 启动命令: " + String.join(" ", lc.command()));
         }
         // 同时落盘日志，方便事后排查
