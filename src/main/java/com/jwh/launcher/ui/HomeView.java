@@ -113,6 +113,8 @@ public class HomeView {
 
     /** 主页皮肤小人：与皮肤库同一个渲染器，皮肤同步「皮肤库正在使用」的那张。 */
     private SkinCanvas homeSkin;
+    /** 游戏运行中：暂停主页小人的 60fps 3D 渲染，把 CPU 让给游戏加载 mod。 */
+    private volatile boolean ambientPaused = false;
 
     /** 入场是否已自动打过招呼：仅首次进主页播一次，之后切回主页不再重复。 */
     private boolean greeted = false;
@@ -146,6 +148,21 @@ public class HomeView {
             if (im != null) return im;
         }
         return VANILLA_ICON;
+    }
+
+    /**
+     * 游戏运行期间暂停主页的环境渲染（3D 皮肤小人 60fps）。
+     * 一个 240×232 的 3D 人物在 mod 加载阶段持续重绘，等于和白送出去的游戏抢 CPU；
+     * 退出或启动失败后由 {@code LauncherApp.setGameRunning(false)} 恢复。
+     */
+    public void setAmbientPaused(boolean paused) {
+        this.ambientPaused = paused;
+        if (homeSkin == null) return;
+        if (paused) {
+            homeSkin.stopAnimation();
+        } else if (homeSkin.getScene() != null) {
+            homeSkin.startAnimation();
+        }
     }
 
     public HomeView(LauncherApp app) {
@@ -388,7 +405,7 @@ public class HomeView {
                 nowScene.addEventFilter(javafx.scene.input.MouseEvent.MOUSE_MOVED, this::aimHomeSkinAt);
                 nowScene.addEventFilter(javafx.scene.input.MouseEvent.MOUSE_EXITED,
                         ev -> { if (this.homeSkin != null) this.homeSkin.clearHeadAim(); });
-                this.homeSkin.startAnimation();
+                if (!ambientPaused) this.homeSkin.startAnimation();
             } else {
                 this.homeSkin.stopAnimation();
             }
@@ -2271,7 +2288,7 @@ public class HomeView {
         }
         Path javaExe = jc.javaExe();
         if (jc.autoUpgraded()) {
-            app.gameLog.appendText("[JWH] 已按版本自动选择 Java " + jc.actualMajor() + "（该版本需要 Java " + jc.needMajor() + "）\n");
+            app.gameLogSink.append("[JWH] 已按版本自动选择 Java " + jc.actualMajor() + "（该版本需要 Java " + jc.needMajor() + "）");
         }
         // 文件检查
         try {
@@ -2288,17 +2305,14 @@ public class HomeView {
         // Mod 兼容性预检：只做记录，不再弹窗打断启动。
         // 「缺少前置 / 前置版本不匹配 / Mod 冲突」都只是按 jar 元数据做的静态推断，
         // 多数情况游戏照样能进；真正起不来时退出流程会带上具体条目，无需在启动前拦一道。
+        //
+        // 这里的解析（364~456 个 jar 逐个开 zip 读 metadata）改到下面的后台线程里做，
+        // 不再占着 FX 线程；结果用 AtomicReference 传给退出回调，退出时不再重复解析一遍。
         Path modsDir = app.config.gameDirFor(v.id()).resolve("mods");
-        List<ModCheck.Issue> modIssues = ModCheck.check(modsDir, v.mcBase(), v.loaderVer(),
-                Runtime.version().feature());
+        final java.util.concurrent.atomic.AtomicReference<List<ModCheck.Issue>> modIssuesRef =
+                new java.util.concurrent.atomic.AtomicReference<>(java.util.List.of());
 
-        app.gameLog.clear();
-        if (!modIssues.isEmpty()) {
-            app.gameLog.appendText("[JWH] Mod 兼容性预检：" + modIssues.size() + " 条疑似问题（不阻止启动）\n");
-            for (ModCheck.Issue it : modIssues) {
-                app.gameLog.appendText("  【" + it.type() + "】" + it.modFile() + " — " + it.message() + "\n");
-            }
-        }
+        app.gameLogSink.reset();
         app.setStatus("正在启动 " + v.id());
         launchBtn.setDisable(true);
         // 进游戏就把背景音乐停下，免得和游戏声音撞在一起
@@ -2359,24 +2373,48 @@ public class HomeView {
         // 「多人游戏」带的地址只用这一次，无论成功失败都不留给下一次普通启动
         final String quickPlay = pendingQuickPlay;
         pendingQuickPlay = null;
+        final long clickAtNs = System.nanoTime();
+        // 游戏加载阶段把本机 CPU 让出来：暂停主页背景粒子（78 个高斯模糊圆、16ms 一帧）
+        app.setGameRunning(true);
 
         // 后台启动：避免阻塞 FX
         Ui.async(() -> {
+            // Mod 预检放后台（几百个 jar 开 zip 读元数据），结果留给退出回调复用，退出时不再重跑
+            java.util.List<ModCheck.Issue> pre = java.util.List.of();
+            try {
+                pre = ModCheck.check(modsDir, v.mcBase(), v.loaderVer(), Runtime.version().feature());
+            } catch (Exception ignored) {
+            }
+            modIssuesRef.set(pre);
+            if (pre.isEmpty()) {
+                app.gameLogSink.append("[JWH] Mod 兼容性预检：未发现前置缺失 / 版本冲突");
+            } else {
+                StringBuilder preSb = new StringBuilder("[JWH] Mod 兼容性预检：" + pre.size() + " 条疑似问题（不阻止启动）");
+                for (ModCheck.Issue it : pre) {
+                    preSb.append('\n').append("  【").append(it.type()).append("】").append(it.modFile())
+                            .append(" — ").append(it.message());
+                }
+                app.gameLogSink.appendBlock(preSb.toString());
+            }
+            final java.util.concurrent.atomic.AtomicLong firstLineNs =
+                    new java.util.concurrent.atomic.AtomicLong(0L);
             Process p = app.gameLauncher.launch(v.id(), acc, javaExe, ss, quickPlay, line -> {
                 // 联机端口由陶瓦自己扫（它监听游戏发出的局域网广播），启动器不再解析游戏日志
-                Platform.runLater(() -> {
-                    app.gameLog.appendText(line + "\n");
-                });
+                if (firstLineNs.compareAndSet(0L, System.nanoTime())) {
+                    app.gameLogSink.append("[JWH] 启动器侧准备完成，用时 "
+                            + ((System.nanoTime() - clickAtNs) / 1_000_000L) + " ms；游戏开始输出日志");
+                }
+                app.gameLogSink.append(line);
             }, code -> {
-                List<ModCheck.Issue> issues = ModCheck.check(modsDir, v.mcBase(), v.loaderVer(),
-                        Runtime.version().feature());
+                final List<ModCheck.Issue> issues = modIssuesRef.get();
                 Platform.runLater(() -> {
+                    app.setGameRunning(false);
                     if (ss != null) ss.stop();
                     launchBtn.setDisable(false);
                     // 回到启动器，音乐从进游戏前的位置接着放
                     if (musicBar() != null) musicBar().resumeAfterGame();
                     app.setStatus("游戏退出，退出码 " + code);
-                    app.gameLog.appendText("\n===== 游戏已退出（代码 " + code + "）=====\n");
+                    app.gameLogSink.append("\n===== 游戏已退出（代码 " + code + "）=====\n");
                     if (code != 0) {
                         // 只要 Mod 检查没报问题，就一定是文件/运行环境层面的：把日志里真正的那行错误拿出来。
                         String hint = issues.isEmpty() ? lastLogHint(v.id()) : null;
@@ -2431,19 +2469,19 @@ public class HomeView {
         }, ok -> {
             launchBtn.setDisable(false);
             app.setStatus("游戏进程已启动");
-            app.gameLog.appendText("===== 游戏已启动（关闭启动器不影响游戏运行）=====\n");
+            app.gameLogSink.append("===== 游戏已启动（关闭启动器不影响游戏运行）=====");
             // 游戏进程真正跑起来后，小人自动欢呼一次（不是点启动按钮那一下）
             if (this.homeSkin != null && this.homeSkin.hasSkin()) this.homeSkin.playCheer();
         }, err -> {
-            List<ModCheck.Issue> issues = ModCheck.check(modsDir, v.mcBase(), v.loaderVer(),
-                    Runtime.version().feature());
+            final List<ModCheck.Issue> issues = modIssuesRef.get();
             Platform.runLater(() -> {
+                app.setGameRunning(false);
                 if (ss != null) ss.stop();
                 launchBtn.setDisable(false);
                 // 启动失败也把音乐恢复，别让播放器一直哑着
                 if (musicBar() != null) musicBar().resumeAfterGame();
                 app.setStatus("启动失败");
-                app.gameLog.appendText("===== 启动失败：" + err.getMessage() + " =====\n");
+                app.gameLogSink.append("===== 启动失败：" + err.getMessage() + " =====");
                 StringBuilder sb = new StringBuilder("游戏启动失败：" + err.getMessage() + "\n\n");
                 if (!issues.isEmpty()) {
                     sb.append("可能由以下 Mod 兼容性问题导致：\n\n");

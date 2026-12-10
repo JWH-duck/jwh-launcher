@@ -1374,7 +1374,9 @@ public class GameLauncher {
     public Process launch(String versionId, LauncherConfig.Account account, Path javaExe,
                           SkinServer skin, String quickPlay,
                           Consumer<String> logLine, Consumer<Integer> onExit) throws IOException {
+        long buildStartNs = System.nanoTime();
         LaunchCommand lc = buildCommand(versionId, account, javaExe, skin, quickPlay);
+        long buildMs = (System.nanoTime() - buildStartNs) / 1_000_000L;
         // 首次启动准备：新版本第一次打开不弹「选择语言」「辅助功能」引导页，直接进主菜单且默认简体中文
         boolean firstRunPatched = FirstRunSetup.apply(lc.workingDir());
         // 首行输出完整启动命令，便于排查（含 javaagent、全部游戏参数）
@@ -1382,23 +1384,32 @@ public class GameLauncher {
             if (firstRunPatched) {
                 logLine.accept("[JWH] 首次启动准备：已设为简体中文并跳过引导页");
             }
+            logLine.accept("[JWH] 组装启动命令 " + buildMs + " ms（classpath / 依赖库校验 / 参数展开）");
             logLine.accept("[JWH] 启动命令: " + String.join(" ", lc.command()));
         }
-        // 同时落盘日志，方便事后排查
-        java.io.PrintWriter logFile = null;
+        // 同时落盘日志，方便事后排查。
+        // 这里不能用 autoFlush 的 PrintWriter：mod 多的整合包一次加载会打几万行，
+        // 逐行 flush 等于几万次小 IO，日志线程一慢还会顶住游戏的 stdout 管道（反压游戏自身的日志写入）。
+        // 改成 64KB 缓冲，攒够 512 行或 1 秒再落盘。
+        java.io.BufferedWriter logFile = null;
         try {
             Path logDir = java.nio.file.Files.createDirectories(
                     ConfigManager.configPath().getParent().resolve("logs"));
             String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date());
-            logFile = new java.io.PrintWriter(
+            logFile = new java.io.BufferedWriter(
                     new java.io.OutputStreamWriter(
                             java.nio.file.Files.newOutputStream(logDir.resolve("game-" + versionId + "-" + ts + ".log")),
-                            StandardCharsets.UTF_8), true);
+                            StandardCharsets.UTF_8), 1 << 16);
         } catch (Exception ignored) {
         }
-        final java.io.PrintWriter logFile0 = logFile;
+        final java.io.BufferedWriter logFile0 = logFile;
         if (logFile0 != null) {
-            logFile0.println("[JWH] 启动命令: " + String.join(" ", lc.command()));
+            try {
+                logFile0.write("[JWH] 启动命令: " + String.join(" ", lc.command()));
+                logFile0.newLine();
+                logFile0.flush();
+            } catch (Exception ignored) {
+            }
         }
         ProcessBuilder pb = new ProcessBuilder(lc.command());
         pb.directory(lc.workingDir().toFile());
@@ -1414,9 +1425,26 @@ public class GameLauncher {
             try (var in = p.getInputStream();
                  var reader = new java.io.BufferedReader(new java.io.InputStreamReader(in, StandardCharsets.UTF_8))) {
                 String line;
+                long lastFlushNs = System.nanoTime();
+                int buffered = 0;
                 while ((line = reader.readLine()) != null) {
                     if (logLine != null) logLine.accept(line);
-                    if (logFile0 != null) logFile0.println(line);
+                    if (logFile0 != null) {
+                        try {
+                            logFile0.write(line);
+                            logFile0.newLine();
+                        } catch (Exception ignored) {
+                        }
+                        buffered++;
+                        if (buffered >= 512 || System.nanoTime() - lastFlushNs > 1_000_000_000L) {
+                            try {
+                                logFile0.flush();
+                            } catch (Exception ignored) {
+                            }
+                            buffered = 0;
+                            lastFlushNs = System.nanoTime();
+                        }
+                    }
                     // 游戏内 agent 开局域网后打 [JWH-AutoLan] READY port=N：房主房间立刻拿到准确端口。
                     int at = line == null ? -1 : line.indexOf("READY port=");
                     if (at >= 0) {
@@ -1435,11 +1463,22 @@ public class GameLauncher {
             }
             try {
                 int code = p.waitFor();
-                if (logFile0 != null) logFile0.println("===== 进程退出码: " + code + " =====");
+                if (logFile0 != null) {
+                    try {
+                        logFile0.write("===== 进程退出码: " + code + " =====");
+                        logFile0.newLine();
+                    } catch (Exception ignored) {
+                    }
+                }
                 if (onExit != null) onExit.accept(code);
             } catch (InterruptedException ignored) {
             } finally {
-                if (logFile0 != null) logFile0.close();
+                if (logFile0 != null) {
+                    try {
+                        logFile0.close();
+                    } catch (Exception ignored) {
+                    }
+                }
             }
         }, "game-log-reader");
         t.setDaemon(true);

@@ -17,6 +17,7 @@ import com.jwh.launcher.ui.HomeView;
 import com.jwh.launcher.ui.AboutView;
 import com.jwh.launcher.ui.AnimatedBackground;
 import com.jwh.launcher.ui.AuthLoginView;
+import com.jwh.launcher.ui.GameLogSink;
 import com.jwh.launcher.ui.LogView;
 import com.jwh.launcher.ui.LoginView;
 import com.jwh.launcher.ui.MultiplayerView;
@@ -372,6 +373,11 @@ public class LauncherApp extends Application {
     private AboutView aboutView;
     /** 共享游戏输出日志区（主页已移除，展示于左侧导航「日志」页）。 */
     public final javafx.scene.control.TextArea gameLog = new javafx.scene.control.TextArea();
+    /**
+     * 游戏日志落屏器：后台线程只入队，FX 线程每 250ms 合并写一次。
+     * mod 多的整合包一次加载几万行输出，逐行 runLater 会把 FX 线程压住 —— 卡顿的主要来源。
+     */
+    public final GameLogSink gameLogSink = new GameLogSink(gameLog);
 
     /** 主界面 Scene（在加载页阶段就建好并预热，主窗一开就是成品）。 */
     private Scene bootScene;
@@ -383,6 +389,8 @@ public class LauncherApp extends Application {
     @Override
     public void start(Stage stage) {
         this.stage = stage;
+        // 日志落屏器（合并 250ms 一次），必须在 FX 线程启动
+        gameLogSink.start();
         // 自更新脚本收尾后可能残留（cmd 正在读取 bat 时无法自删）：启动时顺手清掉。
         try {
             java.nio.file.Files.deleteIfExists(appDir().resolve("jwh-update.bat"));
@@ -1941,12 +1949,28 @@ public class LauncherApp extends Application {
     }
 
     /**
+     * 是否正在启动 / 运行游戏。
+     * 游戏加载 mod 的阶段本机 CPU 已经吃满（几百个 jar 解压 + 类加载），
+     * 这时再让 78 个带高斯模糊的粒子以 16ms 一帧刷下去，只会互相抢 CPU —— 启动更慢、更卡。
+     * 因此启动开始就暂停背景粒子，退出或失败后恢复。
+     */
+    private volatile boolean gameRunning = false;
+
+    /** 启动 / 退出游戏时切换背景粒子（FX 线程调用）。 */
+    public void setGameRunning(boolean running) {
+        this.gameRunning = running;
+        syncAnimatedBackground();
+        // 主页那个 3D 皮肤小人是常驻 60fps 渲染，游戏加载 mod 时也该停下来
+        if (homeView != null) homeView.setAmbientPaused(running);
+    }
+
+    /**
      * 按「模式 + 是否主页」挂载 / 移除最底层动态背景并启停粒子动画。
      * 只有默认模式且停留在主页才挂动画层；其余情况移除并停止时间线，避免空跑。
      */
     private void syncAnimatedBackground() {
         if (shell == null) return;
-        boolean want = isDefaultMode() && isOnHome();
+        boolean want = isDefaultMode() && isOnHome() && !gameRunning;
         if (want) {
             if (animatedBg == null) {
                 animatedBg = new AnimatedBackground();

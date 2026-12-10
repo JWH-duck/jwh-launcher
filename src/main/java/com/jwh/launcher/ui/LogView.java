@@ -31,7 +31,7 @@ public class LogView {
         t.setStyle("-fx-font-size:16px; -fx-font-weight:bold; -fx-text-fill:" + Ui.TEXT + ";");
         Button clear = new Button("清空日志");
         clear.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-        clear.setOnAction(e -> app.gameLog.clear());
+        clear.setOnAction(e -> app.gameLogSink.reset());
         titleRow.getChildren().addAll(t, clear);
 
         TextArea log = app.gameLog; // 共享日志区
