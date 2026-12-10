@@ -253,10 +253,17 @@ public class ModpackInstaller {
         }
 
         // 5. 下载 index.files 里的内容（mods / config / 资源包等）：并发 + 单文件 90s 预算快速踢出
+        //    取用顺序：包内自带 → 本地文件缓存命中 → 才联网下载。
+        //    清单里同一个文件通常给了 2~3 条地址（CurseForge 两条 + Modrinth CDN），
+        //    过去只取第一条，官方 CF 域名一慢就整批被拖住；现在全部交给下载器按本机
+        //    实测速度排序、失败自动换源，早已 410 的备用地址会被淘汰掉。
         JSONArray files = index.optJSONArray("files");
         int total = files == null ? 0 : files.length();
         List<DownloadManager.Task> contentTasks = new ArrayList<>();
+        java.util.Map<Path, String> shaOfTarget = new java.util.HashMap<>();
+        ModFileCache cache = new ModFileCache(config.minecraftPath().resolve("jwh-cache"));
         int fromPack = 0;
+        int fromCache = 0;
         if (files != null) {
             for (int i = 0; i < files.length(); i++) {
                 JSONObject fo = files.optJSONObject(i);
@@ -271,17 +278,35 @@ public class ModpackInstaller {
                     fromPack++;
                     continue;
                 }
+                JSONObject hashes = fo.optJSONObject("hashes");
+                String sha1 = hashes == null ? "" : hashes.optString("sha1", "");
+                long size = fo.optLong("fileSize", -1);
+                // 本地缓存：这台机器装过同一个包（或装过用到同一份文件的包），就不必再下一遍
+                Path hit = cache.lookup(sha1, size);
+                if (hit != null && cache.materialize(hit, dest)) {
+                    fromCache++;
+                    // 从缓存铺到实例也要真拷 1.6GB，没有进度会像卡死
+                    if (listener != null && fromCache % 25 == 0) {
+                        listener.onProgress("本地缓存已有 " + fromCache + " 个，正在铺到实例", fromCache, total);
+                    }
+                    continue;
+                }
                 if (ctl != null && ctl.isCancelled()) throw new IOException("整合包安装已取消");
-                contentTasks.add(new DownloadManager.Task(dl.getString(0), dest, -1, path, null));
+                List<String> extra = new ArrayList<>();
+                for (int k = 2; k < dl.length(); k++) extra.add(dl.getString(k));
+                contentTasks.add(new DownloadManager.Task(dl.getString(0), dest, size, path,
+                        dl.length() > 1 ? dl.getString(1) : null, extra));
+                if (!sha1.isBlank()) shaOfTarget.put(dest, sha1);
             }
         }
         if (!contentTasks.isEmpty()) {
             // 本地包原地安装时先说明下载来源，玩家才知道这份流量是启动器内直连官方源、没绕中继。
             // 说明单独发一条，进度条上的文案保持短，避免把进度条顶变形
             if (!allowRelay && listener != null) {
-                String head = fromPack > 0
-                        ? "本地整合包：包内已带 " + fromPack + " 个内容文件直接使用，其余按清单在启动器内直连官方源下载（不走加速中继）"
-                        : "本地整合包：按包内清单在启动器内直连官方源下载内容（不走加速中继）";
+                // 文案保持短：进度弹窗宽度是固定的，长句会把进度条挤变形。
+                // 「为什么还要下载」的解释放在完成提示与日志里，不塞进这一行。
+                String head = "本地整合包：自带 " + fromPack + " · 缓存 " + fromCache
+                        + " · 待下载 " + contentTasks.size();
                 listener.onProgress(head, 0, contentTasks.size());
             }
             String prefix = allowRelay ? "下载整合包内容 " : "启动器内直连下载 ";
@@ -311,6 +336,30 @@ public class ModpackInstaller {
                 }
                 failed = dm.run(retry);
             }
+            // 下成功的按 sha1 收进本地缓存：同一个包再导入、或删了实例重装时这部分不再下载
+            if (ctl == null || !ctl.isCancelled()) {
+                int cached = 0;
+                int skipped = 0;
+                for (DownloadManager.Task t : contentTasks) {
+                    if (failed.contains(t)) continue;
+                    String sha1 = shaOfTarget.get(t.target());
+                    if (sha1 == null) continue;
+                    if (cache.store(t.target(), sha1)) {
+                        cached++;
+                        if (listener != null && cached % 40 == 0) {
+                            listener.onProgress("建立本地缓存 " + cached + "/" + contentTasks.size(),
+                                    cached, contentTasks.size());
+                        }
+                    } else {
+                        skipped++;
+                    }
+                }
+                // 缓存建不成不影响本次安装：文件已经铺在实例里，下次重装只是仍要下载
+                if (skipped > 0) {
+                    DownloadLog.record("IO", "cache-store", null, "",
+                            0, skipped + " 个文件未能写入缓存（磁盘空间或权限）");
+                }
+            }
             if (!failed.isEmpty()) {
                 if (ctl != null && ctl.isCancelled()) throw new IOException("整合包安装已取消");
                 StringBuilder sb = new StringBuilder("整合包内容下载失败：");
@@ -332,9 +381,17 @@ public class ModpackInstaller {
             deleteDir(config.versionsPath().resolve(inst.baseId()));
         }
         if (listener != null) {
-            String done = fromPack > 0
-                    ? "整合包安装完成：包内直用 " + fromPack + " 个，下载 " + contentTasks.size() + " 个"
-                    : "整合包安装完成";
+            String done;
+            if (contentTasks.isEmpty()) {
+                done = "整合包安装完成：包内自带 " + fromPack + " 个 + 本地缓存 " + fromCache + " 个，无需联网";
+            } else if (fromCache > 0) {
+                done = "整合包安装完成：包内 " + fromPack + " · 缓存 " + fromCache
+                        + " · 新下载 " + contentTasks.size() + " 个";
+            } else if (fromPack > 0) {
+                done = "整合包安装完成：包内自带 " + fromPack + " 个，下载 " + contentTasks.size() + " 个";
+            } else {
+                done = "整合包安装完成：下载 " + contentTasks.size() + " 个内容文件";
+            }
             listener.onProgress(done, total, total);
         }
         return packId;
