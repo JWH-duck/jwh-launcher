@@ -37,8 +37,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 设置页（三标签：个性化 / 启动环境 / 其他）。
- * 现有控件按稿面归类到三个标签；改动后防抖自动保存并生效，右上角仅保留「恢复默认」重置各项。
+ * 设置页（四标签：个性化 / 启动环境 / 其他 / 日志）。
+ * 现有控件按稿面归类到三个设置标签，日志标签直接嵌游戏输出；改动后防抖自动保存并生效，右上角仅保留「恢复默认」重置各项。
  */
 public class SettingsView {
 
@@ -84,10 +84,10 @@ public class SettingsView {
 
     /** 内存分配区块（供外部定位滚动到该设置项）。 */
     private VBox memoryRow;
-    private VBox tabPersonal, tabEnv, tabOther;
-    private final Label[] tabLabels = new Label[3];
+    private VBox tabPersonal, tabEnv, tabOther, tabLog;
+    private final Label[] tabLabels = new Label[4];
     /** 标签下方的下划线（选中显示，未选中透明），宽度跟随文字。 */
-    private final javafx.scene.layout.Region[] tabUnderlines = new javafx.scene.layout.Region[3];
+    private final javafx.scene.layout.Region[] tabUnderlines = new javafx.scene.layout.Region[4];
     private int activeTab = 0;
     /** 仅包裹三标签内容区的滚动容器；标签行与操作钮固定在其上方不随滚动。 */
     private ScrollPane contentScroll;
@@ -168,6 +168,12 @@ public class SettingsView {
         switchTab(1);
     }
 
+    /** 切到「日志」标签（导航「更多」里的日志入口并入设置后使用）。 */
+    public void openLogTab() {
+        switchTab(3);
+        if (contentScroll != null) contentScroll.setVvalue(0);
+    }
+
     // ------------------------------------------------------------------ 标签切换
 
     private void switchTab(int idx) {
@@ -175,6 +181,7 @@ public class SettingsView {
         applyTab(tabPersonal, idx == 0);
         applyTab(tabEnv, idx == 1);
         applyTab(tabOther, idx == 2);
+        applyTab(tabLog, idx == 3);
         for (int i = 0; i < tabLabels.length; i++) {
             if (tabLabels[i] != null) tabLabels[i].setStyle(tabStyle(i == idx));
             if (tabUnderlines[i] != null) tabUnderlines[i].setOpacity(i == idx ? 1 : 0);
@@ -270,7 +277,7 @@ public class SettingsView {
         HBox topRow = new HBox(16);
         topRow.setAlignment(Pos.CENTER_LEFT);
 
-        String[] titles = {"个性化", "启动环境", "其他"};
+        String[] titles = {"个性化", "启动环境", "其他", "日志"};
         for (int i = 0; i < titles.length; i++) {
             final int idx = i;
             Label tab = new Label(titles[i]);
@@ -313,8 +320,9 @@ public class SettingsView {
         tabPersonal = buildPersonal();
         tabEnv = buildEnv();
         tabOther = buildOther();
+        tabLog = buildLogTab();
 
-        VBox content = new VBox(0, tabPersonal, tabEnv, tabOther);
+        VBox content = new VBox(0, tabPersonal, tabEnv, tabOther, tabLog);
         content.setPadding(new Insets(18, 0, 0, 0));
 
         contentScroll = new ScrollPane(content);
@@ -675,6 +683,19 @@ public class SettingsView {
         about.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:13px;");
         v.getChildren().add(about);
 
+        return v;
+    }
+
+    // ------------------------------------------------------------------ 标签④ 日志
+
+    /**
+     * 日志标签：直接嵌 {@link LogView} 的内容块（共享同一块游戏输出），
+     * 原「更多」菜单里的日志入口已并入这里，不再单独占一个页面。
+     */
+    private VBox buildLogTab() {
+        VBox v = new VBox(0);
+        v.setPadding(new Insets(4, 0, 0, 0));
+        v.getChildren().add(app.logPanel());
         return v;
     }
 

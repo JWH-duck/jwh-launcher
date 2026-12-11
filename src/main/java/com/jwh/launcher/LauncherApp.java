@@ -1761,6 +1761,16 @@ public class LauncherApp extends Application {
         showSettings(false);
     }
 
+    /** 打开设置页并直接落在「日志」标签（原「更多」里的日志入口并入设置后使用）。 */
+    public void showSettingsLog() {
+        exitSub();
+        hideFullPage();
+        setContent(settingsNode());
+        setNavActiveFor(settingsView);
+        setStatus("设置 · 日志");
+        javafx.application.Platform.runLater(() -> ensureSettings().openLogTab());
+    }
+
     /** 切换到设置页；atMemory=true 时自动滚动到「内存分配」区块（主页 Java/内存 按钮用）。 */
     public void showSettings(boolean atMemory) {
         exitSub();
@@ -2437,7 +2447,7 @@ public class LauncherApp extends Application {
         }
     }
 
-    /** 「更多」弹出菜单：日志 / 关于 / 账号管理。 */
+    /** 「更多」弹出菜单：关于 / 账号管理（日志已并入设置页的标签行）。 */
     private void showMoreMenu() {
         hideMorePopup();
         Popup pop = new Popup();
@@ -2445,7 +2455,6 @@ public class LauncherApp extends Application {
         VBox menu = new VBox(4);
         menu.setStyle("-fx-background-color:#1c0d2e; -fx-background-radius:12; -fx-padding:10;");
         menu.getChildren().addAll(
-                moreMenuItem("日志", this::openLog),
                 moreMenuItem("关于", this::openAbout),
                 moreMenuItem("账号管理", this::openAccountSettings));
         pop.getContent().add(menu);
@@ -2472,13 +2481,6 @@ public class LauncherApp extends Application {
             morePopup.hide();
             morePopup = null;
         }
-    }
-
-    private void openLog() {
-        exitSub();
-        hideFullPage();
-        setContent(ensureLog().root());
-        setStatus("日志");
     }
 
     private void openAbout() {
@@ -2555,6 +2557,11 @@ public class LauncherApp extends Application {
     private LogView ensureLog() {
         if (logView == null) logView = new LogView(this);
         return logView;
+    }
+
+    /** 设置页「日志」标签要嵌的内容块（共享同一块游戏输出）。 */
+    public VBox logPanel() {
+        return ensureLog().embedded();
     }
 
     private AboutView ensureAbout() {
