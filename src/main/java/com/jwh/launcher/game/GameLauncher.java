@@ -1257,10 +1257,20 @@ public class GameLauncher {
         throw new IOException("未找到 FML loader 库（net/neoforged/fancymodloader/loader/*），请重新安装 NeoForge");
     }
 
-    /** 解压 8 个 lwjgl natives jar 的 dll 到 libraries/jwh-natives（展平到根目录，跳过 META-INF/非 dll）。 */
+    /**
+     * 解压 8 个 lwjgl natives jar 的 dll 到 libraries/jwh-natives（展平到根目录，跳过 META-INF/非 dll）。
+     * <p>
+     * 不能无脑覆盖。Windows 下已被 LoadLibrary 映射的 dll 会被系统锁住写入（实测复制替换必报
+     * 「另一个程序正在使用此文件」），只要上一次的游戏或残留 java 进程还占着 freetype.dll，
+     * 覆盖写就会失败并把整次启动判成失败——这正是「昨天能进、今天点启动直接报 freetype.dll」的来源。
+     * 因此这里按「同名且大小一致就跳过」处理，只有内容真变了才重写；
+     * 真写不进去时，只要旧文件还在（非空）就沿用旧文件照常启动，并记录原因。
+     */
     private static Path prepareNeoForgeNatives(Path libs, List<String> nativesRels) throws IOException {
         Path outDir = libs.resolve("jwh-natives");
         Files.createDirectories(outDir);
+        int skipped = 0, wrote = 0;
+        List<String> fatal = new ArrayList<>();
         for (String rel : nativesRels) {
             Path jar = libs.resolve(rel.replace('/', java.io.File.separatorChar));
             if (!Files.exists(jar)) continue;
@@ -1277,14 +1287,69 @@ public class GameLauncher {
                     if (fileName.contains("/") || fileName.contains("\\")) continue;
                     Path out = outDir.resolve(fileName).normalize();
                     Files.createDirectories(out.getParent());
+                    long inSize = e.getSize();
+                    long cur = -1L;
+                    try {
+                        if (Files.isRegularFile(out)) cur = Files.size(out);
+                    } catch (IOException ignored) {
+                    }
+                    // 同名 dll 大小一致：内容视为完好，直接跳过（游戏还开着也能照常启动）
+                    if (inSize > 0 && cur == inSize) {
+                        skipped++;
+                        continue;
+                    }
                     try (java.io.InputStream in = zf.getInputStream(e)) {
                         Files.copy(in, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        wrote++;
+                    } catch (IOException ex) {
+                        // 写不进去：旧文件只要还在（非空）就沿用，别让整次启动失败
+                        if (cur > 0) {
+                            skipped++;
+                            continue;
+                        }
+                        fatal.add(fileName + " ← " + oneLine(ex));
                     }
                 }
             } catch (java.util.zip.ZipException ignored) {
             }
         }
+        if (!fatal.isEmpty()) {
+            StringBuilder sb = new StringBuilder("原生库解压失败（文件被占用或没有写权限，和 Mod 无关）：\n");
+            for (int i = 0; i < Math.min(3, fatal.size()); i++) sb.append("· ").append(fatal.get(i)).append('\n');
+            sb.append("处理办法：在任务管理器结束仍在运行的游戏 / javaw 进程，或删除 libraries\\jwh-natives 目录后重试。");
+            throw new IOException(sb.toString());
+        }
         return outDir;
+    }
+
+    /** 异常信息压成一行（Windows 的占用提示自带换行，直接拼进弹窗会很难看）。 */
+    private static String oneLine(Throwable t) {
+        String reason = null;
+        String name = null;
+        if (t instanceof java.nio.file.FileSystemException fse) {
+            reason = fse.getReason();
+            String file = fse.getFile();
+            if (file != null && !file.isBlank()) {
+                int slash = Math.max(file.lastIndexOf('\\'), file.lastIndexOf('/'));
+                name = slash >= 0 && slash + 1 < file.length() ? file.substring(slash + 1) : file;
+            }
+        }
+        if (reason == null || reason.isBlank()) {
+            // Windows 上 NIO 常常只给路径、reason 为空，按异常类型补一句人话
+            if (t instanceof java.nio.file.AccessDeniedException) {
+                reason = "拒绝访问（可能被其它进程占用，或没有写权限）";
+            } else if (t instanceof java.nio.file.NoSuchFileException) {
+                reason = "文件不存在";
+            } else if (t instanceof java.nio.file.FileAlreadyExistsException) {
+                reason = "文件已存在";
+            } else {
+                reason = t.getMessage() == null || t.getMessage().isBlank()
+                        ? t.getClass().getSimpleName() : t.getMessage();
+            }
+        }
+        String m = (name == null || name.isBlank() ? "" : name + "：") + reason;
+        m = m.replace('\r', ' ').replace('\n', ' ').trim();
+        return m.length() > 120 ? m.substring(0, 120) + "…" : m;
     }
 
     /** 合并继承版本（基础版本在前）+ 当前版本的依赖库，按库 name 去重（当前版本优先）。 */

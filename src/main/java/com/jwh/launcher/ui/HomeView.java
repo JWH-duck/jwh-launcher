@@ -2481,9 +2481,19 @@ public class HomeView {
                 // 启动失败也把音乐恢复，别让播放器一直哑着
                 if (musicBar() != null) musicBar().resumeAfterGame();
                 app.setStatus("启动失败");
-                app.gameLogSink.append("===== 启动失败：" + err.getMessage() + " =====");
-                StringBuilder sb = new StringBuilder("游戏启动失败：" + err.getMessage() + "\n\n");
-                if (!issues.isEmpty()) {
+                String em = err.getMessage() == null ? "" : err.getMessage();
+                app.gameLogSink.append("===== 启动失败：" + em + " =====");
+                // 原生库被占用 / 写不进去这类环境问题跟 Mod 无关，
+                // 别把一串 Mod 清单怼在用户脸上（截图里就是这种误导）。
+                boolean envFail = em.contains("原生库") || em.contains("jwh-natives")
+                        || em.contains("正在使用") || em.contains("being used by another process");
+                StringBuilder sb = new StringBuilder("游戏启动失败：" + em + "\n\n");
+                if (envFail) {
+                    sb.append("这不是 Mod 的问题，是文件被另一个进程占着、或没有写权限：\n\n")
+                            .append("· 打开任务管理器，结束仍在运行的「Java(TM) Platform SE binary」/ javaw / 游戏进程，等 10 秒再点启动；\n")
+                            .append("· 还不行就删掉实例目录下的 libraries\\jwh-natives 文件夹，启动器会重新解压原生库；\n")
+                            .append("· 杀毒软件把这几个 .dll 锁着时，把启动器目录加入白名单再试。");
+                } else if (!issues.isEmpty()) {
                     sb.append("可能由以下 Mod 兼容性问题导致：\n\n");
                     for (ModCheck.Issue it : issues) {
                         sb.append("【").append(it.type()).append("】").append(it.modFile()).append("\n")
