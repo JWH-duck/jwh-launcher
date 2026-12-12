@@ -10,7 +10,6 @@ import java.nio.file.Path;
  *
  * <p>参数集合与主流第三方启动器的第三方登录脚本保持一致，逐条说明：
  * <ul>
- *   <li>{@code -Djavax.net.ssl.trustStoreType=WINDOWS-ROOT}：信任系统根证书，皮肤站走企业代理/自签根时不断 TLS；</li>
  *   <li>{@code -javaagent:<jar>=<API 根>}：把会话请求指到皮肤站；</li>
  *   <li>{@code -Dauthlibinjector.side=client}：明确按客户端侧注入；</li>
  *   <li>{@code -Dauthlibinjector.yggdrasil.prefetched=<base64 元数据>}：由启动器预取认证服务器元数据，游戏内不再请求一次；</li>
@@ -19,6 +18,11 @@ import java.nio.file.Path;
  *       给客户端塞一把 “AA==” 自签签名；原版服务端拿 Mojang 公钥验签必失败，玩家会被踢出并显示
  *       “无效的玩家档案公钥签名”。关掉后客户端与离线账号一样不带签名进服，只失去聊天签名。</li>
  * </ul>
+ *
+ * <p>注意：这里刻意不加 {@code -Djavax.net.ssl.trustStoreType=WINDOWS-ROOT}。
+ * 该参数只对带 SunMSCAPI 的 Windows JDK 有意义，缺少该提供方的运行时会连系统信任库都建不起来，
+ * 结果是游戏里所有 HTTPS（包括加入服务器前的会话 join）全部失败，客户端只显示“无效会话”，
+ * 极难定位。皮肤站用的是公共 CA 证书，用 JVM 默认信任库即可。
  */
 public final class AuthlibInject {
 
@@ -32,7 +36,6 @@ public final class AuthlibInject {
      * @param prefetchMetadata 是否预取并内联元数据（外部皮肤站为 true，本地 SkinServer 为 false）
      */
     public static void append(List<String> cmd, Path agent, String apiRoot, boolean prefetchMetadata) {
-        cmd.add("-Djavax.net.ssl.trustStoreType=WINDOWS-ROOT");
         cmd.add("-javaagent:" + agent + "=" + apiRoot);
         cmd.add("-Dauthlibinjector.side=client");
         cmd.add("-Dauthlibinjector.profileKey=disabled");

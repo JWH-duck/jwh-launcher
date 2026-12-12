@@ -2231,6 +2231,39 @@ public class HomeView {
         }
     }
 
+    /** 联机被拒的三类日志特征：客户端 join 失败 / 服务端验签失败 / 服务端校验身份失败。 */
+    private static boolean isAuthKickLine(String line) {
+        if (line == null || line.isBlank()) return false;
+        String s = line.toLowerCase(java.util.Locale.ROOT);
+        return line.contains("无效会话") || s.contains("invalid session")
+                || line.contains("无效的玩家档案公钥签名") || s.contains("invalid profile public key")
+                || line.contains("验证用户名失败") || s.contains("failed to verify username");
+    }
+
+    /** 按账号类型给出被踢原因与下一步，写进「游戏输出」面板（界面明确可见、不像弹窗那样打断）。 */
+    private static String authKickHint(LauncherConfig.Account acc) {
+        StringBuilder sb = new StringBuilder("[JWH] 进服被服务器拒绝，按日志特征对应下面几种原因：");
+        sb.append("\n ① 「无效会话（请尝试重启游戏）」：客户端拿令牌去会话服务器 join 这一步就失败了，服务器还没参与。");
+        if (acc != null && acc.type == LauncherConfig.Account.Type.LITTLESKIN) {
+            sb.append("\n    皮肤站账号：令牌过期或已在别处注销。到「账号」页重新登录皮肤站账号再进；")
+                    .append("日志里若出现 Invalid access token 就是这个原因。");
+        } else if (acc != null && acc.type == LauncherConfig.Account.Type.OFFLINE) {
+            sb.append("\n    离线账号：本身没有可用令牌，正版验证（online-mode=true）的服务器一律拒绝。")
+                    .append("这是服务端设置，不是启动器的问题 —— 让房主把 server.properties 里的")
+                    .append(" online-mode 改成 false；或者改用皮肤站账号，并在服务端装 authlib-injector。");
+        } else if (acc != null && acc.type == LauncherConfig.Account.Type.MICROSOFT) {
+            sb.append("\n    正版账号：登录令牌过期，到「账号」页重新登录正版账号再进。");
+        }
+        sb.append("\n ② 「无效的玩家档案公钥签名」：服务端开着 enforce-secure-profile（默认开）")
+                .append("并只用 Mojang 公钥验签，皮肤站签不出这种签名。让房主把 server.properties 里")
+                .append("的 enforce-secure-profile 改成 false。");
+        sb.append("\n ③ 「验证用户名失败 / Failed to verify username」：服务端校验客户端身份失败 ——")
+                .append("服务端连不上它配置的认证服务器，或两端 online-mode 不一致（客户端按正版走、服务端按离线走）。");
+        sb.append("\n 说明：以上 ① ② 都由服务器与账号侧决定，启动器只能保证本地参数正确；")
+                .append("内网穿透只影响连通性，不会产生这几条提示。");
+        return sb.toString();
+    }
+
     private void launch() {
         LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
         if (v == null) {
@@ -2245,6 +2278,9 @@ public class HomeView {
             Ui.error("账号登录失败", e);
             return;
         }
+        // 皮肤站令牌预检/续期的结论（如果有），启动时写进「游戏输出」给玩家看
+        final String authNote = app.auth.lastWarning == null ? "" : app.auth.lastWarning;
+        app.auth.lastWarning = "";
         if (acc == null) {
             Ui.error("未登录", "请先登录（顶栏\"登录\"按钮：正版或离线均可）。");
             return;
@@ -2313,6 +2349,9 @@ public class HomeView {
                 new java.util.concurrent.atomic.AtomicReference<>(java.util.List.of());
 
         app.gameLogSink.reset();
+        if (!authNote.isBlank()) {
+            app.gameLogSink.append("[JWH] " + authNote);
+        }
         app.setStatus("正在启动 " + v.id());
         launchBtn.setDisable(true);
         // 进游戏就把背景音乐停下，免得和游戏声音撞在一起
@@ -2398,6 +2437,10 @@ public class HomeView {
             }
             final java.util.concurrent.atomic.AtomicLong firstLineNs =
                     new java.util.concurrent.atomic.AtomicLong(0L);
+            // 联机被踢时，游戏只在画面里弹一句“无效会话”，启动器这边的日志里才有可判断的线索：
+            // 抓到特征就立刻在「游戏输出」里写一段针对性说明，玩家不用等我们远程猜。
+            final java.util.concurrent.atomic.AtomicBoolean kickHintShown =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
             Process p = app.gameLauncher.launch(v.id(), acc, javaExe, ss, quickPlay, line -> {
                 // 联机端口由陶瓦自己扫（它监听游戏发出的局域网广播），启动器不再解析游戏日志
                 if (firstLineNs.compareAndSet(0L, System.nanoTime())) {
@@ -2405,6 +2448,9 @@ public class HomeView {
                             + ((System.nanoTime() - clickAtNs) / 1_000_000L) + " ms；游戏开始输出日志");
                 }
                 app.gameLogSink.append(line);
+                if (!kickHintShown.get() && isAuthKickLine(line) && kickHintShown.compareAndSet(false, true)) {
+                    app.gameLogSink.appendBlock(authKickHint(acc));
+                }
             }, code -> {
                 final List<ModCheck.Issue> issues = modIssuesRef.get();
                 Platform.runLater(() -> {

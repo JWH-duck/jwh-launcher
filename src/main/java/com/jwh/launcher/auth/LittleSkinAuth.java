@@ -105,6 +105,23 @@ public final class LittleSkinAuth {
         }
     }
 
+    /**
+     * 令牌预检（启动前用）：有效返回 {@code null}；站点明确判定令牌失效时，把站点那句
+     * “Invalid access token, please re-login.” 包成 {@link SkinError} 返回；
+     * 网络/连接类失败则原样抛出异常，由调用方自行决定是“网络问题”还是“令牌死了”。
+     */
+    public static SkinError validateOrError(String apiRoot, String accessToken, String clientToken) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("accessToken", accessToken);
+        if (clientToken != null && !clientToken.isBlank()) body.put("clientToken", clientToken);
+        try {
+            postObject(apiRoot + "/authserver/validate", body);
+            return null;
+        } catch (SkinError e) {
+            return e;
+        }
+    }
+
     /** 皮肤/披风纹理。 */
     public static final class Textures {
         public String skinUrl = "";

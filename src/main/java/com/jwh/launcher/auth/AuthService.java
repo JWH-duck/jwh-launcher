@@ -162,16 +162,79 @@ public class AuthService {
         return acc;
     }
 
+    /** 启动前账号处理的提示（令牌续期成功 / 预检没连上网等），由启动流程写进游戏输出日志。 */
+    public volatile String lastWarning = "";
+
     /** 获取当前选中账号；自动尝试刷新正版 token。失败则抛出异常（含网络/令牌失效）。 */
     public LauncherConfig.Account currentAccount(boolean refreshIfNeeded) throws Exception {
         if (config.selectedAccount < 0 || config.selectedAccount >= config.accounts.size()) {
             return null;
         }
         LauncherConfig.Account acc = config.accounts.get(config.selectedAccount);
+        if (refreshIfNeeded && acc.type == LauncherConfig.Account.Type.LITTLESKIN) {
+            return renewLittleSkin(acc);
+        }
         if (acc.type == LauncherConfig.Account.Type.MICROSOFT && refreshIfNeeded && acc.isExpired()) {
             return refreshMicrosoft(acc);
         }
         return acc;
+    }
+
+    /**
+     * 皮肤站账号：启动前预检令牌，过期就用 clientToken 静默续期并写回配置。
+     *
+     * <p>皮肤站令牌有有效期，以前只在登录那一下拿到令牌、之后从不续期：令牌一过期，客户端
+     * 拿它去 {@code session/minecraft/join} 就会被站点回 403
+     * “Invalid access token, please re-login.”，游戏里只显示“无效会话（请尝试重启游戏）”。
+     * 这里补上主流启动器的做法——每次启动前 validate，不通过就 refresh。
+     *
+     * <p>站点明确说令牌无效且续期也失败时才提示重新登录；纯网络问题时保留原令牌继续启动
+     * （很多玩家只是走内网穿透/代理，不能因为一次预检超时就挡住启动）。
+     */
+    public LauncherConfig.Account renewLittleSkin(LauncherConfig.Account acc) {
+        lastWarning = "";
+        String apiRoot = (acc.lsApiRoot == null || acc.lsApiRoot.isBlank())
+                ? LittleSkinAuth.DEFAULT_API : acc.lsApiRoot;
+        String token = acc.accessToken == null ? "" : acc.accessToken;
+        if (token.isBlank()) {
+            lastWarning = "当前皮肤站账号没有本地令牌，加入正版验证（online-mode=true）的服务器会被拒绝；"
+                    + "请到「账号」页重新登录皮肤站账号。";
+            return acc;
+        }
+        LittleSkinAuth.SkinError dead;
+        try {
+            dead = LittleSkinAuth.validateOrError(apiRoot, token, acc.refreshToken);
+        } catch (Exception net) {
+            lastWarning = "皮肤站令牌预检没连上（" + brief(net) + "），已按现有令牌直接启动；"
+                    + "若进服被踢并提示“无效会话”，请重试一次或到「账号」页重新登录。";
+            return acc;
+        }
+        if (dead == null) {
+            return acc; // 令牌仍然有效
+        }
+        try {
+            LittleSkinAuth.Result r = LittleSkinAuth.refresh(apiRoot, token, acc.refreshToken);
+            if (r.accessToken != null && !r.accessToken.isBlank()) acc.accessToken = r.accessToken;
+            if (r.clientToken != null && !r.clientToken.isBlank()) acc.refreshToken = r.clientToken;
+            acc.expiresAt = LauncherConfig.Account.jwtExpiryMs(acc.accessToken);
+            if (r.profileId != null && !r.profileId.isBlank()) acc.uuid = LittleSkinAuth.withDashes(r.profileId);
+            if (r.profileName != null && !r.profileName.isBlank()) {
+                acc.displayName = r.profileName;
+                acc.userName = r.profileName;
+            }
+            save();
+            lastWarning = "皮肤站令牌已过期，启动前已自动续期（" + acc.displayName + "）。";
+        } catch (Exception e) {
+            lastWarning = "皮肤站令牌已失效且自动续期失败（" + brief(e) + "）：请到「账号」页重新登录皮肤站账号，"
+                    + "否则加入正版验证（online-mode=true）的服务器会提示“无效会话”。";
+        }
+        return acc;
+    }
+
+    private static String brief(Exception e) {
+        String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        m = m.replace('\n', ' ').trim();
+        return m.length() > 90 ? m.substring(0, 90) + "…" : m;
     }
 
     public void removeAccount(int index) {
