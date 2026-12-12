@@ -47,6 +47,10 @@ public final class UiSelfShot {
             runSettings(app, stage, out);
             return;
         }
+        if ("home".equalsIgnoreCase(scene)) {
+            runHome(app, stage, out);
+            return;
+        }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
         after(1200, () -> {
             try {
@@ -86,6 +90,63 @@ public final class UiSelfShot {
                     });
                 });
             });
+        });
+    }
+
+    /** 主页：界面就位后暂停自动轮播，依次截 5 页导览（20-home.png ~ 24-home.png）。 */
+    private static void runHome(Object app, Stage stage, File out) {
+        after(3000, () -> {
+            try {
+                app.getClass().getMethod("showHome").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开主页失败: " + t);
+            }
+            after(1200, () -> {
+                Object hv = field(app, "homeView");
+                if (hv == null) {
+                    System.err.println("[uishot] homeView 为空");
+                    Platform.exit();
+                    return;
+                }
+                pauseGuideTimer(hv);
+                shotHomeSlide(hv, stage, out, 0);
+            });
+        });
+    }
+
+    /** 暂停主页导览轮播，避免截图时被 5 秒自动切换打断。 */
+    private static void pauseGuideTimer(Object homeView) {
+        try {
+            Field f = homeView.getClass().getDeclaredField("guideTimer");
+            f.setAccessible(true);
+            Object t = f.get(homeView);
+            if (t instanceof javafx.animation.Timeline tl) {
+                tl.pause();
+            }
+        } catch (Throwable t) {
+            System.err.println("[uishot] 暂停导览轮播失败: " + t);
+        }
+    }
+
+    /** 截主页导览第 idx 页，再递归截下一页。 */
+    private static void shotHomeSlide(Object homeView, Stage stage, File out, int idx) {
+        if (idx > 0) {
+            try {
+                Method m = homeView.getClass().getDeclaredMethod("setGuideSlide", int.class);
+                m.setAccessible(true);
+                m.invoke(homeView, idx);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 切换导览页失败 idx=" + idx + ": " + t);
+            }
+        }
+        after(780, () -> {
+            snap(stage, new File(out, String.format("2%d-home.png", idx)));
+            if (idx + 1 < 5) {
+                shotHomeSlide(homeView, stage, out, idx + 1);
+            } else {
+                System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                after(400, Platform::exit);
+            }
         });
     }
 

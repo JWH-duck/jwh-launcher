@@ -29,8 +29,13 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.Tooltip;
 import javafx.animation.FadeTransition;
+import javafx.animation.KeyFrame;
 import javafx.animation.PauseTransition;
+import javafx.animation.Timeline;
 import javafx.util.Duration;
+import javafx.scene.canvas.Canvas;
+import javafx.scene.canvas.GraphicsContext;
+import javafx.scene.shape.ArcType;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.concurrent.Worker;
@@ -110,6 +115,12 @@ public class HomeView {
     /** 下拉弹层根容器与该层里的自绘悬停气泡。 */
     private StackPane instanceMenuWrap;
     private Label instanceHint;
+
+    /** 主页账号卡内的功能导览轮播：5 页 + 底部 5 个圆点，5 秒自动切换，悬停暂停。 */
+    private final StackPane[] guideSlides = new StackPane[5];
+    private final javafx.scene.shape.Circle[] guideDots = new javafx.scene.shape.Circle[5];
+    private int guideIndex = 0;
+    private Timeline guideTimer;
 
     /** 主页皮肤小人：与皮肤库同一个渲染器，皮肤同步「皮肤库正在使用」的那张。 */
     private SkinCanvas homeSkin;
@@ -256,27 +267,45 @@ public class HomeView {
         avatarRow.setOnMouseClicked(e -> app.showLogin());
         VBox.setMargin(avatarRow, new Insets(38, 0, 0, 24));
 
-        Label phTitle = new Label("即将推出");
-        phTitle.setStyle("-fx-text-fill:#ffffff; -fx-font-size:16px; -fx-font-weight:bold;");
-        Label phSub = new Label("即将推出文本文案");
-        phSub.setStyle("-fx-text-fill:rgba(255,255,255,0.75); -fx-font-size:12px;");
-        VBox textBar = new VBox(4, phTitle, phSub);
-        textBar.setAlignment(Pos.CENTER_LEFT);
-        textBar.setPadding(new Insets(10, 12, 10, 12));
-        textBar.setStyle("-fx-background-color:#6f6f6f;");
-        Region upper = new Region();
-        VBox.setVgrow(upper, Priority.ALWAYS);
-        VBox versionBox = new VBox(upper, textBar);
-        versionBox.setStyle("-fx-background-color:#d6d6d6; -fx-background-radius:11;");
-        // 白色预览框：固定扁高度，不参与卡片弹性拉伸。
-        versionBox.setPrefHeight(240);
-        versionBox.setMinHeight(240);
-        versionBox.setMaxHeight(240);
+        // ===== 主页功能导览轮播（替换原「即将推出」灰块占位）=====
+        StackPane carousel = new StackPane();
+        carousel.setPrefHeight(240);
+        carousel.setMinHeight(240);
+        carousel.setMaxHeight(240);
+        carousel.setStyle("-fx-background-radius:11; -fx-border-radius:11; -fx-border-width:1;"
+                + "-fx-border-color:rgba(217,130,194,0.16);"
+                + "-fx-background-color:linear-gradient(from 0% 0% to 100% 100%, #181122 0%, #221830 52%, #2b1c3a 100%);");
+        // 圆角裁剪：页面按 440 宽设计，实际容器略窄，超出部分必须裁掉，不能画到卡片外。
+        carousel.setMinWidth(0);
+        javafx.scene.shape.Rectangle clip = new javafx.scene.shape.Rectangle();
+        clip.setArcWidth(22);
+        clip.setArcHeight(22);
+        clip.widthProperty().bind(carousel.widthProperty());
+        clip.heightProperty().bind(carousel.heightProperty());
+        carousel.setClip(clip);
+        for (int i = 0; i < guideSlides.length; i++) {
+            guideSlides[i] = buildGuideSlide(i);
+            guideSlides[i].setVisible(i == 0);
+            guideSlides[i].setManaged(i == 0);
+            carousel.getChildren().add(guideSlides[i]);
+        }
+        // 悬停暂停自动轮播，移开继续：避免用户正在读文字时被切走。
+        carousel.setOnMouseEntered(e -> {
+            if (guideTimer != null) guideTimer.pause();
+        });
+        carousel.setOnMouseExited(e -> {
+            if (guideTimer != null) guideTimer.play();
+        });
+        guideIndex = 0;
+        guideTimer = new Timeline(new KeyFrame(Duration.seconds(8), e -> setGuideSlide(guideIndex + 1)));
+        guideTimer.setCycleCount(Timeline.INDEFINITE);
+        guideTimer.play();
+
         // 头像行与预览框之间的弹性占位：吃掉卡片底部剩余空白，把预览框及下方内容整体下压贴底。
         Region topSpacer = new Region();
         VBox.setVgrow(topSpacer, Priority.ALWAYS);
 
-        // 头部信息区与下方白色预览框之间的分隔横线
+        // 头部信息区与下方预览框之间的分隔横线
         Region divider = new Region();
         divider.setPrefHeight(1);
         divider.setStyle("-fx-background-color:rgba(255,255,255,0.22);");
@@ -284,13 +313,20 @@ public class HomeView {
 
         HBox dots = new HBox(10);
         dots.setAlignment(Pos.CENTER);
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < guideDots.length; i++) {
             javafx.scene.shape.Circle c = new javafx.scene.shape.Circle(5);
-            if (i == 0) {
-                c.setFill(Color.WHITE);
-            } else {
-                c.setFill(Color.web("#d982c2", 0.55));
-            }
+            c.setFill(i == 0 ? Color.WHITE : Color.web("#d982c2", 0.55));
+            c.setCursor(Cursor.HAND);
+            final int target = i;
+            c.setOnMouseClicked(e -> {
+                setGuideSlide(target);
+                // 手动点选后重新计时，避免刚看一眼就被自动切走。
+                if (guideTimer != null) {
+                    guideTimer.playFromStart();
+                }
+                e.consume();
+            });
+            guideDots[i] = c;
             dots.getChildren().add(c);
         }
 
@@ -305,7 +341,7 @@ public class HomeView {
         verVersionLabel.setStyle("-fx-text-fill:rgba(255,255,255,0.7); -fx-font-size:11px;");
         verVersionLabel.setAlignment(Pos.CENTER);
 
-        card.getChildren().addAll(avatarRow, topSpacer, divider, versionBox, dots, importBtn, verVersionLabel);
+        card.getChildren().addAll(avatarRow, topSpacer, divider, carousel, dots, importBtn, verVersionLabel);
         javafx.scene.layout.AnchorPane.setTopAnchor(card, 20.0);
         javafx.scene.layout.AnchorPane.setLeftAnchor(card, 20.0);
         javafx.scene.layout.AnchorPane.setBottomAnchor(card, 20.0);
@@ -1942,6 +1978,207 @@ public class HomeView {
     private void applyInstanceRowStyle(HBox row, boolean selected) {
         row.setStyle("-fx-background-color:" + (selected ? "rgba(63,169,245,0.16)" : "transparent")
                 + "; -fx-background-radius:8;");
+    }
+
+    /** 主页导览轮播的单页数据：chip 标签、标题、说明（或要点列表）、跳转胶囊文案与动作。 */
+    private record GuidePage(String chip, String title, String sub, String[] bullets, String go, Runnable action) {
+    }
+
+    /** 构建主页导览轮播的第 index 页：左侧矢量图标，右侧标签 + 标题 + 说明，底部页码与跳转胶囊。 */
+    private StackPane buildGuideSlide(int index) {
+        GuidePage p = switch (index) {
+            case 0 -> new GuidePage("v" + LauncherApp.APP_VERSION + " · 最新", "这版改了什么", null,
+                    new String[]{"设置页内存文案不再自相矛盾", "大厅密码房说明统一", "字体行勾选框补齐名称"},
+                    "看完整更新 →",
+                    () -> app.openUrl("https://gitee.com/JWH-Minecraft/jwh-launcher/releases"));
+            case 1 -> new GuidePage("资源获取", "拖进窗口就能装",
+                    "七种整合包格式自动识别，双源同步，\n前置依赖自动提示。", null,
+                    "去下载中心 →", () -> app.showDownload());
+            case 2 -> new GuidePage("联机", "6 位房号，秒进房间",
+                    "房主开服免配置，自动穿透；\n密码房、在线名单、一键进房。", null,
+                    "去联机大厅 →", () -> app.showMultiplayerLobby());
+            case 3 -> new GuidePage("外观", "3D 实时预览",
+                    "Littleskin 一键换肤，\n细手臂、披风与动作全支持。", null,
+                    "去皮肤库 →", () -> app.showSkins());
+            default -> new GuidePage("多实例", "每个实例各玩各的",
+                    "独立 mods、存档、内存与 Java 版本，\n互不干扰。", null,
+                    "去实例管理 →", () -> {
+                        LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
+                        if (v != null) {
+                            openInstanceManager(v);
+                        } else {
+                            app.showDownload();
+                        }
+                    });
+        };
+
+        StackPane iconBox = new StackPane();
+        iconBox.setMinSize(96, 96);
+        iconBox.setPrefSize(96, 96);
+        iconBox.setMaxSize(96, 96);
+        iconBox.setStyle("-fx-background-radius:16; -fx-border-radius:16; -fx-border-width:1;"
+                + "-fx-border-color:rgba(217,130,194,0.30);"
+                + "-fx-background-color:linear-gradient(from 0% 0% to 100% 100%, rgba(217,130,194,0.20) 0%, rgba(115,62,111,0.30) 100%);");
+        Canvas iconCanvas = new Canvas(96, 96);
+        drawGuideIcon(iconCanvas.getGraphicsContext2D(), index);
+        iconBox.getChildren().add(iconCanvas);
+
+        Label chipLabel = new Label(p.chip());
+        chipLabel.setStyle("-fx-text-fill:#f0c8e4; -fx-font-size:9.5px;"
+                + "-fx-background-color:rgba(217,130,194,0.16); -fx-border-color:rgba(217,130,194,0.34);"
+                + "-fx-border-width:1; -fx-border-radius:99; -fx-background-radius:99;"
+                + "-fx-padding:2 8 2 8;");
+
+        Label titleLabel = new Label(p.title());
+        titleLabel.setStyle("-fx-text-fill:#ffffff; -fx-font-size:20px; -fx-font-weight:bold;");
+        titleLabel.setWrapText(true);
+        // 中文长句没有空格，Label 的最小宽会按整句算，必须归零才不会把容器撑出卡片外。
+        titleLabel.setMinWidth(0);
+
+        VBox txt = new VBox(0, chipLabel, titleLabel);
+        txt.setAlignment(Pos.CENTER_LEFT);
+        txt.setMaxWidth(272);
+        txt.setMinWidth(0);
+        VBox.setMargin(titleLabel, new Insets(8, 0, 0, 0));
+        if (p.bullets() != null) {
+            VBox list = new VBox(2);
+            VBox.setMargin(list, new Insets(9, 0, 0, 0));
+            for (String b : p.bullets()) {
+                Label line = new Label("· " + b);
+                line.setStyle("-fx-text-fill:rgba(255,255,255,0.68); -fx-font-size:11px;");
+                list.getChildren().add(line);
+            }
+            txt.getChildren().add(list);
+        } else if (p.sub() != null) {
+            Label subLabel = new Label(p.sub());
+            subLabel.setWrapText(true);
+            subLabel.setMaxWidth(272);
+            subLabel.setMinWidth(0);
+            subLabel.setStyle("-fx-text-fill:rgba(255,255,255,0.62); -fx-font-size:11.5px;");
+            VBox.setMargin(subLabel, new Insets(8, 0, 0, 0));
+            txt.getChildren().add(subLabel);
+        }
+
+        HBox content = new HBox(18, iconBox, txt);
+        content.setAlignment(Pos.CENTER_LEFT);
+        content.setMinWidth(0);
+
+        Label pageno = new Label(String.format("%02d / 05", index + 1));
+        pageno.setStyle("-fx-text-fill:rgba(255,255,255,0.34); -fx-font-size:9.5px;");
+
+        Label goLabel = new Label(p.go());
+        goLabel.setStyle("-fx-text-fill:#ffffff; -fx-font-size:10.5px;"
+                + "-fx-background-color:rgba(115,62,111,0.92); -fx-border-color:rgba(217,130,194,0.42);"
+                + "-fx-border-width:1; -fx-border-radius:99; -fx-background-radius:99;"
+                + "-fx-padding:4 10 4 10; -fx-cursor:hand;");
+        goLabel.setOnMouseClicked(e -> {
+            p.action().run();
+            e.consume();
+        });
+
+        Region gap = new Region();
+        HBox.setHgrow(gap, Priority.ALWAYS);
+        HBox foot = new HBox(pageno, gap, goLabel);
+        foot.setAlignment(Pos.CENTER_LEFT);
+
+        javafx.scene.layout.AnchorPane pane = new javafx.scene.layout.AnchorPane(content, foot);
+        javafx.scene.layout.AnchorPane.setLeftAnchor(content, 20.0);
+        javafx.scene.layout.AnchorPane.setRightAnchor(content, 20.0);
+        javafx.scene.layout.AnchorPane.setTopAnchor(content, 18.0);
+        javafx.scene.layout.AnchorPane.setBottomAnchor(content, 52.0);
+        javafx.scene.layout.AnchorPane.setLeftAnchor(foot, 20.0);
+        javafx.scene.layout.AnchorPane.setRightAnchor(foot, 20.0);
+        javafx.scene.layout.AnchorPane.setBottomAnchor(foot, 14.0);
+
+        StackPane slide = new StackPane(pane);
+        slide.setCursor(Cursor.HAND);
+        slide.setOnMouseClicked(e -> {
+            p.action().run();
+            e.consume();
+        });
+        return slide;
+    }
+
+    /** 用 Canvas 画 5 个线条图标（对应设计稿里的 5 个 SVG），纯矢量描线，不依赖位图素材。 */
+    private void drawGuideIcon(GraphicsContext gc, int index) {
+        gc.setStroke(Color.web("#e6b6d6"));
+        gc.setLineWidth(4);
+        switch (index) {
+            case 0 -> {
+                // 更新说明：圆环 + 回流箭头 + 中心点
+                gc.strokeArc(21, 21, 54, 54, 58, 296, ArcType.OPEN);
+                gc.strokeLine(66, 19, 73, 27);
+                gc.strokeLine(73, 27, 65, 33);
+                gc.setFill(Color.web("#e6b6d6"));
+                gc.fillOval(42.8, 42.8, 10.4, 10.4);
+            }
+            case 1 -> {
+                // 下载：盒子 + 向下箭头
+                gc.strokeLine(20, 44, 20, 74);
+                gc.strokeLine(20, 74, 76, 74);
+                gc.strokeLine(76, 74, 76, 44);
+                gc.strokeLine(48, 18, 48, 52);
+                gc.strokeLine(38, 43, 48, 53);
+                gc.strokeLine(58, 43, 48, 53);
+            }
+            case 2 -> {
+                // 联机：房子
+                gc.strokeLine(16, 48, 48, 22);
+                gc.strokeLine(48, 22, 80, 48);
+                gc.strokeLine(28, 42, 28, 74);
+                gc.strokeLine(72, 42, 72, 74);
+                gc.strokeLine(28, 74, 72, 74);
+                gc.strokeLine(42, 74, 42, 58);
+                gc.strokeLine(42, 58, 54, 58);
+                gc.strokeLine(54, 58, 54, 74);
+            }
+            case 3 -> {
+                // 皮肤：头 + 肩
+                gc.strokeOval(35, 21, 26, 26);
+                gc.strokeArc(26, 48, 44, 44, 0, 180, ArcType.OPEN);
+            }
+            default -> {
+                // 多实例：两个交叠的圆角矩形
+                gc.strokeRoundRect(18, 16, 36, 26, 10, 10);
+                gc.strokeRoundRect(34, 42, 44, 28, 10, 10);
+            }
+        }
+    }
+
+    /** 切到第 index 页（越界自动循环）；底部圆点同步高亮。先淡出旧页再淡入新页，避免两页叠影。 */
+    private void setGuideSlide(int index) {
+        int n = guideSlides.length;
+        if (guideSlides[0] == null) {
+            return;
+        }
+        int target = ((index % n) + n) % n;
+        if (target == guideIndex && guideSlides[target] != null && guideSlides[target].isVisible()) {
+            return;
+        }
+        StackPane out = guideSlides[guideIndex];
+        StackPane in = guideSlides[target];
+        guideIndex = target;
+        for (int i = 0; i < guideDots.length; i++) {
+            if (guideDots[i] != null) {
+                guideDots[i].setFill(i == target ? Color.WHITE : Color.web("#d982c2", 0.55));
+            }
+        }
+        FadeTransition fadeOut = new FadeTransition(Duration.millis(300), out);
+        fadeOut.setFromValue(1);
+        fadeOut.setToValue(0);
+        fadeOut.setOnFinished(ev -> {
+            out.setVisible(false);
+            out.setManaged(false);
+            out.setOpacity(1);
+            in.setOpacity(0);
+            in.setVisible(true);
+            in.setManaged(true);
+            FadeTransition fadeIn = new FadeTransition(Duration.millis(350), in);
+            fadeIn.setFromValue(0);
+            fadeIn.setToValue(1);
+            fadeIn.play();
+        });
+        fadeOut.play();
     }
 
     /** 打开指定实例的「实例管理」子页面（融入主窗口，左上角返回键回主页）。 */
