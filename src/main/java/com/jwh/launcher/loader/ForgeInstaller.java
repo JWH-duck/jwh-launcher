@@ -91,14 +91,17 @@ public class ForgeInstaller {
         }
     }
 
-    /** 安装成功的硬证据：加载器客户端 jar 真实存在且体积正常（仅有 version json 不算）。
-     *  现代 NeoForge（1.20.2+）：net/neoforged/neoforge/<loader>/neoforge-<loader>-client.jar；
+    /** 安装成功的硬证据：加载器本体 jar 真实存在且体积正常（仅有 version json 不算）。
+     *  现代 NeoForge（1.20.2+）：net/neoforged/neoforge/<loader>/ 下的 -client.jar 或 -universal.jar。
+     *  NeoForge 从 26.x 起不再发布 -client.jar（镜像与官方 maven 均 404），只发 -universal.jar，
+     *  此时若仍只认 client.jar，会把「安装器实际已装好」的实例误判为安装失败。
      *  1.20.1 及更早过渡包：net/neoforged/forge 或 net/minecraftforge/forge/<mc>-<loader>/forge-<mc>-<loader>-client.jar。 */
     private Path runtimeJar(Platform p, String mc, String loader) {
         String[][] groups;
         if (p == Platform.NEOFORGE && neoforgeSupported(mc)) {
             groups = new String[][]{
-                    {"net/neoforged/neoforge/", loader, "neoforge-" + loader + "-client.jar"}};
+                    {"net/neoforged/neoforge/", loader, "neoforge-" + loader + "-client.jar"},
+                    {"net/neoforged/neoforge/", loader, "neoforge-" + loader + "-universal.jar"}};
         } else if (p == Platform.FORGE) {
             groups = new String[][]{
                     {"net/minecraftforge/forge/", mc + "-" + loader, "forge-" + mc + "-" + loader + "-client.jar"},
@@ -544,7 +547,12 @@ public class ForgeInstaller {
         if (exit != 0 || !installed) {
             List<String> missing = new ArrayList<>();
             if (!jsonOk) missing.add("版本配置文件 " + versionId + ".json");
-            if (rtJar == null) missing.add("加载器客户端 jar（forge-" + mc + "-" + loaderVersion + "-client.jar）");
+            if (rtJar == null) {
+                String hint = (p == Platform.NEOFORGE && neoforgeSupported(mc))
+                        ? "neoforge-" + loaderVersion + "-client.jar 或 neoforge-" + loaderVersion + "-universal.jar"
+                        : "forge-" + mc + "-" + loaderVersion + "-client.jar";
+                missing.add("加载器客户端 jar（" + hint + "）");
+            }
             String miss = missing.isEmpty() ? "" : "；缺少：" + String.join("、", missing);
             String tail = installerTail.isEmpty() ? "" : " 安装器输出末尾：" + String.join(" | ", installerTail);
             throw new java.io.IOException("官方安装器未完成客户端安装（退出码 " + exit + "）" + miss + "。"
