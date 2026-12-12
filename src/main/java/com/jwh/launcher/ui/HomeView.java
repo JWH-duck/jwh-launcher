@@ -240,7 +240,6 @@ public class HomeView {
         card.setMaxHeight(Double.MAX_VALUE);
         card.getStyleClass().add("jwh-card");
         card.setCursor(Cursor.HAND);
-        card.setOnMouseClicked(e -> app.showLogin());
 
         cardAvatar = new ImageView();
         cardAvatar.setFitWidth(60);
@@ -311,14 +310,21 @@ public class HomeView {
         divider.setStyle("-fx-background-color:rgba(255,255,255,0.22);");
         VBox.setMargin(divider, new Insets(0, 0, 12, 0));
 
-        HBox dots = new HBox(10);
+        HBox dots = new HBox(0);
         dots.setAlignment(Pos.CENTER);
         for (int i = 0; i < guideDots.length; i++) {
             javafx.scene.shape.Circle c = new javafx.scene.shape.Circle(5);
             c.setFill(i == 0 ? Color.WHITE : Color.web("#d982c2", 0.55));
-            c.setCursor(Cursor.HAND);
             final int target = i;
-            c.setOnMouseClicked(e -> {
+            // 圆点本体直径只有 10px，直接挂事件很难点中；外面套一层 22×22 透明命中区，
+            // 点偏一点也只会切页，不会冒泡到卡片触发登录跳转。
+            StackPane dotHit = new StackPane(c);
+            dotHit.setPrefSize(22, 22);
+            dotHit.setMinSize(22, 22);
+            dotHit.setMaxSize(22, 22);
+            dotHit.setStyle("-fx-background-color:transparent;");
+            dotHit.setCursor(Cursor.HAND);
+            dotHit.setOnMouseClicked(e -> {
                 setGuideSlide(target);
                 // 手动点选后重新计时，避免刚看一眼就被自动切走。
                 if (guideTimer != null) {
@@ -327,21 +333,35 @@ public class HomeView {
                 e.consume();
             });
             guideDots[i] = c;
-            dots.getChildren().add(c);
+            dots.getChildren().add(dotHit);
         }
+        // 整行兜底：点在圆点之间的空隙上也不该跳登录。
+        dots.setOnMouseClicked(e -> e.consume());
 
-        Button importBtn = new Button("导入游戏版本 / 整合包");
-        importBtn.setMaxWidth(Double.MAX_VALUE);
-        importBtn.setPrefHeight(46);
-        importBtn.setStyle("-fx-background-color:#1f1529; -fx-text-fill:#ffffff; -fx-background-radius:11;"
-                + " -fx-font-size:15px; -fx-cursor:hand;");
-        importBtn.setOnAction(e -> app.showDownload());
+        // 反馈入口：目前只占位，不做任何跳转。
+        Button feedbackBtn = new Button("反馈");
+        feedbackBtn.setMaxWidth(Double.MAX_VALUE);
+        feedbackBtn.setPrefHeight(46);
+        feedbackBtn.setStyle("-fx-background-color:#1f1529; -fx-text-fill:#ffffff; -fx-background-radius:11;"
+                + " -fx-font-size:15px;");
+        feedbackBtn.setOnAction(e -> e.consume());
 
         Label verVersionLabel = new Label("当前启动器版本：V" + LauncherApp.APP_VERSION + "（最新）");
         verVersionLabel.setStyle("-fx-text-fill:rgba(255,255,255,0.7); -fx-font-size:11px;");
         verVersionLabel.setAlignment(Pos.CENTER);
 
-        card.getChildren().addAll(avatarRow, topSpacer, divider, carousel, dots, importBtn, verVersionLabel);
+        card.getChildren().addAll(avatarRow, topSpacer, divider, carousel, dots, feedbackBtn, verVersionLabel);
+        // 卡片空白处点击仍然进入登录，但轮播、圆点、底部按钮这些交互区不再冒泡触发登录。
+        card.setOnMouseClicked(e -> {
+            javafx.scene.Node t = (e.getTarget() instanceof javafx.scene.Node n) ? n : null;
+            while (t != null && t != card) {
+                if (t == carousel || t == dots || t == feedbackBtn) {
+                    return;
+                }
+                t = t.getParent();
+            }
+            app.showLogin();
+        });
         javafx.scene.layout.AnchorPane.setTopAnchor(card, 20.0);
         javafx.scene.layout.AnchorPane.setLeftAnchor(card, 20.0);
         javafx.scene.layout.AnchorPane.setBottomAnchor(card, 20.0);

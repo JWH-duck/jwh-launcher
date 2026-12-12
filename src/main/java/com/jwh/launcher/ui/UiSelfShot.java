@@ -51,6 +51,10 @@ public final class UiSelfShot {
             runHome(app, stage, out);
             return;
         }
+        if ("clicks".equalsIgnoreCase(scene)) {
+            runClickProbe(app, stage, out);
+            return;
+        }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
         after(1200, () -> {
             try {
@@ -148,6 +152,130 @@ public final class UiSelfShot {
                 after(400, Platform::exit);
             }
         });
+    }
+
+    /**
+     * 主页点击链路探针：在真实场景图里派发 MOUSE_CLICKED，验证
+     * ①点圆点只切页、②点圆点行空隙不跳页、③点卡片空白仍进登录页，结果写 clickprobe.txt。
+     */
+    private static void runClickProbe(Object app, Stage stage, File out) {
+        after(3000, () -> {
+            try {
+                app.getClass().getMethod("showHome").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开主页失败: " + t);
+            }
+            after(1200, () -> {
+                Object hv = field(app, "homeView");
+                if (hv == null) {
+                    System.err.println("[uishot] homeView 为空");
+                    Platform.exit();
+                    return;
+                }
+                pauseGuideTimer(hv);
+                StringBuilder sb = new StringBuilder();
+                sb.append("login_before=").append(loginShown(app))
+                  .append(" guideIndex=").append(guideIndex(hv)).append('\n');
+                javafx.scene.layout.VBox card = findAccountCard(stage.getScene().getRoot());
+                java.util.List<javafx.scene.Node> hits = card == null ? null : findDotHits(card);
+                if (card == null || hits == null || hits.size() != 5) {
+                    sb.append("FIND_FAILED card=").append(card != null)
+                      .append(" hits=").append(hits == null ? -1 : hits.size()).append('\n');
+                    writeResult(out, sb.toString());
+                    Platform.exit();
+                    return;
+                }
+                fireClick(hits.get(2));
+                sb.append("click_dot3: guideIndex=").append(guideIndex(hv))
+                  .append(" login=").append(loginShown(app)).append('\n');
+                fireClick(hits.get(0).getParent());
+                sb.append("click_dots_gap: guideIndex=").append(guideIndex(hv))
+                  .append(" login=").append(loginShown(app)).append('\n');
+                fireClick(card);
+                sb.append("click_card_blank: login=").append(loginShown(app)).append('\n');
+                writeResult(out, sb.toString());
+                after(300, Platform::exit);
+            });
+        });
+    }
+
+    /** 账号卡是带 jwh-card 样式类的 VBox。 */
+    private static javafx.scene.layout.VBox findAccountCard(javafx.scene.Parent root) {
+        java.util.List<javafx.scene.Node> all = new java.util.ArrayList<>();
+        collectNodes(root, all);
+        for (javafx.scene.Node n : all) {
+            if (n instanceof javafx.scene.layout.VBox v && v.getStyleClass().contains("jwh-card")) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    private static void collectNodes(javafx.scene.Node n, java.util.List<javafx.scene.Node> list) {
+        list.add(n);
+        if (n instanceof javafx.scene.Parent p) {
+            for (javafx.scene.Node c : p.getChildrenUnmodifiable()) {
+                collectNodes(c, list);
+            }
+        }
+    }
+
+    /** 圆点行：HBox 里 5 个 StackPane，每个恰好包一个 Circle。 */
+    private static java.util.List<javafx.scene.Node> findDotHits(javafx.scene.layout.VBox card) {
+        for (javafx.scene.Node n : card.getChildren()) {
+            if (n instanceof javafx.scene.layout.HBox h && h.getChildren().size() == 5) {
+                boolean ok = true;
+                for (javafx.scene.Node c : h.getChildren()) {
+                    if (!(c instanceof javafx.scene.layout.StackPane sp)
+                            || sp.getChildren().size() != 1
+                            || !(sp.getChildren().get(0) instanceof javafx.scene.shape.Circle)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    return new java.util.ArrayList<>(h.getChildren());
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void fireClick(javafx.scene.Node node) {
+        javafx.geometry.Bounds b = node.localToScene(node.getBoundsInLocal());
+        double x = b.getMinX() + b.getWidth() / 2.0;
+        double y = b.getMinY() + b.getHeight() / 2.0;
+        javafx.scene.input.MouseEvent ev = new javafx.scene.input.MouseEvent(
+                javafx.scene.input.MouseEvent.MOUSE_CLICKED, x, y, x, y,
+                javafx.scene.input.MouseButton.PRIMARY, 1,
+                false, false, false, false, true, false, false, true, false, false, null);
+        Event.fireEvent(node, ev);
+    }
+
+    private static int guideIndex(Object homeView) {
+        Object v = field(homeView, "guideIndex");
+        return v instanceof Integer i ? i : -99;
+    }
+
+    private static boolean loginShown(Object app) {
+        // 用程序内部真实状态判断当前是否停在账号登录页，而不是看登录页节点是否存在。
+        try {
+            Method m = app.getClass().getDeclaredMethod("isOnAuthLogin");
+            m.setAccessible(true);
+            return Boolean.TRUE.equals(m.invoke(app));
+        } catch (Throwable t) {
+            System.err.println("[uishot] isOnAuthLogin 读取失败: " + t);
+            return false;
+        }
+    }
+
+    private static void writeResult(File out, String text) {
+        try {
+            Files.writeString(new File(out, "clickprobe.txt").toPath(), text);
+            System.out.println("[uishot] clickprobe\n" + text);
+        } catch (Exception e) {
+            System.err.println("[uishot] 写探针结果失败: " + e);
+        }
     }
 
     /** 设置页：切到设置页后依次截四个标签，并打印内容高度 / 视口高度。 */
