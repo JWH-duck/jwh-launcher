@@ -53,7 +53,7 @@ param(
     [string]$GiteeOwner = 'JWH-Minecraft',
     [string]$GiteeRepo  = 'jwh-launcher',
     [string]$GiteeToken = $env:GITEE_TOKEN,
-    [string]$PrimaryBase = 'https://你的更新源/',
+    [string]$PrimaryBase = '',
     [string]$Notes,
     [switch]$SkipUpload
 )
@@ -92,6 +92,15 @@ $giteeBase = "https://gitee.com/$GiteeOwner/$GiteeRepo/releases/download/latest/
 # 主源前缀统一补尾斜杠：脚本内直接拼文件名，少一个斜杠就会拼出
 # https://host/dlJWH-Launcher-1.0.45.jar 这种坏链（客户端拿不到主源、只能回落 Gitee）。
 if ($PrimaryBase -and -not $PrimaryBase.EndsWith('/')) { $PrimaryBase = $PrimaryBase + '/' }
+
+# 下载地址列表：仅在真正配置了主源时才把主源排在首位，否则直接给 Gitee 直链，
+# 避免把占位域名写进线上 manifest（客户端会先请求一个不存在的域名再回落）。
+function Get-UrlList([string]$fn) {
+    $list = @()
+    if ($PrimaryBase) { $list += ($PrimaryBase + $fn) }
+    $list += ($giteeBase + $fn)
+    return ,$list
+}
 
 function Get-FileSha256([string]$path) {
     return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower()
@@ -163,7 +172,7 @@ foreach ($lr in $layerResults) {
     $layersJson += [ordered]@{
         name    = $lr.name
         version = $Version
-        urls    = @(($PrimaryBase + $fn), ($giteeBase + $fn))
+        urls    = (Get-UrlList $fn)
         size    = $lr.size
         sha256  = $lr.sha256
     }
@@ -173,7 +182,7 @@ foreach ($pr in $partResults) {
     $partsJson += [ordered]@{
         index = $pr.index
         name  = $pr.name
-        urls  = @(($PrimaryBase + $pr.name), ($giteeBase + $pr.name))
+        urls  = (Get-UrlList $pr.name)
         size  = $pr.size
         sha256 = $pr.sha256
     }
@@ -183,7 +192,7 @@ $manifest = [ordered]@{
     version = $Version
     notes   = $Notes
     jar     = [ordered]@{
-        urls    = @(($PrimaryBase + (Split-Path -Leaf $incJar)), ($giteeBase + (Split-Path -Leaf $incJar)))
+        urls    = (Get-UrlList (Split-Path -Leaf $incJar))
         size    = $incSize
         sha256  = $incHash
     }
