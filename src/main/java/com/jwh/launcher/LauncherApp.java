@@ -731,7 +731,23 @@ public class LauncherApp extends Application {
                 }
             } catch (Exception ignored) {
             }
+            // 关闭窗口 → 进程退出这一段，历史上出现过「窗口没了、任务管理器里 JWH-Launcher.exe / javaw
+            // 一直挂着」：Platform.exit() 只结束 JavaFX 线程，任何非守护线程（自建线程池、本地 HttpServer、
+            // 子进程守护线程等）都会把 JVM 挂住，而 jpackage 的 exe 又在等 JVM，于是整套一起不退。
+            // 这里让 JavaFX 正常收尾，再起一个守护线程兜底：能正常退出的进程不受影响（守护线程不阻止
+            // JVM 结束）；退不掉的在 2.5 秒后被强制结束。配置与房号已在上面同步写完，不会丢数据。
             Platform.exit();
+            Thread exitGuard = new Thread(() -> {
+                try {
+                    Thread.sleep(2500L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                Runtime.getRuntime().halt(0);
+            }, "jwh-exit-guard");
+            exitGuard.setDaemon(true);
+            exitGuard.start();
         });
     }
 

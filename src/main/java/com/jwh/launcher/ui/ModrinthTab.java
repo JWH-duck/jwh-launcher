@@ -476,6 +476,12 @@ public class ModrinthTab {
     public void refreshVersions() {
         // 先在 FX 线程记下当前选中实例；重建下拉后若它仍在列表内则保留，避免刷新跳回首项。
         String oldId = versionBox.getSelectionModel().getSelectedItem();
+        // 主页当前选中的实例：下载中心的默认目标必须跟它一致。
+        // 历史做法是「按 id 倒序取第一项」，而实例目录名里像 zombie-invade-100-days 这类
+        // 整合包名恰好排在加载器实例前面，结果玩家在看 1.21.1 的 Mod，下载页默认却落在
+        // 一个 Forge 1.20.1 的整合包上（详情页「目标实例」也跟着绑错），看起来像凭空冒出的假实例。
+        // 现在的口径：主页选中的实例排到第一项并默认选中，只在它不存在时才退回列表首项。
+        String homeId = app.config == null ? null : app.config.selectedVersionId;
         Ui.async2(() -> {
             java.util.Map<String, String> names = new java.util.HashMap<>();
             java.util.Map<String, String> bases = new java.util.HashMap<>();
@@ -486,6 +492,9 @@ public class ModrinthTab {
                 bases.put(v.id(), v.mcBase() == null || v.mcBase().isBlank() ? v.id() : v.mcBase());
                 loaders.put(v.id(), loaderParam(v.loaderName()));
                 items.add(v.id());
+            }
+            if (homeId != null && !homeId.isBlank() && items.remove(homeId)) {
+                items.add(0, homeId);
             }
             return new VersionOptions(names, bases, loaders, items);
         }, r -> {
@@ -498,6 +507,8 @@ public class ModrinthTab {
             versionBox.getItems().setAll(r.items());
             if (oldId != null && r.items().contains(oldId)) {
                 versionBox.getSelectionModel().select(oldId);
+            } else if (homeId != null && r.items().contains(homeId)) {
+                versionBox.getSelectionModel().select(homeId);
             } else if (!r.items().isEmpty()) {
                 versionBox.getSelectionModel().selectFirst();
             }

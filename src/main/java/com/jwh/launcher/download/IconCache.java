@@ -37,7 +37,16 @@ public final class IconCache {
             .connectTimeout(Duration.ofSeconds(8))
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
-    private static final ExecutorService DOWNLOAD = Executors.newFixedThreadPool(3);
+    /**
+     * 图标下载线程池。必须用守护线程：默认线程工厂产出的非守护线程一旦建起来就常驻
+     * （fixed 池不会回收核心线程），关窗口时 Platform.exit() 只结束 JavaFX 线程，
+     * 这几个线程会把 JVM 挂住 → 玩家看到「窗口关了但 JWH-Launcher.exe 还在」。
+     */
+    private static final ExecutorService DOWNLOAD = Executors.newFixedThreadPool(3, r -> {
+        Thread t = new Thread(r, "jwh-icon");
+        t.setDaemon(true);
+        return t;
+    });
     /** 正在下载的 url 集合，防止并发重复下载。 */
     private static final Map<String, Boolean> INFLIGHT = new ConcurrentHashMap<>();
     /** 下载失败计数，超过 MAX_RETRY 后本会话不再尝试（点刷新可重置）。 */
