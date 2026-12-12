@@ -1273,8 +1273,14 @@ public class ModrinthTab {
         });
     }
 
-    /** 前置下载计划：missingTitles 用于弹窗文案；depFiles 为需下载的前置文件（含嵌套前置）。 */
-    private record DepPlan(List<String> missingTitles, List<ModrinthApi.File> depFiles) {
+    /**
+     * 前置下载计划：
+     * missingTitles 用于弹窗文案；depFiles 为需下载的前置文件（含嵌套前置）；
+     * skippedTitles 为「检测到本地 mods 里已有同名 jar 因而没有重复下载」的前置，用于下载完成后告知玩家；
+     * declared 表示数据源该版本是否声明过 required 前置（false 时说明「查过了、是数据源没写」）。
+     */
+    private record DepPlan(List<String> missingTitles, List<ModrinthApi.File> depFiles,
+                           List<String> skippedTitles, boolean declared) {
     }
 
     /**
@@ -1289,15 +1295,18 @@ public class ModrinthTab {
             // 主 Mod 自身不参与前置收集：先把它标记为已处理，再显式遍历它的 required 前置链
             java.util.Set<String> handled = new java.util.LinkedHashSet<>();
             handled.add(hit.projectId());
-            DepPlan plan = new DepPlan(new ArrayList<>(), new ArrayList<>());
+            DepPlan plan = new DepPlan(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), false);
             // 依赖按「用户实际选中的这个版本」解析，不再另行查询以免版本错配
+            int declared = 0;
             if (v.dependencies() != null) {
                 for (ModrinthApi.Dependency dep : v.dependencies()) {
                     if ("required".equals(dep.dependencyType())) {
+                        declared++;
                         collectDeps(dep.projectId(), mc, loader, handled, plan, 1, target);
                     }
                 }
             }
+            plan = new DepPlan(plan.missingTitles(), plan.depFiles(), plan.skippedTitles(), declared > 0);
             return plan;
         }, plan -> {
             if (plan.missingTitles().isEmpty()) {
@@ -1312,7 +1321,8 @@ public class ModrinthTab {
             if (go) {
                 startDownloads(plan, target, mainFile);
             } else {
-                startDownloads(new DepPlan(new ArrayList<>(), new ArrayList<>()), target, mainFile);
+                startDownloads(new DepPlan(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), plan.declared()),
+                        target, mainFile);
             }
         }, err -> {
             sink.progress(0);
@@ -1339,7 +1349,10 @@ public class ModrinthTab {
         }
         ModrinthApi.Version vv = vers.get(0);
         if (isInstalled(proj.slug(), target)) {
-            return; // 已安装的前置自动跳过
+            // 已安装的前置不重复下载，但要记下来：下载完成后告诉玩家「查到过、本地已有」，
+            // 否则会被当成启动器根本没做前置检查
+            plan.skippedTitles().add(proj.title());
+            return;
         }
         // 先收集嵌套前置（显示层级：前置的前置在前）
         for (ModrinthApi.Dependency dep : vv.dependencies()) {
@@ -1356,16 +1369,26 @@ public class ModrinthTab {
         }
     }
 
-    /** 目标版本 mods 目录里是否已存在该前置（按文件名包含 slug 判断）。 */
+    /**
+     * 目标版本 mods 目录里是否已存在该前置。
+     * 按「文件名边界」匹配 slug（等于 / slug- / slug_ / -slug-），不再用裸 contains：
+     * 裸 contains 会让 api、iris 这类短 slug 命中无关 jar，把缺失的前置误判成已装，从而不再提示玩家。
+     */
     private boolean isInstalled(String slug, String target) {
         if (slug == null || slug.isBlank()) return false;
+        String s = slug.toLowerCase(java.util.Locale.ROOT);
         try {
             Path dir = app.config.gameDirFor(target).resolve(subdirLabel());
             if (!java.nio.file.Files.isDirectory(dir)) return false;
-            try (var s = java.nio.file.Files.list(dir)) {
-                return s.anyMatch(p -> {
-                    String fn = p.getFileName().toString().toLowerCase();
-                    return fn.endsWith(".jar") && fn.contains(slug.toLowerCase());
+            try (var list = java.nio.file.Files.list(dir)) {
+                return list.anyMatch(p -> {
+                    String fn = p.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+                    if (!fn.endsWith(".jar")) return false;
+                    String base = fn.substring(0, fn.length() - 4);
+                    return base.equals(s)
+                            || base.startsWith(s + "-")
+                            || base.startsWith(s + "_")
+                            || ("-" + base + "-").contains("-" + s + "-");
                 });
             }
         } catch (Exception e) {
@@ -1398,9 +1421,22 @@ public class ModrinthTab {
         }, n -> {
             endDownload(ctl, () -> {
                 sink.message("下载完成：" + n + " 个文件");
+                if (!plan.skippedTitles().isEmpty()) {
+                    sink.message("前置已装、未重复下载：" + String.join("、", plan.skippedTitles()));
+                }
                 sink.progress(1);
-                Ui.info("下载完成", type.label + " 与前置已放入目标版本 " + target + " 的 " + subdirLabel()
-                        + " 目录。\n可在主页启动该版本后使用。");
+                StringBuilder msg = new StringBuilder();
+                msg.append(type.label).append(" 已放入目标版本 ").append(target)
+                        .append(" 的 ").append(subdirLabel()).append(" 目录。");
+                if (!plan.skippedTitles().isEmpty()) {
+                    msg.append("\n\n检测到以下前置本地已安装，未重复下载（未校验版本；若启动报缺前置或版本不匹配，请换装对应版本）：\n");
+                    for (String t : plan.skippedTitles()) msg.append("· ").append(t).append("\n");
+                }
+                if (!plan.declared()) {
+                    msg.append("\n数据源未声明该模组的前置依赖（启动器已按「无前置」处理）；若启动报缺前置，请自行补装。");
+                }
+                msg.append("\n\n可在主页启动该版本后使用。");
+                Ui.info("下载完成", msg.toString());
             });
         }, err -> {
             endDownload(ctl, () -> {
