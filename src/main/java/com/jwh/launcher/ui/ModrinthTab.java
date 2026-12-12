@@ -315,13 +315,16 @@ public class ModrinthTab {
         metaLabel.setMaxWidth(Double.MAX_VALUE);
         metaLabel.setMinHeight(16);
         metaLabel.setPrefHeight(16); // 元信息恒单行，高度锁死
-        Label descLabel = new Label(isBuiltin(h) ? h.description() : ModNames.desc(h.slug(), h.title(), h.description()));
+        String descText = isBuiltin(h) ? h.description() : ModNames.desc(h.slug(), h.title(), h.description());
+        Label descLabel = new Label(descText);
         descLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
         descLabel.setWrapText(true);
         descLabel.setMaxWidth(Double.MAX_VALUE);
         descLabel.setMinHeight(0);
         descLabel.setPrefHeight(34);
-        descLabel.setMaxHeight(34); // 简介恒占两行位，超出截断
+        descLabel.setMaxHeight(34); // 简介恒占两行位，超出裁到两行并补省略号
+        descLabel.widthProperty().addListener((o, a, b) ->
+                descLabel.setText(Ui.fitLines(descText, b.doubleValue(), 12, 2)));
         VBox info = new VBox(2, titleLabel, metaLabel, descLabel);
         info.setMaxWidth(Double.MAX_VALUE);
         info.setMinHeight(74);
@@ -382,12 +385,15 @@ public class ModrinthTab {
         titleLabel.setStyle("-fx-text-fill:#ffffff; -fx-font-size:15px; -fx-font-weight:bold;");
         titleLabel.setMaxWidth(Double.MAX_VALUE);
         titleLabel.setMinHeight(22);
-        Label descLabel = new Label(isBuiltin(h) ? h.description() : ModNames.desc(h.slug(), h.title(), h.description()));
+        String descText = isBuiltin(h) ? h.description() : ModNames.desc(h.slug(), h.title(), h.description());
+        Label descLabel = new Label(descText);
         descLabel.setStyle("-fx-text-fill:#b9bfc7; -fx-font-size:12px;");
         descLabel.setWrapText(true);
         descLabel.setMaxWidth(Double.MAX_VALUE);
         descLabel.setPrefHeight(34);
         descLabel.setMaxHeight(34);
+        descLabel.widthProperty().addListener((o, a, b) ->
+                descLabel.setText(Ui.fitLines(descText, b.doubleValue(), 12, 2)));
 
         List<javafx.scene.Node> infoChildren = new ArrayList<>();
         infoChildren.add(titleLabel);
@@ -856,10 +862,13 @@ public class ModrinthTab {
         head.setAlignment(Pos.CENTER_LEFT);
         head.getChildren().addAll(icon, titleBox, headSpacer, backBtn);
 
-        Label desc = new Label(ModNames.desc(hit.slug(), hit.title(), hit.description()));
+        String detailDesc = ModNames.desc(hit.slug(), hit.title(), hit.description());
+        Label desc = new Label(detailDesc);
         desc.setWrapText(true);
         desc.setMaxHeight(72);
         desc.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:13px;");
+        desc.widthProperty().addListener((o, a, b) ->
+                desc.setText(Ui.fitLines(detailDesc, b.doubleValue(), 13, 4)));
 
         // 目标实例：来自实例管理里已有的游戏版本与加载器
         Label sec = new Label("目标实例（游戏版本 + 加载器）");

@@ -245,12 +245,15 @@ public class ModpackTab {
         titleLabel.setStyle("-fx-text-fill:#ffffff; -fx-font-size:15px; -fx-font-weight:bold;");
         titleLabel.setMaxWidth(Double.MAX_VALUE);
         titleLabel.setMinHeight(22);
-        Label descLabel = new Label(h.description());
+        String descText = h.description() == null ? "" : h.description();
+        Label descLabel = new Label(descText);
         descLabel.setStyle("-fx-text-fill:#b9bfc7; -fx-font-size:12px;");
         descLabel.setWrapText(true);
         descLabel.setMaxWidth(Double.MAX_VALUE);
         descLabel.setPrefHeight(34);
         descLabel.setMaxHeight(34);
+        descLabel.widthProperty().addListener((o, a, b) ->
+                descLabel.setText(Ui.fitLines(descText, b.doubleValue(), 12, 2)));
 
         List<javafx.scene.Node> infoChildren = new ArrayList<>();
         infoChildren.add(titleLabel);

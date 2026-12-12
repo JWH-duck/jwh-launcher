@@ -55,6 +55,10 @@ public final class UiSelfShot {
             runClickProbe(app, stage, out);
             return;
         }
+        if ("cards".equalsIgnoreCase(scene)) {
+            runCards(app, stage, out);
+            return;
+        }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
         after(1200, () -> {
             try {
@@ -97,9 +101,106 @@ public final class UiSelfShot {
         });
     }
 
+    /**
+     * 下载中心卡片 + 导航展开：等模组列表联网回来后截正常态，再程序化展开左侧导航，
+     * 验证内容区随导航宽度右推（Q21），并打印内容区左 padding 与更新说明规整结果。
+     */
+    private static void runCards(Object app, Stage stage, File out) {
+        after(2200, () -> {
+            try {
+                app.getClass().getMethod("showDownload").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开下载中心失败: " + t);
+            }
+            after(6500, () -> {
+                snap(stage, new File(out, "30-cards.png"));
+                // 切到 Mod 模组页与光影加载器页：核对标题不再「中文 (英文)」重复、简介带省略号、卡片有版本胶囊
+                selectDownloadTab(app, 1);
+                after(4200, () -> {
+                    snap(stage, new File(out, "32-mod.png"));
+                    selectDownloadTab(app, 2);
+                    after(4200, () -> {
+                        snap(stage, new File(out, "33-loader.png"));
+                        selectDownloadTab(app, 5);
+                        after(2200, () -> navExpandProbe(app, stage, out));
+                    });
+                });
+            });
+        });
+    }
+
+    /** 展开左侧导航，验证内容区随导航宽度右推（Q21），并把左 padding 与说明规整结果写文件。 */
+    private static void navExpandProbe(Object app, Stage stage, File out) {
+        snap(stage, new File(out, "34-back.png"));
+        double padBefore = contentPadLeft(app);
+        try {
+            Method m = app.getClass().getDeclaredMethod("setNavExpanded", boolean.class);
+            m.setAccessible(true);
+            m.invoke(app, true);
+        } catch (Throwable t) {
+            System.err.println("[uishot] 展开导航失败: " + t);
+        }
+        after(800, () -> {
+            snap(stage, new File(out, "31-navopen.png"));
+            double padAfter = contentPadLeft(app);
+            StringBuilder sb = new StringBuilder();
+            sb.append("content pad left before=").append(padBefore)
+                    .append(" after=").append(padAfter).append('\n');
+            sb.append("normalizeNotes(sample)=\n")
+                    .append(normalizeNotesProbe("新增：主页导览轮播 · 修复圆点误跳登录 · 底部按钮改为反馈"));
+            try {
+                java.nio.file.Files.writeString(new File(out, "cardsprobe.txt").toPath(), sb.toString());
+            } catch (Exception ignored) {
+            }
+            try {
+                Method m = app.getClass().getDeclaredMethod("setNavExpanded", boolean.class);
+                m.setAccessible(true);
+                m.invoke(app, false);
+            } catch (Throwable ignored) {
+            }
+            // 社区页：核对地图状态文字不再被裁成半句、右下角不再贴页名角标
+            try {
+                app.getClass().getMethod("showCommunity").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开社区页失败: " + t);
+            }
+            after(4200, () -> {
+                snap(stage, new File(out, "35-community.png"));
+                Platform.exit();
+            });
+        });
+    }
+
+    private static void selectDownloadTab(Object app, int idx) {
+        Object dv = field(app, "downloadView");
+        Object tabs = dv == null ? null : field(dv, "tabs");
+        if (tabs instanceof javafx.scene.control.TabPane tp && tp.getTabs().size() > idx) {
+            tp.getSelectionModel().select(idx);
+        }
+    }
+
+    private static double contentPadLeft(Object app) {
+        Object content = field(app, "content");
+        if (content instanceof javafx.scene.layout.Region r) {
+            javafx.geometry.Insets p = r.getPadding();
+            return p == null ? -1 : p.getLeft();
+        }
+        return -1;
+    }
+
+    private static String normalizeNotesProbe(String sample) {
+        try {
+            Method m = Class.forName("com.jwh.launcher.LauncherApp")
+                    .getDeclaredMethod("normalizeNotes", String.class);
+            m.setAccessible(true);
+            return String.valueOf(m.invoke(null, sample));
+        } catch (Throwable t) {
+            return "probe failed: " + t;
+        }
+    }
+
     /** 主页：界面就位后暂停自动轮播，依次截 5 页导览（20-home.png ~ 24-home.png）。 */
-    private static void runHome(Object app, Stage stage, File out) {
-        after(3000, () -> {
+    private static void runHome(Object app, Stage stage, File out) {        after(3000, () -> {
             try {
                 app.getClass().getMethod("showHome").invoke(app);
             } catch (Throwable t) {

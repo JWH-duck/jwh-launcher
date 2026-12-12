@@ -270,6 +270,67 @@ public class LauncherApp extends Application {
     /** 更新流程是否正在进行：主更新与后台补层共用同一写目录，进行中禁止另起一条写流程。 */
     private volatile boolean updating = false;
 
+    /**
+     * 更新提示弹窗：更新说明单独放进定高滚动区，逐条「·」换行显示，
+     * 长说明不再挤成一整块贴在介绍文字后面（实测更新弹窗排版问题）。
+     */
+    private boolean showUpdatePrompt(com.jwh.launcher.update.Updater.UpdateInfo info) {
+        javafx.scene.control.Label head = new javafx.scene.control.Label(
+                "当前版本 v" + APP_VERSION + "，发现新版本 v" + info.version() + "。");
+        head.setWrapText(true);
+        head.setMaxWidth(430);
+
+        String notes = normalizeNotes(info.notes());
+        javafx.scene.Node noteNode;
+        if (notes.isEmpty()) {
+            javafx.scene.control.Label empty = new javafx.scene.control.Label("（本次更新未提供更新说明）");
+            empty.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
+            noteNode = empty;
+        } else {
+            javafx.scene.control.Label notesLabel = new javafx.scene.control.Label("更新内容\n" + notes);
+            notesLabel.setWrapText(true);
+            notesLabel.setMaxWidth(440);
+            notesLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px; -fx-line-spacing:3;");
+            noteNode = notesLabel;
+        }
+
+        javafx.scene.control.Label tip = new javafx.scene.control.Label(
+                "更新完成后启动器会自动重启，是否现在下载并更新？");
+        tip.setWrapText(true);
+        tip.setMaxWidth(430);
+
+        javafx.scene.layout.VBox box = new javafx.scene.layout.VBox(10, head, noteNode, tip);
+        box.setMaxWidth(440);
+        java.util.List<com.jwh.launcher.ui.JwhDialog.ButtonDef<Boolean>> btns = new java.util.ArrayList<>();
+        btns.add(new com.jwh.launcher.ui.JwhDialog.ButtonDef<>("现在更新", true, false));
+        btns.add(new com.jwh.launcher.ui.JwhDialog.ButtonDef<>("以后再说", false, true));
+        Boolean go = new com.jwh.launcher.ui.JwhDialog<Boolean>(
+                "发现新版本 v" + info.version(), box, btns).showAndWait();
+        return Boolean.TRUE.equals(go);
+    }
+
+    /** 更新说明规整：统一换行、每条「·」独占一行并统一前缀，避免一整段难读。 */
+    private static String normalizeNotes(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String n = raw.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (!n.contains("\n")) {
+            // 上游常常把多条说明塞进一行用「·」分隔，这里把它拆回列表
+            n = n.replaceAll("\\s*·\\s*", "\n· ");
+            if (n.startsWith("· ")) n = n.substring(2);
+        }
+        StringBuilder out = new StringBuilder();
+        for (String line : n.split("\n")) {
+            String t = line.trim();
+            if (t.isEmpty()) continue;
+            if (t.startsWith("·") || t.startsWith("【") || t.startsWith("#")) {
+                out.append(t).append('\n');
+            } else {
+                out.append("· ").append(t).append('\n');
+            }
+        }
+        return out.toString().trim();
+    }
+
     /** 下载并应用更新：完成后自动重启启动器（供「关于」页手动检查与启动自动检查共用）。 */
     public void startUpdate(com.jwh.launcher.update.Updater.UpdateInfo info) {
         if (updating) return;
@@ -682,11 +743,13 @@ public class LauncherApp extends Application {
                 () -> new com.jwh.launcher.update.Updater(appDir(), APP_VERSION,
                         config == null ? "stable" : config.updateChannel).check(),
                 info -> {
+                    // 主页版本行跟随真实检查结果：有新版本写「可更新至 vX」，没有则写「已是最新版」，
+                    // 不再出现「（最新）」与更新弹窗同时存在的自相矛盾。
+                    if (homeView != null) {
+                        homeView.setUpdateStatus(info == null ? null : info.version(), true);
+                    }
                     if (info != null) {
-                        String notes = info.notes() == null || info.notes().isBlank() ? "" : "\n\n更新内容：\n" + info.notes();
-                        boolean go = Ui.confirm("发现新版本 v" + info.version(),
-                                "当前版本 v" + APP_VERSION + "，发现新版本 v" + info.version() + "。" + notes
-                                        + "\n\n是否现在下载并更新？更新完成后启动器会自动重启。");
+                        boolean go = showUpdatePrompt(info);
                         if (go) startUpdate(info);
                     }
                 },
@@ -2031,14 +2094,30 @@ public class LauncherApp extends Application {
 
     /**
      * 内容区底色：default 模式非主页铺不透明深灰盖住动画层；主页及其余背景模式保持透明透出底层。
-     * 注意：setStyle 会覆盖 padding，这里需把左侧避让 64px 一并写回；
-     * 背景 insets 同样左缩 64，使深色底不铺进左侧导航列，避免导航圆角弧线外漏出灰边。
+     * 背景 insets 固定左缩 64，使深色底不铺进左侧导航列，避免导航圆角弧线外漏出灰边；
+     * 内容区实际的左避让由 applyContentInset() 负责，随导航展开宽度动态跟随。
      */
     private void applyContentBackground() {
         if (content == null) return;
         String bg = (isDefaultMode() && !isOnHome() && !isOnAuthLogin()) ? "#26282d" : "transparent";
-        content.setStyle("-fx-padding: 0 0 0 64; -fx-background-color:" + bg
-                + "; -fx-background-insets: 0 0 0 64;");
+        content.setStyle("-fx-background-color:" + bg + "; -fx-background-insets: 0 0 0 64;");
+        applyContentInset();
+        if (!navInsetHooked) {
+            navInsetHooked = true;
+            navWidth.addListener((o, a, b) -> applyContentInset());
+        }
+    }
+
+    /**
+     * 左侧避让：导航收起时留 64px；悬停展开到 190px 时内容区同步右推同样宽度，
+     * 展开的导航浮层不再压住内容区左列（实测卡片标题被挡只剩半截）。
+     */
+    private void applyContentInset() {
+        if (content == null) return;
+        double left = Math.max(64.0, navWidth.get());
+        javafx.geometry.Insets pad = content.getPadding();
+        if (pad != null && Math.abs(pad.getLeft() - left) < 0.5) return;
+        content.setPadding(new Insets(0, 0, 0, left));
     }
 
     /** 外壳底色：窗口与 Scene 均为透明；顶部标题栏高度内左侧不铺背景，透出底层/桌面。 */
@@ -2359,6 +2438,8 @@ public class LauncherApp extends Application {
     private final List<Label> navItemLabels = new java.util.ArrayList<>();
     /** 导航栏宽度：收起 64，悬停展开 190。 */
     private final DoubleProperty navWidth = new SimpleDoubleProperty(64);
+    /** 内容区左避让是否已接上 navWidth 监听（重建时避免重复挂监听）。 */
+    private boolean navInsetHooked;
     /** 标题栏左侧当前页名。 */
     private Label navTitleLabel;
     /** 标题栏居中的当前版本名。 */
@@ -2510,8 +2591,13 @@ public class LauncherApp extends Application {
         showSettings(true);
     }
 
+    /** 纯页面名清单：页面名已由标题栏显示，右下角状态位不再重复贴一次（实测角标遮挡内容）。 */
+    private static final java.util.Set<String> PAGE_NAME_STATUS = java.util.Set.of(
+            "主页", "下载中心", "社区", "皮肤库", "联机大厅", "设置", "设置 · 日志", "关于");
+
     public void setStatus(String s) {
-        statusLabel.setText(s);
+        String text = s == null ? "" : s;
+        statusLabel.setText(PAGE_NAME_STATUS.contains(text.trim()) ? "" : text);
     }
 
     public void refreshAll() {

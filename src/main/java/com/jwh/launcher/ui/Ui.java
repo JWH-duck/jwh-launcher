@@ -568,4 +568,34 @@ public final class Ui {
         stage.show();
         return new ProgressHandle(stage, label, bar, pctLabel);
     }
+
+    /**
+     * 按渲染宽度把文本裁到 lines 行以内，超出部分补「…」。
+     * Label 开了 wrapText 后 JavaFX 不会给省略号，超长简介会被硬切成半句（实测 Q22），
+     * 这里先用同字号的 Text 量宽再二分裁剪，保证末尾一定能看到省略号。
+     */
+    public static String fitLines(String s, double width, double fontSize, int lines) {
+        if (s == null || s.isEmpty() || width <= 0 || lines <= 0) return s == null ? "" : s;
+        String single = s.replace("\r\n", " ").replace('\n', ' ');
+        javafx.scene.text.Text probe = new javafx.scene.text.Text();
+        probe.setFont(javafx.scene.text.Font.font(fontSize));
+        probe.setText(single);
+        if (probe.getLayoutBounds().getWidth() <= width * lines) return single;
+        String ell = "…";
+        probe.setText(ell);
+        double budget = width * lines - probe.getLayoutBounds().getWidth();
+        if (budget <= 0) return ell;
+        int lo = 0;
+        int hi = single.length();
+        while (lo < hi) {
+            int mid = (lo + hi + 1) / 2;
+            probe.setText(single.substring(0, mid));
+            if (probe.getLayoutBounds().getWidth() <= budget) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return single.substring(0, lo).trim() + ell;
+    }
 }

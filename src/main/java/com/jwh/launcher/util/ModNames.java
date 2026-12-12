@@ -263,13 +263,17 @@ public final class ModNames {
     private ModNames() {
     }
 
-    /** 显示名称：有汉化 → 「中文名 (原名)」；无汉化或原名已是中文 → 原名。 */
+    /**
+     * 显示名称：有汉化 → 中文名；无汉化 → 原名。
+     * 早期版本会拼成「中文名 (原名)」，在卡片窄标题里几乎必然被截断成半截英文（实测 Q22），
+     * 这里只保留中文名，英文原名在详情页与搜索结果里仍可看到。
+     */
     public static String display(String slug, String title) {
         String zh = lookup(slug, title, NAMES);
         if (zh == null) return title == null ? "" : title;
         String t = title == null ? "" : title;
         if (zh.equals(t) || t.contains(zh)) return t;
-        return zh + " (" + t + ")";
+        return zh;
     }
 
     /** 描述：有汉化 → 中文描述；无 → 原文。 */

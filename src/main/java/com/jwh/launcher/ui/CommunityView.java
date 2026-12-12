@@ -504,7 +504,7 @@ public class CommunityView {
             rebuildMapRows();
             if (reset) scrollMapsToTop();
             String msg = mapTotal > 0
-                    ? "地图 · 共 " + BbsmcMaps.num(mapTotal) + " 张 · 已显示 " + mapItems.size() + " 张（可滚动查看）"
+                    ? "地图 · 共 " + BbsmcMaps.num(mapTotal) + " 张，已显示 " + mapItems.size() + " 张"
                     : "没有找到地图";
             if (q != null && !q.isBlank()) msg = "「" + q.trim() + "」· " + msg;
             mapStatus.setText(msg);

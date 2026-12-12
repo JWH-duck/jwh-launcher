@@ -121,6 +121,9 @@ public class HomeView {
     private final javafx.scene.shape.Circle[] guideDots = new javafx.scene.shape.Circle[5];
     private int guideIndex = 0;
     private Timeline guideTimer;
+    /** 账号卡底部的版本行；更新检查回填「可更新至 vX / 已是最新版」，不再写死（最新）。 */
+    private Label verVersionLabel;
+    private String versionNote = "";
 
     /** 主页皮肤小人：与皮肤库同一个渲染器，皮肤同步「皮肤库正在使用」的那张。 */
     private SkinCanvas homeSkin;
@@ -346,7 +349,7 @@ public class HomeView {
                 + " -fx-font-size:15px;");
         feedbackBtn.setOnAction(e -> e.consume());
 
-        Label verVersionLabel = new Label("当前启动器版本：V" + LauncherApp.APP_VERSION + "（最新）");
+        verVersionLabel = new Label("当前启动器版本：V" + LauncherApp.APP_VERSION + versionNote);
         verVersionLabel.setStyle("-fx-text-fill:rgba(255,255,255,0.7); -fx-font-size:11px;");
         verVersionLabel.setAlignment(Pos.CENTER);
 
@@ -495,14 +498,27 @@ public class HomeView {
         return body;
     }
 
-    /** 右上角时钟：12 小时制 AM/PM，每秒刷新。 */
+    /** 右上角时钟：24 小时制，每秒刷新（中文界面不再出现 AM/PM）。 */
     private void updateClock(Label l) {
         java.time.LocalTime t = java.time.LocalTime.now();
-        int h = t.getHour();
-        String ap = h < 12 ? "AM" : "PM";
-        int h12 = h % 12;
-        if (h12 == 0) h12 = 12;
-        l.setText(String.format("%s %d:%02d", ap, h12, t.getMinute()));
+        l.setText(String.format("%02d:%02d", t.getHour(), t.getMinute()));
+    }
+
+    /**
+     * 更新检查结果回填版本行。newer 非空 = 有新版本（写「可更新至 vX」）；
+     * checked=true 且没有新版本 = 「已是最新版」；未检查成功则只留当前版本号。
+     */
+    public void setUpdateStatus(String newer, boolean checked) {
+        if (newer != null && !newer.isBlank() && !newer.equals(LauncherApp.APP_VERSION)) {
+            versionNote = " · 可更新至 v" + newer;
+        } else if (checked) {
+            versionNote = "（已是最新版）";
+        } else {
+            versionNote = "";
+        }
+        if (verVersionLabel != null) {
+            verVersionLabel.setText("当前启动器版本：V" + LauncherApp.APP_VERSION + versionNote);
+        }
     }
 
     /**
@@ -1399,7 +1415,7 @@ public class HomeView {
             // 新一批数据落地：滚动位置回到顶部（等内容排好版再拉，否则会被布局覆盖）
             if (reset) scrollMapsToTop();
             String msg = mapTotal > 0
-                    ? "地图 · 共 " + BbsmcMaps.num(mapTotal) + " 张 · 已显示 " + mapItems.size() + " 张（可滚动查看）"
+                    ? "地图 · 共 " + BbsmcMaps.num(mapTotal) + " 张，已显示 " + mapItems.size() + " 张"
                     : "没有找到地图";
             if (q != null && !q.isBlank()) msg = "「" + q.trim() + "」· " + msg;
             mapStatus.setText(msg);
