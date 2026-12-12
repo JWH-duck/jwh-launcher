@@ -119,6 +119,7 @@ public class ModrinthTab {
     /** 下载结束统一处理：detach 取消按钮；被取消时显示「已取消」而非错误弹窗。 */
     private boolean endDownload(com.jwh.launcher.util.Http.DownloadControl ctl, Runnable onDone) {
         detachCtrl.run();
+        restoreBusyBtn();
         if (ctl != null && ctl.isCancelled()) {
             sink.progress(0);
             sink.message("已取消");
@@ -126,6 +127,26 @@ public class ModrinthTab {
         }
         onDone.run();
         return false;
+    }
+
+    /** 详情页下载按钮：下载期间禁用并改文案，作为「点了有反应」的第一层可见反馈。 */
+    private Button busyBtn;
+
+    private void markBusy(Button btn, String text) {
+        if (btn == null) return;
+        busyBtn = btn;
+        btn.setDisable(true);
+        btn.setText(text);
+    }
+
+    private void restoreBusyBtn() {
+        Button b = busyBtn;
+        if (b == null) return;
+        busyBtn = null;
+        javafx.application.Platform.runLater(() -> {
+            b.setDisable(false);
+            b.setText("下载");
+        });
     }
 
     public Tab asTab() {
@@ -383,11 +404,21 @@ public class ModrinthTab {
         HBox.setHgrow(info, Priority.ALWAYS);
 
         List<javafx.scene.Node> bottomChildren = new ArrayList<>();
-        String ver = tall ? versionTag(h) : null;
-        if (ver != null) {
-            Label versionTag = new Label(ver);
-            versionTag.setStyle("-fx-background-color:#2c2336; -fx-text-fill:#b9bfc7; -fx-font-size:11px;"
+        // 版本 + 加载器合并成一个胶囊：列表阶段就能看出「这条能不能装进当前实例」，
+        // 不再需要点进详情页才发现加载器/游戏版本不匹配
+        String verText = cardVersionText(h);
+        String ldrText = cardLoaderText(h);
+        if (verText != null || ldrText != null) {
+            boolean mismatch = verText != null && verText.startsWith("不适配");
+            String tagText = verText == null ? ldrText : (ldrText == null ? verText : verText + " · " + ldrText);
+            Label versionTag = new Label(tagText);
+            versionTag.setStyle("-fx-background-color:#2c2336; -fx-text-fill:"
+                    + (mismatch ? "#ff8a8a" : "#b9bfc7") + "; -fx-font-size:11px;"
                     + " -fx-background-radius:6; -fx-padding:3 8;");
+            if (tagText.length() > 20) {
+                versionTag.setMaxWidth(200);
+                versionTag.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+            }
             bottomChildren.add(versionTag);
         }
         Label sourceTag = new Label(isBuiltin(h) ? "BMCLAPI" : sourceTagText());
@@ -459,6 +490,42 @@ public class ModrinthTab {
             }
         }
         return h.versions().get(h.versions().size() - 1);
+    }
+
+    /**
+     * 卡片版本文案：「MC 1.21.1」表示当前实例可用；当前实例的版本在项目支持列表里找不到时
+     * 明确写「不适配 1.21.1」，避免列表看起来全都能装（实测 Q05/Q07 的误导来源）。
+     * 没选实例（版本下拉为空）时退回项目最新支持版本。
+     */
+    private String cardVersionText(ModrinthApi.Hit h) {
+        String mc = selectedMc();
+        if (h.versions() == null || h.versions().isEmpty()) return null;
+        if (mc == null || mc.isBlank()) {
+            String latest = versionTag(h);
+            return latest == null ? null : "MC " + latest;
+        }
+        return h.versions().contains(mc) ? "MC " + mc : "不适配 " + mc;
+    }
+
+    /** 卡片加载器胶囊：取项目真实支持的加载器（Mod/加载器页），最多列两个，按 Fabric/Quilt/Forge/NeoForge 排序。 */
+    private String cardLoaderText(ModrinthApi.Hit h) {
+        if (!modLike() || h.categories() == null) return null;
+        java.util.List<String> out = new ArrayList<>();
+        for (String c : h.categories()) {
+            String l = switch (c.toLowerCase(Locale.ROOT)) {
+                case "fabric" -> "Fabric";
+                case "quilt" -> "Quilt";
+                case "forge" -> "Forge";
+                case "neoforge" -> "NeoForge";
+                default -> null;
+            };
+            if (l != null && !out.contains(l)) out.add(l);
+        }
+        if (out.isEmpty()) return null;
+        java.util.List<String> order = java.util.List.of("Fabric", "Quilt", "Forge", "NeoForge");
+        out.sort(Comparator.comparingInt(order::indexOf));
+        if (out.size() > 2) return out.get(0) + "/" + out.get(1) + "+";
+        return String.join("/", out);
     }
 
     /**
@@ -1010,6 +1077,7 @@ public class ModrinthTab {
             }
             sink.progress(0);
             sink.message("就绪");
+            markBusy(downloadBtn, "下载中…");
             doDownload(hit, mc, loader, id, picked);
         });
     }
@@ -1199,6 +1267,7 @@ public class ModrinthTab {
         if ("CurseForge".equals(sourceBox.getValue())) {
             CurseForgeApi cf = new CurseForgeApi(CurseForgeKey.get());
             if (!cf.hasKey()) {
+                restoreBusyBtn();
                 Ui.error("未配置 Key", "请通过环境变量 JWH_CURSEFORGE_API_KEY 配置 CurseForge API Key 后再下载（启动器内不显示 Key）。");
                 return;
             }
@@ -1243,6 +1312,7 @@ public class ModrinthTab {
         }, v -> {
             if (v == null) {
                 sink.progress(0);
+                restoreBusyBtn();
                 Ui.error("没有可用版本", hit.title() + " 没有适配 " + mc
                         + (modLike() ? " 与所选加载器" : "") + " 的版本。");
                 return;
@@ -1250,6 +1320,7 @@ public class ModrinthTab {
             ModrinthApi.File f = v.primaryFile();
             if (f == null) {
                 sink.progress(0);
+                restoreBusyBtn();
                 Ui.error("无下载文件", "该版本没有可下载的文件。");
                 return;
             }
@@ -1279,6 +1350,7 @@ public class ModrinthTab {
                 });
             });
         }, err -> {
+            restoreBusyBtn();
             sink.progress(0);
             Ui.error("查询版本失败", err);
         });
@@ -1336,6 +1408,7 @@ public class ModrinthTab {
                         target, mainFile);
             }
         }, err -> {
+            restoreBusyBtn();
             sink.progress(0);
             Ui.error("检查前置失败", err);
         });

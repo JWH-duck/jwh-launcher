@@ -1,6 +1,7 @@
 package com.jwh.launcher.game;
 
 import com.jwh.launcher.config.LauncherConfig;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -212,6 +213,21 @@ public class LocalVersions {
         if (m.contains("forge")) return "Forge";
         if (m.contains("fabric")) return "Fabric";
         if (m.contains("quilt")) return "Quilt";
+        // 现代 Forge / NeoForge 版本（1.20.1 起）的 mainClass 统一是 cpw.mods.bootstraplauncher.BootstrapLauncher，
+        // 加载器名不在 mainClass 也不在 id（整合包实例 id 多为包名），只能从 libraries 判定；
+        // net.neoforged 必须先判，否则会被 "forge" 子串误吞成 Forge。
+        JSONArray libs = o.optJSONArray("libraries");
+        if (libs != null) {
+            for (int i = 0; i < libs.length(); i++) {
+                JSONObject lib = libs.optJSONObject(i);
+                String name = lib == null ? "" : lib.optString("name", "").toLowerCase();
+                if (name.startsWith("net.neoforged:") || name.contains(":neoforge:")) return "NeoForge";
+                if (name.startsWith("net.minecraftforge:") || name.contains(":forge:")) return "Forge";
+                if (name.startsWith("net.fabricmc:") || name.startsWith("org.quiltmc:")) {
+                    return name.startsWith("org.quiltmc:") ? "Quilt" : "Fabric";
+                }
+            }
+        }
         return null;
     }
 

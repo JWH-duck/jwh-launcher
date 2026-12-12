@@ -219,7 +219,9 @@ public class DownloadView {
         // ===== 加载器融合选择：平台胶囊 + 版本胶囊 =====
         loaderPlatform = new ComboBox<>();
         loaderPlatform.getItems().addAll("无（仅原版）", "Fabric", "Quilt", "Forge", "NeoForge");
-        loaderPlatform.setPromptText("选择加载器");
+        // 语义澄清：这个下拉不是列表筛选器，而是「给选中版本装哪个加载器」，
+        // 摆在筛选条里容易被当成筛选，所以默认文案直接写清用途（实测 Q06）
+        loaderPlatform.setPromptText("安装加载器（可选）");
         loaderPlatform.getStyleClass().add("jwh-capsule");
         loaderPlatform.getStyleClass().add("jwh-capsule-plain");
 
@@ -370,9 +372,12 @@ public class DownloadView {
         HBox filterBar = new HBox(10);
         filterBar.setAlignment(Pos.CENTER_LEFT);
         filterBar.setStyle("-fx-background-color:#261c30; -fx-background-radius:0; -fx-padding:10 12;");
+        // 前缀说明：告诉玩家后面两个胶囊是「安装加载器」而不是过滤列表（实测 Q06 的误导来源）
+        Label loaderCap = new Label("安装加载器");
+        loaderCap.setStyle("-fx-text-fill:rgba(255,255,255,0.55); -fx-font-size:12px;");
         HBox barSpacer = new HBox();
         HBox.setHgrow(barSpacer, Priority.ALWAYS);
-        filterBar.getChildren().addAll(filter, loaderPlatform, loaderVersionBox, barSpacer, searchWrap);
+        filterBar.getChildren().addAll(filter, loaderCap, loaderPlatform, loaderVersionBox, barSpacer, searchWrap);
 
         // ===== 列表区：空态居中 + 右下绿色圆形下载钮 =====
         StackPane listWrap = new StackPane(list, emptyLabel, installBtn);
