@@ -8,7 +8,7 @@ import java.nio.file.Path;
 /**
  * authlib-injector 的启动参数拼装。
  *
- * <p>参数集合与 PCL 的第三方登录保持一致，逐条说明：
+ * <p>参数集合与主流第三方启动器的第三方登录脚本保持一致，逐条说明：
  * <ul>
  *   <li>{@code -Djavax.net.ssl.trustStoreType=WINDOWS-ROOT}：信任系统根证书，皮肤站走企业代理/自签根时不断 TLS；</li>
  *   <li>{@code -javaagent:<jar>=<API 根>}：把会话请求指到皮肤站；</li>

@@ -425,7 +425,7 @@ public class GameLauncher {
         // 通过 -javaagent 把会话请求重定向到本地 SkinServer，模拟正版认证 → 完整版。
         // 无论是否设置了皮肤都注入（有皮肤时同时实现换肤）。
         // LittleSkin 也走同一条路：agent 指向站点 API 根，游戏发电到皮肤站验身份 + 拉皮肤披风。
-        // 注入参数与 PCL 的第三方登录保持一致（见 util/AuthlibInject 内的逐条说明）。
+        // 注入参数与主流第三方启动器的第三方登录脚本保持一致（见 util/AuthlibInject 内的逐条说明）。
         boolean injected = false;
         String injectRoot = "";
         if (account != null && account.type == LauncherConfig.Account.Type.LITTLESKIN) {
