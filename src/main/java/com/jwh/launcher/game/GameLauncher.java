@@ -2,6 +2,7 @@ package com.jwh.launcher.game;
 
 import com.jwh.launcher.config.ConfigManager;
 import com.jwh.launcher.config.LauncherConfig;
+import com.jwh.launcher.util.AuthlibInject;
 import com.jwh.launcher.util.Json;
 import com.jwh.launcher.util.OSUtil;
 import com.jwh.launcher.util.SkinServer;
@@ -424,6 +425,7 @@ public class GameLauncher {
         // 通过 -javaagent 把会话请求重定向到本地 SkinServer，模拟正版认证 → 完整版。
         // 无论是否设置了皮肤都注入（有皮肤时同时实现换肤）。
         // LittleSkin 也走同一条路：agent 指向站点 API 根，游戏发电到皮肤站验身份 + 拉皮肤披风。
+        // 注入参数与 PCL 的第三方登录保持一致（见 util/AuthlibInject 内的逐条说明）。
         boolean injected = false;
         String injectRoot = "";
         if (account != null && account.type == LauncherConfig.Account.Type.LITTLESKIN) {
@@ -431,7 +433,7 @@ public class GameLauncher {
                 Path agent = SkinServer.exportAgent(ConfigManager.configPath().getParent());
                 injectRoot = (account.lsApiRoot == null || account.lsApiRoot.isBlank())
                         ? "https://littleskin.cn/api/yggdrasil" : account.lsApiRoot;
-                cmd.add("-javaagent:" + agent + "=" + injectRoot);
+                AuthlibInject.append(cmd, agent, injectRoot, true);
                 injected = true;
             } catch (IOException e) {
                 System.err.println("[JWH] 导出 authlib-injector 失败，LittleSkin 账号将回退离线模式：" + e.getMessage());
@@ -439,8 +441,8 @@ public class GameLauncher {
         } else if (skin != null && account != null && account.type == LauncherConfig.Account.Type.OFFLINE) {
             try {
                 Path agent = SkinServer.exportAgent(ConfigManager.configPath().getParent());
-                cmd.add("-javaagent:" + agent + "=" + skin.apiRoot());
                 injectRoot = skin.apiRoot();
+                AuthlibInject.append(cmd, agent, injectRoot, false);
                 injected = true;
             } catch (IOException e) {
                 System.err.println("[JWH] 导出 authlib-injector 失败，回退 legacy 模式：" + e.getMessage());
