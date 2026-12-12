@@ -61,6 +61,8 @@ public class MultiplayerLobbyView {
     private Label noVerHint;
 
     private boolean loading;
+    /** 顶部「刷新」按钮：拉取期间切成「刷新中…」并禁用，结果回来立刻复原。 */
+    private Button refreshBtn;
 
     /** 正在等房主开局域网的房间号（null = 没在等）。列表刷新到它就绪后自动进入。 */
     private String waitingShort;
@@ -189,9 +191,13 @@ public class MultiplayerLobbyView {
         Region titleSpacer = new Region();
         HBox.setHgrow(titleSpacer, Priority.ALWAYS);
 
-        Button refreshBtn = new Button("刷新");
+        refreshBtn = new Button("刷新");
         styleGhost(refreshBtn);
-        refreshBtn.setOnAction(e -> loadRooms(false));
+        refreshBtn.setOnAction(e -> {
+            refreshBtn.setText("刷新中…");
+            refreshBtn.setDisable(true);
+            loadRooms(false);
+        });
 
         Button createBtn = new Button("＋ 创建房间");
         stylePrimary(createBtn);
@@ -202,7 +208,7 @@ public class MultiplayerLobbyView {
 
         // ---- 搜索行 ----
         searchField = new TextField();
-        searchField.setPromptText("输入 6 位房间号，回车直接进入（密码房也免密码）");
+        searchField.setPromptText("输入 6 位房间号或完整码，回车进入（房主把房号给你，即视为免密直进）");
         searchField.setPrefHeight(40);
         HBox.setHgrow(searchField, Priority.ALWAYS);
         searchField.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + TITLE + ";"
@@ -216,6 +222,8 @@ public class MultiplayerLobbyView {
             return body.replace("-", "").length() <= 16 ? ch : null;
         }));
         searchField.setOnAction(e -> searchGo());
+        // 输入时就给位数反馈，不用等到回车才被拒绝。
+        searchField.textProperty().addListener((o, a, b) -> hintRoomLength(b));
 
         Button searchBtn = new Button("进入");
         stylePrimary(searchBtn);
@@ -272,7 +280,8 @@ public class MultiplayerLobbyView {
         Label head = new Label("创建房间");
         head.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:14px; -fx-font-weight:bold;");
 
-        Label desc = new Label("公开房会出现在联机大厅，所有人可直接加入；密码房也在大厅显示，加入时需要 4 位入房密码。");
+        Label desc = new Label("公开房会出现在联机大厅，所有人点卡片就能进；密码房也在大厅显示，"
+                + "点卡片加入要输 4 位入房密码——把房号直接发给朋友，对方在搜索框输入就能免密进来。");
         desc.setWrapText(true);
         desc.setMinWidth(0);
         desc.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
@@ -384,7 +393,10 @@ public class MultiplayerLobbyView {
     }
 
     private void loadRooms(boolean silent) {
-        if (loading) return;
+        if (loading) {
+            restoreRefreshBtn();
+            return;
+        }
         loading = true;
         if (!silent) setState("正在获取房间列表…");
         Ui.async2(() -> {
@@ -394,12 +406,42 @@ public class MultiplayerLobbyView {
             return RoomCodeService.rooms();
         }, list -> {
             loading = false;
+            restoreRefreshBtn();
             renderRooms(list);
         }, err -> {
             loading = false;
+            restoreRefreshBtn();
             renderRooms(List.of());
             setState("房间列表获取失败：" + err.getMessage());
         });
+    }
+
+    /** 刷新按钮回到常态：失败、空列表、连点被挡都一样复原，避免卡在「刷新中…」。 */
+    private void restoreRefreshBtn() {
+        if (refreshBtn == null) return;
+        refreshBtn.setText("刷新");
+        refreshBtn.setDisable(false);
+    }
+
+    /** 输入位数即时提示：6 位短号 / 16 位完整码，不足时说明还差几位。 */
+    private void hintRoomLength(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.isEmpty()) return;
+        String body = s.toUpperCase(java.util.Locale.ROOT).startsWith("U/") ? s.substring(2) : s;
+        int len = body.replace("-", "").length();
+        if (len == 6) {
+            setState("已识别为 6 位房号：回车或点「进入」即可，密码房也免密码。");
+        } else if (len > 6) {
+            if (len < 16) {
+                setState("完整房间码是 16 位（U/XXXX-XXXX-XXXX-XXXX），还差 " + (16 - len) + " 位。");
+            } else if (len == 16) {
+                setState("已识别为完整房间码：回车进入。");
+            } else {
+                setState("房间码最多 16 位，当前多输入了 " + (len - 16) + " 位。");
+            }
+        } else {
+            setState("6 位房号还差 " + (6 - len) + " 位（也可以粘贴 16 位完整码）。");
+        }
     }
 
     private void renderRooms(List<RoomCodeService.RoomInfo> rooms) {

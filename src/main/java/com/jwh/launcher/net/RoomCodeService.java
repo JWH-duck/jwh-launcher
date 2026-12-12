@@ -213,7 +213,7 @@ public final class RoomCodeService {
             JSONObject r = get("/api/resolve?short=" + raw);
             String code = r.optString("code", "");
             if (code.isBlank() || !Terracotta.isRoomComplete(code)) {
-                throw new IOException("发号服务没给出可用的房间码。");
+                throw new IOException("这个房号在发号服务里查不到：可能房主已经关房，或者号码输错了。");
             }
             cachePut(raw, code);
             return code;
@@ -240,7 +240,7 @@ public final class RoomCodeService {
             JSONObject r = get("/api/resolve?short=" + raw);
             String code = r.optString("code", "");
             if (code.isBlank() || !Terracotta.isRoomComplete(code)) {
-                throw new IOException("发号服务没给出可用的房间码。");
+                throw new IOException("这个房号在发号服务里查不到：可能房主已经关房，或者号码输错了。");
             }
             cachePut(raw, code);
             return new Target(code, r.optInt("port", 0), r.optString("player", ""));

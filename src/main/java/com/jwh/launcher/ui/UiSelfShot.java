@@ -2,9 +2,12 @@ package com.jwh.launcher.ui;
 
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
+import javafx.event.Event;
 import javafx.scene.Scene;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.image.PixelReader;
 import javafx.scene.image.WritableImage;
+import javafx.scene.input.ScrollEvent;
 import javafx.stage.Stage;
 import javafx.util.Duration;
 
@@ -21,7 +24,10 @@ import java.util.Locale;
  *
  * 用法（默认关闭，不影响正常启动）：
  * <pre>java -Djwh.uishot=D:\shots -jar JWH-Launcher.jar</pre>
- * 会在启动完成后依次导出：01-lobby.png（联机大厅列表）、02-create.png（顶部创建房间面板），然后自动退出。
+ * 默认导出联机大厅三张：01-lobby.png / 02-create.png / 03-room.png。
+ * 加 <code>-Djwh.uishot.scene=settings</code> 则改导设置页四个标签：
+ * 10-settings-0.png（个性化）/ 11-settings-1.png（启动环境）/ 12-settings-2.png（其他）/ 13-settings-3.png（日志），
+ * 并在标准输出打印每个标签内容区与视口高度，用于确认滚动范围是否成立。
  */
 public final class UiSelfShot {
 
@@ -34,6 +40,11 @@ public final class UiSelfShot {
             Files.createDirectories(out.toPath());
         } catch (Exception e) {
             System.err.println("[uishot] 目录创建失败: " + e);
+            return;
+        }
+        String scene = System.getProperty("jwh.uishot.scene", "lobby").trim();
+        if ("settings".equalsIgnoreCase(scene)) {
+            runSettings(app, stage, out);
             return;
         }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
@@ -75,6 +86,55 @@ public final class UiSelfShot {
                     });
                 });
             });
+        });
+    }
+
+    /** 设置页：切到设置页后依次截四个标签，并打印内容高度 / 视口高度。 */
+    private static void runSettings(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            try {
+                app.getClass().getMethod("showSettings").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开设置页失败: " + t);
+            }
+            after(1200, () -> shotTab(app, stage, out, 0));
+        });
+    }
+
+    private static void shotTab(Object app, Stage stage, File out, int idx) {
+        Object sv = field(app, "settingsView");
+        if (sv == null) {
+            System.err.println("[uishot] settingsView 为空");
+            Platform.exit();
+            return;
+        }
+        try {
+            Method m = sv.getClass().getDeclaredMethod("switchTab", int.class);
+            m.setAccessible(true);
+            m.invoke(sv, idx);
+        } catch (Throwable t) {
+            System.err.println("[uishot] 切换标签失败 idx=" + idx + ": " + t);
+        }
+        after(700, () -> {
+            try {
+                Object scrollObj = sv.getClass().getMethod("contentScroll").invoke(sv);
+                if (scrollObj instanceof ScrollPane sp) {
+                    double contentH = sp.getContent() == null ? -1 : sp.getContent().getBoundsInLocal().getHeight();
+                    double viewH = sp.getViewportBounds().getHeight();
+                    String vbar = sp.getVbarPolicy().toString();
+                    System.out.printf(Locale.ROOT, "[uishot] tab=%d contentH=%.1f viewportH=%.1f vbar=%s scrollable=%s%n",
+                            idx, contentH, viewH, vbar, contentH > viewH + 1);
+                }
+            } catch (Throwable t) {
+                System.err.println("[uishot] 读取滚动诊断失败: " + t);
+            }
+            snap(stage, new File(out, String.format(Locale.ROOT, "%d-settings-%d.png", 10 + idx, idx)));
+            if (idx < 3) {
+                shotTab(app, stage, out, idx + 1);
+            } else {
+                System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                after(400, Platform::exit);
+            }
         });
     }
 

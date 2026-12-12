@@ -226,20 +226,21 @@ public class SettingsView {
         maxMemField.setDisable(auto);
         minMem.setDisable(auto);
         if (auto) {
-            memHintLabel.setText("每次打开启动器自动按本机可用内存推算安全值（物理内存一半，上限 16GB，下限 2GB）。");
+            memHintLabel.setText("自动值 = 物理内存的一半（上限 16GB、下限 2GB）。原版与轻量整合包 4–8GB 够用，"
+                    + "大型整合包 8–12GB；分配过高不会让游戏更快，只会白占系统内存，需要时可关掉自动分配往下调。");
         } else {
             memHintLabel.setText("手动设置下方数值，启动器不再自动检测（下载新版本也不会覆盖）。");
         }
         updateMemInfo();
     }
 
-    /** 刷新内存提示行：物理总内存 / 已分配 / 推荐区间。 */
+    /** 刷新内存提示行：物理总内存 / 当前分配。给出的是参考区间，不与当前值并列成"推荐"。 */
     private void updateMemInfo() {
         long totalMB = MemoryProbe.totalPhysicalMB();
         String total = totalMB > 0 ? String.format("%.1f GB", totalMB / 1024.0) : "未知";
         int alloc = (int) Math.round(maxMemSlider.getValue());
-        memInfoLabel.setText("系统总内存 " + total + " · 已分配 " + String.format("%.1f", alloc / 1024.0)
-                + " GB · 推荐 4–8 GB");
+        memInfoLabel.setText("系统总内存 " + total + " · 当前分配 " + String.format("%.1f", alloc / 1024.0)
+                + " GB" + (totalMB > 0 ? "（占本机 " + Math.round(alloc * 100.0 / totalMB) + "%）" : ""));
     }
 
     /** 外部（自动内存检测完成、保存设置后）刷新内存控件到当前配置。 */
@@ -399,7 +400,7 @@ public class SettingsView {
 
         // 字体设置
         v.getChildren().add(section("字体设置"));
-        customColorCheck.setText("");
+        customColorCheck.setText("自定义主文字颜色");
         customColorCheck.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
         textColorPicker.setValue(parseColor(Ui.resolveTextColor(app.config.textColor, Ui.TEXT), Ui.TEXT));
         dimColorPicker.setValue(parseColor(Ui.resolveTextColor(app.config.dimColor, Ui.TEXT_DIM), Ui.TEXT_DIM));
@@ -425,7 +426,10 @@ public class SettingsView {
         HBox rowColor = new HBox(10, customColorCheck, textColorPicker, textHexField, resetColor);
         rowColor.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(textHexField, Priority.ALWAYS);
-        v.getChildren().add(rowColor);
+        Label hintColor = new Label("勾选后才生效：左边色块选颜色，右边也可以直接填十六进制色值（例如 #e8eaed）。");
+        hintColor.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
+        hintColor.setWrapText(true);
+        v.getChildren().addAll(rowColor, hintColor);
 
         // 背景音乐
         v.getChildren().add(section("背景音乐设置"));
@@ -540,13 +544,16 @@ public class SettingsView {
 
         memHintLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
         memHintLabel.setWrapText(true);
+        memHintLabel.setMaxWidth(Double.MAX_VALUE);
+        // 单独占一行：和「最小内存：」挤在同一行时，wrap 只算得出一行高度，
+        // 第二行会被裁成省略号。
+        memHintLabel.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
 
         minMem.setPrefWidth(120);
-        HBox rowMin = new HBox(10, new Label("最小内存："), minMem, memHintLabel);
+        HBox rowMin = new HBox(10, new Label("最小内存："), minMem);
         rowMin.setAlignment(Pos.CENTER_LEFT);
-        HBox.setHgrow(memHintLabel, Priority.ALWAYS);
 
-        memoryRow = new VBox(10, rowMemTop, ticks, rowMemBottom, rowMin);
+        memoryRow = new VBox(10, rowMemTop, ticks, rowMemBottom, rowMin, memHintLabel);
         v.getChildren().add(memoryRow);
 
         // 版本隔离
