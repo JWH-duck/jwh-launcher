@@ -31,31 +31,54 @@ public class JwhDialog<R> {
     private R result;
 
     public JwhDialog(String title, Node body, List<ButtonDef<R>> buttons) {
-        boolean dark = Ui.DARK;
-        String bg = dark ? "#1b1f26" : "#ffffff";
-        String text = dark ? "#f0f2f5" : "#1f2328";
-        String border = dark ? "rgba(255,255,255,0.14)" : "rgba(31,35,40,0.18)";
-        String btnBg = dark ? "rgba(255,255,255,0.10)" : "rgba(31,35,40,0.06)";
-        String btnHover = dark ? "rgba(255,255,255,0.18)" : "rgba(31,35,40,0.12)";
+        // 与主界面紫黑主题同步：深紫渐变面板 + 粉色描边 + 粉色主按钮。
+        // 不再使用旧的灰黑 #1b1f26，否则更新公告、权限确认等弹窗会和页面割裂。
+        String bg = "linear-gradient(from 0% 0% to 100% 100%, #191122 0%, #22162d 55%, #2b1b39 100%)";
+        String text = "#f6effa";
+        String border = "rgba(217,130,194,0.26)";
+        String btnBg = "rgba(255,255,255,0.07)";
+        String btnHover = "rgba(217,130,194,0.16)";
+        String primaryBg = "#d982c2";
+        String primaryHover = "#e79bd4";
+        String primaryText = "#211126";
 
         stage = new Stage(StageStyle.TRANSPARENT);
 
         javafx.scene.control.Label titleLabel = new javafx.scene.control.Label(title == null ? "" : title);
         titleLabel.setStyle("-fx-font-size:15px; -fx-font-weight:bold; -fx-text-fill:" + text + ";");
 
-        HBox titleRow = new HBox(titleLabel);
+        // 标题前的小粉点：让弹窗标题行与主界面的粉色强调色一致。
+        javafx.scene.layout.Region dot = new javafx.scene.layout.Region();
+        dot.setPrefSize(7, 7);
+        dot.setMinSize(7, 7);
+        dot.setMaxSize(7, 7);
+        dot.setStyle("-fx-background-color:#d982c2; -fx-background-radius:4;");
+
+        HBox titleRow = new HBox(9, dot, titleLabel);
+        titleRow.setAlignment(Pos.CENTER_LEFT);
         titleRow.setPadding(new Insets(18, 20, 0, 20));
 
         HBox btnRow = new HBox(10);
         btnRow.setAlignment(Pos.CENTER_RIGHT);
-        for (ButtonDef<R> b : buttons) {
+        // 最后一个「非取消」按钮视为主操作（确定 / 保存 / 现在更新），其余用次级样式。
+        int primaryIndex = -1;
+        for (int i = 0; i < buttons.size(); i++) {
+            if (!buttons.get(i).cancelClose()) primaryIndex = i;
+        }
+        for (int i = 0; i < buttons.size(); i++) {
+            ButtonDef<R> b = buttons.get(i);
             Button btn = new Button(b.label());
-            btn.setStyle("-fx-background-color:" + btnBg + "; -fx-text-fill:" + text
-                    + "; -fx-background-radius:6; -fx-padding:6 18; -fx-cursor:hand;");
-            btn.setOnMouseEntered(e -> btn.setStyle("-fx-background-color:" + btnHover + "; -fx-text-fill:" + text
-                    + "; -fx-background-radius:6; -fx-padding:6 18; -fx-cursor:hand;"));
-            btn.setOnMouseExited(e -> btn.setStyle("-fx-background-color:" + btnBg + "; -fx-text-fill:" + text
-                    + "; -fx-background-radius:6; -fx-padding:6 18; -fx-cursor:hand;"));
+            boolean primary = i == primaryIndex;
+            String normal = primary
+                    ? "-fx-background-color:" + primaryBg + "; -fx-text-fill:" + primaryText
+                    : "-fx-background-color:" + btnBg + "; -fx-text-fill:" + text;
+            String hover = primary
+                    ? "-fx-background-color:" + primaryHover + "; -fx-text-fill:" + primaryText
+                    : "-fx-background-color:" + btnHover + "; -fx-text-fill:" + text;
+            String rest = "; -fx-background-radius:9; -fx-padding:8 22; -fx-font-size:13px; -fx-cursor:hand;";
+            btn.setStyle(normal + rest);
+            btn.setOnMouseEntered(e -> btn.setStyle(hover + rest));
+            btn.setOnMouseExited(e -> btn.setStyle(normal + rest));
             btn.setOnAction(e -> {
                 result = b.value();
                 stage.close();
@@ -76,7 +99,8 @@ public class JwhDialog<R> {
         box.setPrefWidth(520);
         box.setMinWidth(520);
         box.setStyle("-fx-background-color:" + bg + "; -fx-background-radius:16; -fx-border-radius:16;"
-                + " -fx-border-color:" + border + ";");
+                + " -fx-border-color:" + border + ";"
+                + " -fx-effect:dropshadow(gaussian, rgba(0,0,0,0.55), 30, 0.18, 0, 10);");
 
         Scene scene = new Scene(box);
         scene.setFill(Color.TRANSPARENT);

@@ -7,7 +7,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -50,8 +49,9 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
     private final java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicLong completedBytes = new java.util.concurrent.atomic.AtomicLong();
     private volatile int total;
-    private volatile String currentLabel = "";
-    private volatile Path currentTarget;
+    /** 每个正在下载任务已落盘的字节：任务完成/失败时移除，避免多文件队列的字节进度在
+     *  某个文件完成时突然倒退。 */
+    private final java.util.Map<Task, Long> activeBytes = new java.util.concurrent.ConcurrentHashMap<>();
 
     public DownloadManager(int threads, ProgressListener listener) {
         this(threads, listener, 150, 300, null);
@@ -94,39 +94,98 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
         return cancelled.get() || (externalCtl != null && externalCtl.isCancelled());
     }
 
-    /** Http.transfer 每写一块调用：转发「已完成字节 + 当前文件磁盘实际大小」给进度监听，
-     *  让大文件下载过程中界面持续有真实推进（不再卡在同一个文件计数上）。 */
-    /** 进度回调节流：Http 每写一个数据块都会回调 onBytes，而当前实现要统计 10 个文件的
-     *  大小（target / .part / 8 个 .seg），一次 195MB 的整合包就是 2 万次以上 stat，
+    /** 进度回调节流：Http 每写一个数据块都会回调 onBytes，而当前实现要统计
+     *  target / .part / 所有 .segN，一次 195MB 的整合包就是 2 万次以上 stat，
      *  且全部在下载线程里同步做——这是「导入整合包比同类启动器慢很多」的主因之一。
      *  界面刷新到 200ms 一次已经足够，多出来的回调只是白烧 IO。 */
-    private volatile long lastBytesCb;
+    private final java.util.concurrent.atomic.AtomicLong lastBytesCb =
+            new java.util.concurrent.atomic.AtomicLong();
 
     @Override
     public void onBytes(long ignored) {
-        if (listener == null) return;
-        long now = System.currentTimeMillis();
-        if (now - lastBytesCb < 200L) return;
-        lastBytesCb = now;
-        long disk = currentDiskBytes();
-        listener.onProgress(done.get(), total, completedBytes.get() + disk, currentLabel);
+        // 兼容旧调用：真正的单任务进度由 TaskControl 报告，避免并发时把别的文件大小算进来
     }
 
-    private long currentDiskBytes() {
-        Path t = currentTarget;
-        if (t == null) return 0;
-        long n = sizeOf(t);
-        n += sizeOf(t.resolveSibling(t.getFileName() + ".part"));
-        for (int i = 0; i < 8; i++) {
-            n += sizeOf(t.resolveSibling(t.getFileName() + ".seg" + i));
+    /** 单个下载任务的进度控制：只统计该任务自己的 target/.part/.segN，并发时不串台。 */
+    private final class TaskControl implements Http.DownloadControl {
+        private final Task task;
+
+        TaskControl(Task task) {
+            this.task = task;
+        }
+
+        @Override
+        public boolean isCancelled() {
+            return DownloadManager.this.isCancelled();
+        }
+
+        @Override
+        public void cancel() {
+            DownloadManager.this.cancel();
+        }
+
+        @Override
+        public void onBytes(long ignored) {
+            if (listener == null) return;
+            // 先按 200ms 节流，再 stat：旧实现每个数据块都先 diskBytes() 扫
+            // target/.part/所有 .segN，再判断是否到 200ms。195MB 包会产生 2 万次
+            // 无效目录遍历，而且全部发生在下载线程里——这是导入慢的一大来源。
+            long now = System.currentTimeMillis();
+            long last = lastBytesCb.get();
+            if (now - last < 200L) return;
+            if (!lastBytesCb.compareAndSet(last, now)) return;
+            activeBytes.put(task, diskBytes(task.target()));
+            report(task);
+        }
+    }
+
+    /** 调用方已完成节流；这里只负责把当前总进度推给 UI。 */
+    private void report(Task task) {
+        if (listener == null) return;
+        listener.onProgress(done.get(), total,
+                completedBytes.get() + activeTotal(), task.label());
+    }
+
+    /** 当前所有在飞任务已落盘字节之和。 */
+    private long activeTotal() {
+        long n = 0;
+        for (Long v : activeBytes.values()) {
+            if (v != null) n += v;
         }
         return n;
+    }
+
+    /** 该任务当前落盘的字节：target / .part / .probe / 所有 .segN 取「已落盘的最大一种形态」。
+     *  分段合并时 .part 与 .segN 会同时存在，直接相加会显示超过 100%；取最大值才是真实进度。 */
+    private long diskBytes(Path target) {
+        long best = Math.max(sizeOf(target), sizeOf(target.resolveSibling(target.getFileName() + ".part")));
+        best = Math.max(best, sizeOf(target.resolveSibling(target.getFileName() + ".probe")));
+        Path dir = target.getParent();
+        if (dir == null) return best;
+        String prefix = target.getFileName() + ".seg";
+        long segTotal = 0;
+        try (var s = Files.list(dir)) {
+            segTotal = s.filter(p -> {
+                String fn = p.getFileName().toString();
+                if (!fn.startsWith(prefix)) return false;
+                String rest = fn.substring(prefix.length());
+                if (rest.isEmpty()) return false;
+                for (int i = 0; i < rest.length(); i++) {
+                    if (!Character.isDigit(rest.charAt(i))) return false;
+                }
+                return true;
+            }).mapToLong(this::sizeOf).sum();
+        } catch (Exception ignore) {
+            // 目录暂时读不到时按已有 target/.part/.probe 计数，下一轮回调会补齐
+        }
+        return Math.max(best, segTotal);
     }
 
     /** 阻塞执行下载队列，返回失败的任务列表。 */
     public List<Task> run(List<Task> tasks) {
         done.set(0);
         completedBytes.set(0);
+        activeBytes.clear();
         this.total = tasks.size();
         List<Task> failed = java.util.Collections.synchronizedList(new ArrayList<>());
 
@@ -136,19 +195,37 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
         }
 
         // 海量小文件（assets 等动辄上千）时固定 8 线程每文件串行太慢：
-        // 文件数远超线程数则自动扩容并发（小文件轻量，扩容安全；Http 侧已按 URL
-        // 分布到多个连接池实例，不会挤在 JDK 1.1 默认的每主机 2 连接上排队）。
+        // 文件数远超线程数则自动扩容并发。这里不再按 threads*2 封顶——336 个文件的
+        // 整合包在 threads=8 时只会扩到 16，千兆宽带上仍有大量空闲；直接按任务数
+        // 扩到 32，线程池本身由 DownloadExecutors 共享，不会每批重建线程。
         int poolSize = Math.min(threads, total);
-        if (total > threads * 4) {
-            poolSize = Math.min(32, threads * 2);
+        if (total > threads) {
+            poolSize = Math.min(32, Math.min(total, Math.max(threads, threads * 4)));
         }
-        ExecutorService pool = Executors.newFixedThreadPool(poolSize);
+        // 共享线程池 + 每批固定数量的 worker 循环：worker 数量仍由 poolSize 控制，
+        // 不会因为共享池有 32 条线程就让单文件下载或低并发场景也跑 32 路。
+        ExecutorService pool = com.jwh.launcher.util.DownloadExecutors.files();
         List<Future<?>> futures = new ArrayList<>();
-        for (Task t : tasks) {
-            if (cancelled.get()) break;
+        java.util.concurrent.atomic.AtomicInteger cursor = new java.util.concurrent.atomic.AtomicInteger();
+        for (int w = 0; w < poolSize; w++) {
             futures.add(pool.submit(() -> {
-                boolean ok = downloadOne(t);
-                if (!ok) failed.add(t);
+                while (!cancelled.get()) {
+                    int idx = cursor.getAndIncrement();
+                    if (idx >= tasks.size()) return;
+                    Task t = tasks.get(idx);
+                    boolean ok = false;
+                    try {
+                        ok = downloadOne(t);
+                    } catch (Throwable e) {
+                        // Downloader 已经兜了一层；这里再兜住队列层自身的异常，
+                        // 任何单文件异常都必须计入 failed，不能 Future 吞掉后显示“全部成功”
+                        DownloadLog.fail(t.label(), java.util.List.of(
+                                t.url() == null ? "" : t.url()),
+                                "fatal:" + e.getClass().getSimpleName() + ":" + e.getMessage());
+                        activeBytes.remove(t);
+                    }
+                    if (!ok) failed.add(t);
+                }
             }));
         }
         for (Future<?> f : futures) {
@@ -158,19 +235,28 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
                 // 单任务异常已在内部捕获
             }
         }
-        pool.shutdown();
+        // 取消/时间预算耗尽时，worker 可能还没领到后面的任务就退出了。
+        // 这些任务既没下载、也不会出现在 failed 里，必须补记为失败，
+        // 否则界面会把「只下了一部分」当成全部成功（旧实现就有这个漏洞）。
+        int handedOut = Math.min(cursor.get(), tasks.size());
+        for (int i = handedOut; i < tasks.size(); i++) {
+            failed.add(tasks.get(i));
+        }
         if (listener != null) listener.onFinish(failed.isEmpty(), failed.size());
         return failed;
     }
 
     private boolean downloadOne(Task t) {
-        currentLabel = t.label();
-        currentTarget = t.target();
         if (cancelled.get()) {
+            activeBytes.remove(t);
             cleanupPartial(t.target());
             return false;
         }
-        if (listener != null) listener.onProgress(done.get(), total, completedBytes.get(), t.label());
+        TaskControl taskCtl = new TaskControl(t);
+        if (listener != null) {
+            activeBytes.put(t, diskBytes(t.target()));
+            listener.onProgress(done.get(), total, completedBytes.get() + activeTotal(), t.label());
+        }
         long before = sizeOf(t.target());
         // 源顺序、超时分级、重试次数、完成判定统一交给 Downloader。
         // 这里只保留并发、进度与批量时间预算，不再自己实现第二套策略
@@ -183,15 +269,25 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
             if (x != null && !x.isBlank() && !urls.contains(x)) urls.add(x);
         }
         ArtifactProbe.Kind kind = ArtifactProbe.Kind.of(t.target(), t.expectedSize());
-        boolean ok = Downloader.fetch(t.target(), t.expectedSize(), kind, t.label(), this,
-                Downloader.Policy.of(readTimeoutSec, budgetSec), allowRelay, urls.toArray(new String[0]));
+        boolean ok;
+        try {
+            ok = Downloader.fetch(t.target(), t.expectedSize(), kind, t.label(), taskCtl,
+                    Downloader.Policy.of(readTimeoutSec, budgetSec), allowRelay, urls.toArray(new String[0]));
+        } finally {
+            // 无论 Downloader 是否抛出运行时异常，都要把任务从在飞集合移除，避免进度一直背着它
+            activeBytes.remove(t);
+        }
         if (ok) {
             completedBytes.addAndGet(Math.max(0, sizeOf(t.target()) - before));
             int d = done.incrementAndGet();
-            if (listener != null) listener.onProgress(d, total, completedBytes.get(), t.label());
+            if (listener != null) {
+                listener.onProgress(d, total, completedBytes.get() + activeTotal(), t.label());
+            }
             return true;
         }
-        if (listener != null) listener.onProgress(done.get(), total, completedBytes.get(), t.label() + " ✗");
+        if (listener != null) {
+            listener.onProgress(done.get(), total, completedBytes.get() + activeTotal(), t.label() + " ✗");
+        }
         return false;
     }
 
@@ -205,11 +301,26 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
             Files.deleteIfExists(target.resolveSibling(target.getFileName() + ".part"));
         } catch (Exception ignored) {
         }
-        for (int i = 0; i < 8; i++) {
-            try {
-                Files.deleteIfExists(target.resolveSibling(target.getFileName() + ".seg" + i));
-            } catch (Exception ignored) {
-            }
+        Path dir = target.getParent();
+        if (dir == null) return;
+        String prefix = target.getFileName() + ".seg";
+        try (var s = Files.list(dir)) {
+            s.filter(p -> {
+                String fn = p.getFileName().toString();
+                if (!fn.startsWith(prefix)) return false;
+                String rest = fn.substring(prefix.length());
+                if (rest.isEmpty()) return false;
+                for (int i = 0; i < rest.length(); i++) {
+                    if (!Character.isDigit(rest.charAt(i))) return false;
+                }
+                return true;
+            }).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
         }
     }
 

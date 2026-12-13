@@ -67,6 +67,10 @@ public final class UiSelfShot {
             runPermMock(app, stage, out);
             return;
         }
+        if ("announce".equalsIgnoreCase(scene)) {
+            runAnnounceMock(app, stage, out);
+            return;
+        }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
         after(1200, () -> {
             try {
@@ -209,9 +213,45 @@ public final class UiSelfShot {
 
 
     /**
-     * 联机大厅排版核对：停掉 5 秒轮询后塞入几间假房间，依次截「有房间 / 创建面板 / 空态」三张。
-     * 只用反射调用现成的 renderRooms / showCreatePanel，不改业务逻辑。
+     * 主页更新公告预览：用假 UpdateInfo 走真实的 showUpdatePrompt，
+     * 截主界面 + 公告弹窗，核对紫黑主题与更新说明排版。
      */
+    private static void runAnnounceMock(Object app, Stage stage, File out) {
+        after(1600, () -> Platform.runLater(() -> {
+            try {
+                Class<?> uc = Class.forName("com.jwh.launcher.update.Updater$UpdateInfo");
+                java.lang.reflect.Constructor<?> ctor = uc.getDeclaredConstructor(
+                        String.class, String.class, java.util.List.class, long.class, String.class,
+                        java.util.List.class, long.class, String.class,
+                        java.util.List.class, java.util.List.class);
+                ctor.setAccessible(true);
+                String notes = "下载引擎提速：小文件不再先发 HEAD，直接单连接 GET；"
+                        + "大文件按 4MB 分段并行，连接数随文件大小自适应；"
+                        + "并发下载队列最多 32 个文件；界面、联机大厅、房间权限均无改动。";
+                Object info = ctor.newInstance("1.0.92", notes, java.util.List.of(), 0L, "",
+                        java.util.List.of(), 0L, "", java.util.List.of(), java.util.List.of());
+                Method m = app.getClass().getDeclaredMethod("showUpdatePrompt", uc);
+                m.setAccessible(true);
+                after(900, () -> {
+                    snap(stage, new File(out, "60-home.png"));
+                    snapDialog(stage, new File(out, "60-announce.png"));
+                    fireDialogButton(stage, "以后再说");
+                    after(500, () -> {
+                        System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                        Platform.exit();
+                    });
+                });
+                m.invoke(app, info);
+            } catch (Throwable t) {
+                Throwable c = t.getCause() != null ? t.getCause() : t;
+                System.err.println("[uishot] 公告预览失败: " + c);
+                c.printStackTrace();
+                Platform.exit();
+            }
+        }));
+    }
+
+
     private static void runLobbyMock(Object app, Stage stage, File out) {
         after(1200, () -> {
             try {

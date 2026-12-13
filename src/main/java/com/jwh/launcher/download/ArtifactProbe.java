@@ -140,11 +140,32 @@ public final class ArtifactProbe {
             Files.deleteIfExists(part);
         } catch (Exception ignored) {
         }
-        for (int i = 0; i < 8; i++) {
-            try {
-                Files.deleteIfExists(target.resolveSibling(target.getFileName() + ".seg" + i));
-            } catch (Exception ignored) {
-            }
+        deleteSegParts(target);
+    }
+
+    /** 删除该目标的所有 .segN 残片：分段块数由 Http 按文件大小决定（最多 SEG_BLOCK_TARGET=32），
+     *  不能写死只清理前 8 块，否则失败重下会留下 .seg8 以后的残片继续占空间。 */
+    private static void deleteSegParts(Path target) {
+        Path dir = target.getParent();
+        if (dir == null) return;
+        String prefix = target.getFileName() + ".seg";
+        try (var s = Files.list(dir)) {
+            s.filter(p -> {
+                String fn = p.getFileName().toString();
+                if (!fn.startsWith(prefix)) return false;
+                String rest = fn.substring(prefix.length());
+                if (rest.isEmpty()) return false;
+                for (int i = 0; i < rest.length(); i++) {
+                    if (!Character.isDigit(rest.charAt(i))) return false;
+                }
+                return true;
+            }).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
         }
     }
 
@@ -156,11 +177,6 @@ public final class ArtifactProbe {
             Files.deleteIfExists(part);
         } catch (Exception ignored) {
         }
-        for (int i = 0; i < 8; i++) {
-            try {
-                Files.deleteIfExists(target.resolveSibling(target.getFileName() + ".seg" + i));
-            } catch (Exception ignored) {
-            }
-        }
+        deleteSegParts(target);
     }
 }

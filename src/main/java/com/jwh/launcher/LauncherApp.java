@@ -40,6 +40,7 @@ import javafx.scene.control.Label;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.StackPane;
@@ -275,37 +276,58 @@ public class LauncherApp extends Application {
      * 长说明不再挤成一整块贴在介绍文字后面（实测更新弹窗排版问题）。
      */
     private boolean showUpdatePrompt(com.jwh.launcher.update.Updater.UpdateInfo info) {
-        javafx.scene.control.Label head = new javafx.scene.control.Label(
-                "当前版本 v" + APP_VERSION + "，发现新版本 v" + info.version() + "。");
+        Label kicker = new Label("更新公告");
+        kicker.setStyle("-fx-text-fill:#e8a6d3; -fx-font-size:11px; -fx-font-weight:bold;");
+
+        Label title = new Label("新版本已准备好");
+        title.setStyle("-fx-text-fill:#ffffff; -fx-font-size:23px; -fx-font-weight:bold;");
+
+        Label version = new Label("v" + APP_VERSION + "  →  v" + info.version());
+        version.setStyle("-fx-text-fill:#f0b6dd; -fx-font-size:11px; -fx-font-weight:bold;"
+                + "-fx-background-color:rgba(217,130,194,0.14); -fx-background-radius:9;"
+                + "-fx-border-color:rgba(217,130,194,0.30); -fx-border-radius:9; -fx-padding:5 10;");
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox headRow = new HBox(10, kicker, spacer, version);
+        headRow.setAlignment(Pos.CENTER_LEFT);
+
+        Label head = new Label("当前版本 v" + APP_VERSION + "，发现新版本 v" + info.version() + "。");
         head.setWrapText(true);
-        head.setMaxWidth(430);
+        head.setMaxWidth(500);
+        head.setStyle("-fx-text-fill:#cdbfd8; -fx-font-size:12.5px;");
 
         String notes = normalizeNotes(info.notes());
+        Label notesTitle = new Label("本次更新内容");
+        notesTitle.setStyle("-fx-text-fill:#ffffff; -fx-font-size:12px; -fx-font-weight:bold;");
         javafx.scene.Node noteNode;
         if (notes.isEmpty()) {
-            javafx.scene.control.Label empty = new javafx.scene.control.Label("（本次更新未提供更新说明）");
-            empty.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
+            Label empty = new Label("（本次更新未提供更新说明）");
+            empty.setStyle("-fx-text-fill:#a99bb5; -fx-font-size:12px;");
             noteNode = empty;
         } else {
-            javafx.scene.control.Label notesLabel = new javafx.scene.control.Label("更新内容\n" + notes);
+            Label notesLabel = new Label(notes);
             notesLabel.setWrapText(true);
-            notesLabel.setMaxWidth(440);
-            notesLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px; -fx-line-spacing:3;");
+            notesLabel.setMaxWidth(476);
+            notesLabel.setStyle("-fx-text-fill:#cdbfd8; -fx-font-size:12px; -fx-line-spacing:4;");
             noteNode = notesLabel;
         }
+        VBox notesCard = new VBox(8, notesTitle, noteNode);
+        notesCard.setPadding(new Insets(12, 14, 12, 14));
+        notesCard.setStyle("-fx-background-color:rgba(10,7,16,0.48); -fx-background-radius:10;"
+                + "-fx-border-color:rgba(217,130,194,0.18); -fx-border-radius:10;");
 
-        javafx.scene.control.Label tip = new javafx.scene.control.Label(
-                "更新完成后启动器会自动重启，是否现在下载并更新？");
+        Label tip = new Label("更新完成后启动器会自动重启，是否现在下载并更新？");
         tip.setWrapText(true);
-        tip.setMaxWidth(430);
+        tip.setMaxWidth(500);
+        tip.setStyle("-fx-text-fill:#a99bb5; -fx-font-size:12px;");
 
-        javafx.scene.layout.VBox box = new javafx.scene.layout.VBox(10, head, noteNode, tip);
-        box.setMaxWidth(440);
+        VBox box = new VBox(12, headRow, title, head, notesCard, tip);
+        box.setMaxWidth(500);
         java.util.List<com.jwh.launcher.ui.JwhDialog.ButtonDef<Boolean>> btns = new java.util.ArrayList<>();
         btns.add(new com.jwh.launcher.ui.JwhDialog.ButtonDef<>("现在更新", true, false));
         btns.add(new com.jwh.launcher.ui.JwhDialog.ButtonDef<>("以后再说", false, true));
         Boolean go = new com.jwh.launcher.ui.JwhDialog<Boolean>(
-                "发现新版本 v" + info.version(), box, btns).showAndWait();
+                "软件更新公告", box, btns).showAndWait();
         return Boolean.TRUE.equals(go);
     }
 

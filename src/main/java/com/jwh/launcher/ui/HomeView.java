@@ -2026,7 +2026,7 @@ public class HomeView {
     private StackPane buildGuideSlide(int index) {
         GuidePage p = switch (index) {
             case 0 -> new GuidePage("v" + LauncherApp.APP_VERSION + " · 最新", "这版改了什么", null,
-                    new String[]{"设置页内存文案不再自相矛盾", "大厅密码房说明统一", "字体行勾选框补齐名称"},
+                    new String[]{"小文件直接 GET，不再先发 HEAD", "大文件 4MB 分段并行拉满带宽", "并发队列最多 32 个文件"},
                     "看完整更新 →",
                     () -> app.openUrl("https://gitee.com/JWH-Minecraft/jwh-launcher/releases"));
             case 1 -> new GuidePage("资源获取", "拖进窗口就能装",

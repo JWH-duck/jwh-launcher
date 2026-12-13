@@ -62,8 +62,18 @@ public final class DownloadLog {
         record("IO", label, null, url, ms, "transfer");
     }
 
+    public static void io(String label, String url, long ms, String reason) {
+        record("IO", label, null, url, ms, reason == null ? "transfer" : reason);
+    }
+
     public static void fail(String label, List<String> tried) {
-        record("FAIL", label, null, "", 0, "all-sources:" + String.join(",", tried));
+        fail(label, tried, "");
+    }
+
+    public static void fail(String label, List<String> tried, String reason) {
+        String extra = "all-sources:" + String.join(",", tried);
+        if (reason != null && !reason.isBlank()) extra += " reason=" + reason;
+        record("FAIL", label, null, "", 0, extra);
     }
 
     /** 最近 n 条，供"下载失败"弹窗或日志页展示。 */

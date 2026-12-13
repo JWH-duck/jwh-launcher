@@ -2,6 +2,8 @@ package com.jwh.launcher.download;
 
 import org.json.JSONObject;
 
+import com.jwh.launcher.util.Http;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -9,6 +11,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /**
  * 下载源排序：不再由调用点写死"镜像优先"或"官方优先"，而是按每个源的真实表现排序。
@@ -60,6 +66,72 @@ public final class SourceRouter {
         out.sort((a, b) -> {
             int t = Integer.compare(tier.get(a), tier.get(b));
             return t != 0 ? t : Integer.compare(score.get(b), score.get(a));
+        });
+        return out;
+    }
+
+    private record Live(double bps, long at) {
+    }
+
+    private static final Map<String, Live> LIVE = new ConcurrentHashMap<>();
+    private static final long LIVE_TTL_MS = 30_000L;
+
+    /**
+     * 大文件下载前实测候选源速度并重排。历史记录只能说明「以前是否成功」，
+     * 不能说明「现在这条线路有多快」；一个 195MB 的包如果先交给 50KB/s 的源，
+     * 前 20 秒的慢速门限还没触发，玩家看到的就已经是进度几乎不动。
+     *
+     * <p>每个 host 30 秒内只测一次，避免每个文件都重复发探测请求。测速失败
+     * （不支持 Range / 403）的源保持原顺序排在已知慢源后面，不会被误杀。
+     */
+    public static List<String> preferFastest(List<String> urls, int sampleBytes, int timeoutMs) {
+        if (urls == null || urls.size() < 2) return urls;
+        Map<String, Double> speeds = new LinkedHashMap<>();
+        Map<String, String> probeUrl = new LinkedHashMap<>();
+        for (String u : urls) {
+            String host = hostOf(u);
+            Live live = LIVE.get(host);
+            if (live != null && System.currentTimeMillis() - live.at() < LIVE_TTL_MS) {
+                speeds.put(host, live.bps());
+            } else if (!probeUrl.containsKey(host)) {
+                probeUrl.put(host, u);
+            }
+        }
+        if (!probeUrl.isEmpty()) {
+            int n = Math.min(4, probeUrl.size());
+            ExecutorService pool = Executors.newFixedThreadPool(n, r -> {
+                Thread t = new Thread(r, "jwh-source-probe");
+                t.setDaemon(true);
+                return t;
+            });
+            try {
+                Map<String, Future<Double>> futures = new LinkedHashMap<>();
+                for (Map.Entry<String, String> e : probeUrl.entrySet()) {
+                    futures.put(e.getKey(), pool.submit(
+                            () -> Http.probeSpeedBps(e.getValue(), sampleBytes, timeoutMs)));
+                }
+                for (Map.Entry<String, Future<Double>> e : futures.entrySet()) {
+                    try {
+                        double bps = e.getValue().get();
+                        speeds.put(e.getKey(), bps);
+                        LIVE.put(e.getKey(), new Live(bps, System.currentTimeMillis()));
+                    } catch (Exception ignore) {
+                        speeds.put(e.getKey(), -1.0);
+                    }
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+        List<String> out = new ArrayList<>(urls);
+        out.sort((a, b) -> {
+            double sa = speeds.getOrDefault(hostOf(a), -1.0);
+            double sb = speeds.getOrDefault(hostOf(b), -1.0);
+            // 有实测数据的源优先；同为未知时保持 SourceRouter.order 的层级/历史顺序
+            if (sa <= 0 && sb <= 0) return 0;
+            if (sa <= 0) return 1;
+            if (sb <= 0) return -1;
+            return Double.compare(sb, sa);
         });
         return out;
     }

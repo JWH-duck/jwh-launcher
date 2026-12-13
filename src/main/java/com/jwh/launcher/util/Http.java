@@ -6,9 +6,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -53,13 +55,36 @@ public final class Http {
      * HTTP/1.1 每连接独立窗口，配合 4 段分段并行才能把用户网络的多连接带宽用起来
      * （与 curl 的 HTTP/1.1 行为一致）。
      */
-    private static final HttpClient DL_CLIENT = HttpClient.newBuilder()
-            .version(HttpClient.Version.HTTP_1_1)
-            // 建连只给 10 秒：maven.neoforged.net 在国内经常 TCP 都连不上，
-            // 25 秒 × 每源 2 次 × 2 源意味着单个拿不到的文件要白挂 100 秒以上
-            .connectTimeout(Duration.ofSeconds(10))
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
+    /**
+     * 大文件分段下载也必须分散到多个 HTTP/1.1 客户端。单个 HttpClient 在同一主机上
+     * 只有很少的并发连接，8 段 Range 请求会排队，界面显示 8 段并行、实际只有 2 条在跑，
+     * 这是「大包下载速度上不去、进度长时间不动」的根因之一。
+     */
+    private static final HttpClient[] DL_CLIENTS = new HttpClient[CONNECTION_POOLS];
+
+    static {
+        for (int i = 0; i < CONNECTION_POOLS; i++) {
+            DL_CLIENTS[i] = HttpClient.newBuilder()
+                    .version(HttpClient.Version.HTTP_1_1)
+                    .connectTimeout(Duration.ofSeconds(10))
+                    .followRedirects(HttpClient.Redirect.NORMAL)
+                    .build();
+        }
+    }
+
+    /** 大文件请求按 URL 分布到独立 HTTP/1.1 连接池，避免所有分段挤在同一个 2 连接池里。 */
+    private static HttpClient dlClientFor(String url) {
+        return dlClientFor(url, 0L);
+    }
+
+    /**
+     * 同一文件的 8 个 Range 分段如果都按 URL 取同一个客户端，仍然只有 2 条连接在跑。
+     * 用分段起始字节做 salt，让各段落到不同连接池，才是真正的 8 路并发。
+     */
+    private static HttpClient dlClientFor(String url, long salt) {
+        int idx = Math.floorMod(url.hashCode() * 31 + Long.hashCode(salt), CONNECTION_POOLS);
+        return DL_CLIENTS[idx];
+    }
 
     /** 下载请求按 URL 分布到不同连接池实例，避免挤在单实例的 2 条连接上。 */
     private static HttpClient clientFor(String url) {
@@ -82,6 +107,13 @@ public final class Http {
 
             @Override
             public void onSubscribe(java.util.concurrent.Flow.Subscription sub) {
+                int sc = info.statusCode();
+                if (sc >= 400) {
+                    // 必须在订阅阶段就按状态码失败：404 常返回空 body，
+                    // 若等 onNext 才判断，空 body 会被当成“0 字节成功”。
+                    cf.completeExceptionally(new HttpStatusException(sc, "HTTP " + sc));
+                    return;
+                }
                 sub.request(Long.MAX_VALUE);
             }
 
@@ -90,14 +122,13 @@ public final class Http {
                 try {
                     if (mode == -1) {
                         int sc = info.statusCode();
-                        LAST_STATUS.set(sc);
                         if (sc == 206) {
                             mode = 1;
                         } else if (sc == 200 && allowFull) {
                             mode = 0;
                             Files.deleteIfExists(tmp); // 服务器不支持断点：从头写
                         } else {
-                            cf.completeExceptionally(new IOException("HTTP " + sc));
+                            cf.completeExceptionally(new HttpStatusException(sc, "HTTP " + sc));
                             return;
                         }
                     }
@@ -134,9 +165,20 @@ public final class Http {
             @Override
             public void onComplete() {
                 closeOut();
+                int sc = info.statusCode();
+                if (sc >= 400) {
+                    cf.completeExceptionally(new HttpStatusException(sc, "HTTP " + sc));
+                    return;
+                }
                 long expect = info.headers().firstValueAsLong("Content-Length").orElse(-1);
                 if (expect > 0 && written != expect) {
                     cf.completeExceptionally(new IOException("长度不符 " + written + "/" + expect));
+                    return;
+                }
+                if (written == 0) {
+                    // 200 却没有任何字节：常见于镜像返回空壳、被网关吞掉 body，
+                    // 不能当成下载成功，否则后续校验才报“文件不存在/大小不对”。
+                    cf.completeExceptionally(new IOException("响应体为空"));
                     return;
                 }
                 cf.complete(written);
@@ -239,6 +281,60 @@ public final class Http {
             return (System.nanoTime() - t0) / 1_000_000;
         } catch (Exception e) {
             return -1;
+        }
+    }
+
+    /**
+     * 实测一个下载源的真实吞吐：只拉前 {@code maxBytes} 字节并计时，超时就掐断。
+     * 用于大文件下载前比较多个候选源，避免把 195MB 的包交给一个只能跑 50KB/s 的源。
+     * 返回字节/秒；不支持 Range、连接失败或一个字节都没拿到时返回 -1。
+     */
+    public static double probeSpeedBps(String url, int maxBytes, int timeoutMs) {
+        if (url == null || url.isBlank()) return -1;
+        Path tmp = null;
+        final long[] seen = {0};
+        DownloadControl flag = new DownloadControl() {
+            @Override
+            public boolean isCancelled() {
+                return seen[0] >= maxBytes;
+            }
+
+            @Override
+            public void onBytes(long bytes) {
+                seen[0] = bytes;
+            }
+        };
+        long t0 = System.currentTimeMillis();
+        try {
+            tmp = Files.createTempFile("jwh-speed-", ".probe");
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofMillis(Math.max(800, timeoutMs)))
+                    .header("User-Agent", UA)
+                    .header("Range", "bytes=0-" + Math.max(1, maxBytes - 1))
+                    .GET()
+                    .build();
+            CompletableFuture<HttpResponse<Long>> fut =
+                    dlClientFor(url).sendAsync(req, appendFileHandler(tmp, flag, true));
+            try {
+                fut.get(Math.max(500, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.TimeoutException te) {
+                flag.cancel();
+                fut.cancel(true);
+            } catch (Exception ignore) {
+                // 达到采样上限、200 全量被主动截断、403 / 连接失败都按已有字节计时
+            }
+            long ms = Math.max(1L, System.currentTimeMillis() - t0);
+            long bytes = Files.exists(tmp) ? Files.size(tmp) : 0;
+            return bytes > 0 ? bytes * 1000.0 / ms : -1;
+        } catch (Exception e) {
+            return -1;
+        } finally {
+            if (tmp != null) {
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (Exception ignore) {
+                }
+            }
         }
     }
     public static String getText(String url, Map<String, String> headers) throws IOException, InterruptedException {
@@ -441,7 +537,113 @@ public final class Http {
      * 分段失败自动回退单连接。连接阶段失败（超时/瞬断）自动重试 3 轮。
      * 返回是否完整成功。
      */
-    /** 下载控制（进度/取消）：下载过程中周期性回调字节数与取消标志。可为 null 表示不控制。 */
+    /**
+     * 下载失败分类。调用方据此决定「换源」「同源重试」还是「整批继续」：
+     * 404/403 是源确定性缺失，重试同源没有意义；超时/连接失败可换源；
+     * 空 body 属于镜像坏节点，不能当成功。
+     */
+    public enum FailureKind {
+        NONE, CANCELLED,
+        HTTP_404, HTTP_403, HTTP_410, HTTP_CLIENT, HTTP_SERVER,
+        TIMEOUT, CONNECT, EMPTY, IO
+    }
+
+    public record Failure(FailureKind kind, int status, String detail) {
+        public static final Failure NONE = new Failure(FailureKind.NONE, 0, "");
+
+        public boolean none() {
+            return kind == FailureKind.NONE;
+        }
+
+        /** 源本身没有这个文件（4xx），同源重试只会再拿到同一个答案。 */
+        public boolean hardClient() {
+            return kind == FailureKind.HTTP_404 || kind == FailureKind.HTTP_403
+                    || kind == FailureKind.HTTP_410 || kind == FailureKind.HTTP_CLIENT;
+        }
+
+        public String describe() {
+            if (kind == FailureKind.NONE) return "ok";
+            if (status > 0) return kind.name() + "(" + status + ")";
+            return detail == null || detail.isBlank() ? kind.name() : kind.name() + ":" + detail;
+        }
+    }
+
+    private static final ThreadLocal<Failure> LAST_FAILURE =
+            ThreadLocal.withInitial(() -> Failure.NONE);
+
+    /** 当前线程最近一次下载失败；下载成功时返回 NONE。 */
+    public static Failure lastFailure() {
+        return LAST_FAILURE.get();
+    }
+
+    private static void setFailure(Failure f) {
+        LAST_FAILURE.set(f == null ? Failure.NONE : f);
+    }
+
+    private static void setFailureKind(FailureKind kind, String detail) {
+        setFailure(new Failure(kind, 0, detail));
+    }
+
+    private static void setHttpFailure(int status, String detail) {
+        FailureKind kind;
+        if (status == 404) kind = FailureKind.HTTP_404;
+        else if (status == 403) kind = FailureKind.HTTP_403;
+        else if (status == 410) kind = FailureKind.HTTP_410;
+        else if (status >= 400 && status < 500) kind = FailureKind.HTTP_CLIENT;
+        else if (status >= 500 && status < 600) kind = FailureKind.HTTP_SERVER;
+        else kind = FailureKind.IO;
+        setFailure(new Failure(kind, status, detail == null ? "" : detail));
+    }
+
+    /** 把异常映射成可判定的失败类型；ExecutionException 先拆出真正的 cause。 */
+    private static Failure failureOf(Throwable t) {
+        Throwable e = t;
+        while (e instanceof java.util.concurrent.ExecutionException && e.getCause() != null) {
+            e = e.getCause();
+        }
+        if (e instanceof HttpStatusException h) {
+            FailureKind kind;
+            if (h.status == 404) kind = FailureKind.HTTP_404;
+            else if (h.status == 403) kind = FailureKind.HTTP_403;
+            else if (h.status == 410) kind = FailureKind.HTTP_410;
+            else if (h.status >= 400 && h.status < 500) kind = FailureKind.HTTP_CLIENT;
+            else if (h.status >= 500 && h.status < 600) kind = FailureKind.HTTP_SERVER;
+            else kind = FailureKind.IO;
+            return new Failure(kind, h.status, "HTTP " + h.status);
+        }
+        String msg = e.getMessage() == null ? "" : e.getMessage().toLowerCase(java.util.Locale.ROOT);
+        if (e instanceof java.util.concurrent.TimeoutException
+                || msg.contains("timed out") || msg.contains("timeout") || msg.contains("超时")) {
+            return new Failure(FailureKind.TIMEOUT, 0, "timeout");
+        }
+        if (msg.contains("empty") || msg.contains("为空")) {
+            return new Failure(FailureKind.EMPTY, 0, "empty-body");
+        }
+        if (msg.contains("connect") || msg.contains("连接") || msg.contains("refused")
+                || msg.contains("unresolved") || msg.contains("unknown host")
+                || e instanceof java.net.ConnectException || e instanceof java.net.UnknownHostException) {
+            return new Failure(FailureKind.CONNECT, 0, "connect");
+        }
+        return new Failure(FailureKind.IO, 0, e.getClass().getSimpleName());
+    }
+
+    private static void setFailureFrom(Throwable t) {
+        setFailure(failureOf(t));
+    }
+
+    /** 携带 HTTP 状态码的下载异常，供调用方分类 404/403/5xx。 */
+    private static final class HttpStatusException extends IOException {
+        final int status;
+
+        HttpStatusException(int status, String message) {
+            super(message);
+            this.status = status;
+        }
+    }
+
+    /**
+     * 下载控制（进度/取消）：下载过程中周期性回调字节数与取消标志。可为 null 表示不控制。
+     */
     public interface DownloadControl {
         /** 每写入一块字节后回调（bytes 为本次下载已累计字节数）。 */
         default void onBytes(long bytes) {
@@ -471,70 +673,126 @@ public final class Http {
     }
 
     public static boolean download(String url, Path target) {
-        return download(url, target, null, 150);
+        return download(url, target, null, 150, -1L);
     }
 
     public static boolean download(String url, Path target, DownloadControl ctl) {
-        return download(url, target, ctl, 150);
+        return download(url, target, ctl, 150, -1L);
     }
 
     /** 便捷重载：无取消控制的单文件下载，指定读超时（秒）。 */
     public static boolean download(String url, Path target, int readTimeoutSec) {
-        return download(url, target, null, readTimeoutSec);
+        return download(url, target, null, readTimeoutSec, -1L);
     }
 
-    /** 带读超时（秒）的下载：小文件（assets 等）用短超时快速踢出坏节点，大文件用长超时+断点续传。 */
+    /** 兼容旧调用：没有预期大小时沿用「测速 + 分段」的原路径。 */
     public static boolean download(String url, Path target, DownloadControl ctl, int readTimeoutSec) {
-        if (cancelled(ctl)) return false;
+        return download(url, target, ctl, readTimeoutSec, -1L);
+    }
+
+    /**
+     * 带预期大小的下载入口。{@code expectedSize} 由版本清单/整合包索引提供，
+     * 用来避免小文件先发 HEAD 再发现「不值得分段」的固定开销。
+     */
+    public static boolean download(String url, Path target, DownloadControl ctl, int readTimeoutSec,
+                                   long expectedSize) {
+        setFailure(Failure.NONE);
+        if (cancelled(ctl)) {
+            setFailureKind(FailureKind.CANCELLED, "cancelled");
+            return false;
+        }
         // 单次镜像尝试总时长硬上限 60s：坏节点「无响应」或「持续慢速吐数据」时，
-        // 分段/单连接/重试全部共享此预算，调用在 60s 内必然返回，绝不无限占死线程；
-        // 大文件每轮至少推进部分字节（断点续传），由 DownloadManager 预算控制总轮数。
-        // 单次镜像尝试总时长上限：小文件（assets/库，读超时 ≤30s）按 2 倍读超时封顶，
-        // 坏节点 15-40 秒内必然返回，不再让每个小文件各占 60 秒；大文件仍共享 60 秒下限预算。
+        // 分段/单连接/重试全部共享此预算，调用在 60s 内必然返回，绝不无限占死线程。
         long deadline = System.currentTimeMillis()
                 + (readTimeoutSec <= 30
                         ? Math.max(15_000L, readTimeoutSec * 2000L)
                         : Math.max(60_000L, readTimeoutSec * 2000L));
+
+        // 小文件/已知短任务直接单连接。旧实现会对每个 <1MB 的文件先 HEAD、
+        // 再发现 Content-Length 不足而回退，336 个文件的整合包等于白跑 336 次 HEAD。
+        // 只有 >=4MB 的文件才值得测速/分段；未知大小且短超时的任务也按小文件处理。
+        boolean directOnly = (expectedSize > 0 && expectedSize < SEGMENT_MIN)
+                || (expectedSize <= 0 && readTimeoutSec <= 30);
+        if (directOnly) {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (System.currentTimeMillis() > deadline) return false;
+                setFailure(Failure.NONE);
+                if (downloadOnce(url, target, ctl, readTimeoutSec, deadline)) return true;
+                if (cancelled(ctl)) {
+                    setFailureKind(FailureKind.CANCELLED, "cancelled");
+                    return false;
+                }
+                if (lastFailure().hardClient() || lastFailure().kind() == FailureKind.EMPTY) return false;
+                if (attempt < 2) {
+                    try {
+                        Thread.sleep(800);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        setFailureKind(FailureKind.CANCELLED, "interrupted");
+                        return false;
+                    }
+                }
+            }
+            if (lastFailure().none()) setFailureKind(FailureKind.IO, "download-failed");
+            return false;
+        }
+
         // 先测速再决定策略：CDN 对单 IP 的并发连接有惩罚，快链路拆段只会更慢。
         // 1MB 探测在 2MB/s 时约 0.5 秒，慢链路最多占 3 秒，比「先拆段跑 70 秒再发现方向错了」划算。
-        if (cancelled(ctl)) return false;
+        if (cancelled(ctl)) {
+            setFailureKind(FailureKind.CANCELLED, "cancelled");
+            return false;
+        }
         // 只对「大文件」调用测速（小文件用短读超时，直接走原路径，不额外发探测请求）
-        Probe pr = readTimeoutSec > 30 ? probe(url, target, deadline) : new Probe(0, 0, false);
+        Probe pr = readTimeoutSec > 30 ? probe(url, target, deadline, ctl) : new Probe(0, 0, false);
         if (pr.whole) return true;
+        // 探测阶段就能确定源没有这个文件（404/403）时，不再进入分段/单连接白跑
+        if (lastFailure().hardClient()) return false;
         if (pr.bps >= FAST_LINK_BPS) {
             for (int attempt = 0; attempt < 3; attempt++) {
                 if (System.currentTimeMillis() > deadline) return false;
-                LAST_STATUS.set(0);
+                setFailure(Failure.NONE);
                 if (downloadOnce(url, target, ctl, readTimeoutSec, deadline)) return true;
-                if (cancelled(ctl)) return false;
-                int sc = LAST_STATUS.get();
-                if (sc >= 400 && sc < 500 && sc != 416) return false;
+                if (cancelled(ctl)) {
+                    setFailureKind(FailureKind.CANCELLED, "cancelled");
+                    return false;
+                }
+                if (lastFailure().hardClient()) return false;
+                if (lastFailure().kind() == FailureKind.EMPTY) return false;
             }
             return false;
         }
-        if (trySegmented(url, target, ctl, readTimeoutSec, deadline) == SEG_OK) return true;
+        setFailure(Failure.NONE);
+        int seg = trySegmented(url, target, ctl, readTimeoutSec, deadline);
+        if (seg == SEG_OK) return true;
+        if (seg == SEG_HARD_FAIL) return false;
         // 分段失败（SEG_FAILED）时残片必须留着：各块是独立文件、按字节区间顺序写入，
         // 长度就是该块已下字节数，下一轮从 start+have 续传即可。删掉会让已经下过的几十 MB
         // 归零——30MB 大包在 100KB/s 的中继上永远到不了终点，表现就是「到 90% 变慢、卡 99%」。
         if (LAST_SEGMENTED.get()) return false;
         for (int attempt = 0; attempt < 3; attempt++) {
             if (System.currentTimeMillis() > deadline) return false;
-            LAST_STATUS.set(0);
+            setFailure(Failure.NONE);
             if (downloadOnce(url, target, ctl, readTimeoutSec, deadline)) return true;
-            if (cancelled(ctl)) return false;
+            if (cancelled(ctl)) {
+                setFailureKind(FailureKind.CANCELLED, "cancelled");
+                return false;
+            }
             // 404/403/410 是「这个源根本没有这个文件」，同源重试只会再拿到同一份 404；
             // 直接放弃该源交给调用方换源（416 例外：那表示 Range 越界、文件其实已完整）
-            int sc = LAST_STATUS.get();
-            if (sc >= 400 && sc < 500 && sc != 416) return false;
+            if (lastFailure().hardClient()) return false;
+            if (lastFailure().kind() == FailureKind.EMPTY) return false;
             if (attempt < 2) {
                 try {
                     Thread.sleep(800);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                    setFailureKind(FailureKind.CANCELLED, "interrupted");
                     return false;
                 }
             }
         }
+        if (lastFailure().none()) setFailureKind(FailureKind.IO, "download-failed");
         return false;
     }
 
@@ -558,21 +816,20 @@ public final class Http {
         }
     }
 
-    /** 最近一次响应状态码（按线程隔离）：供 download() 区分「这个源没这个文件」与「传输被打断」。 */
-    private static final ThreadLocal<Integer> LAST_STATUS = ThreadLocal.withInitial(() -> 0);
     /** 同时在飞的块数：单连接被运营商/CF 限在 600~700KB/s，多连接才能把链路吃满。 */
     private static final int SEG_THREADS = 8;
-    /** 每块最小 2MB：块太小会让请求数暴涨，块太大又会回到「最后一块独占尾部」的老问题。 */
-    private static final long SEG_BLOCK_MIN = 2L << 20;
+    /** 每块最小 4MB：2MB 块在千兆/多文件同时下载时请求数过多，握手和调度开销会吃掉收益。 */
+    private static final long SEG_BLOCK_MIN = 4L << 20;
     /** 大文件按「目标块数」切：500MB 包切成 32 块（约 16MB/块），避免生成上百个分片文件。 */
     private static final int SEG_BLOCK_TARGET = 32;
-    private static final long SEGMENT_MIN = 1_000_000L; // 1MB 以上才分段
+    /** 4MB 以下不再走 HEAD+分段：336 个文件里大量小 mod/配置文件，逐个 HEAD 纯属浪费。 */
+    private static final long SEGMENT_MIN = 4L << 20;
     /**
-     * 全局分段连接上限。整合包一次下多个文件时（文件级线程 × 每文件 8 块）会出现几十条连接，
-     * 相互抢带宽、还会触发对端公平限速，反而比少连接更慢；这里统一压到 16 条在飞。
+     * 全局分段连接上限。千兆宽带下 16 条连接在跨境 CDN 上容易只跑到一两百 Mbps；
+     * 放到 32 条，同时仍用 8 条/文件的 worker 控制单文件不把连接数打爆。
      */
     private static final java.util.concurrent.Semaphore SEG_SLOTS =
-            new java.util.concurrent.Semaphore(16);
+            new java.util.concurrent.Semaphore(32);
 
     /**
      * 单连接「够快」的判定线（字节/秒）。实测同一时段同一个 30MB 包经 Cloudflare 中继：
@@ -600,10 +857,27 @@ public final class Http {
         }
     }
 
-    private static Probe probe(String url, Path target, long deadline) {
+    private static Probe probe(String url, Path target, long deadline, DownloadControl outerCtl) {
         Path probeFile = target.resolveSibling(target.getFileName() + ".probe");
         Path part = target.resolveSibling(target.getFileName() + ".part");
         CancelFlag flag = new CancelFlag();
+        DownloadControl ctl = new DownloadControl() {
+            @Override
+            public boolean isCancelled() {
+                return flag.isCancelled() || (outerCtl != null && outerCtl.isCancelled());
+            }
+
+            @Override
+            public void cancel() {
+                flag.cancel();
+            }
+
+            @Override
+            public void onBytes(long bytes) {
+                // 探测阶段也要推进 UI 进度：否则大包在测速的最多 3 秒里始终显示 0%
+                if (outerCtl != null) outerCtl.onBytes(bytes);
+            }
+        };
         boolean finished = false;
         long t0 = System.currentTimeMillis();
         try {
@@ -617,7 +891,7 @@ public final class Http {
                     .GET()
                     .build();
             CompletableFuture<HttpResponse<Long>> fut =
-                    DL_CLIENT.sendAsync(req, appendFileHandler(probeFile, flag, false));
+                    dlClientFor(url).sendAsync(req, appendFileHandler(probeFile, ctl, false));
             long window = Math.min(3_000L, Math.max(800L, deadline - t0));
             try {
                 fut.get(window, java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -625,9 +899,13 @@ public final class Http {
             } catch (java.util.concurrent.TimeoutException te) {
                 flag.cancel();
                 fut.cancel(true);
+                setFailureKind(FailureKind.TIMEOUT, "probe-timeout");
+            } catch (Exception e) {
+                setFailureFrom(e);
             }
-        } catch (Exception ignore) {
+        } catch (Exception e) {
             // 探测失败（源不支持 Range/网络错误）：当作未知，交给分段逻辑自己判断
+            setFailureFrom(e);
         }
         long ms = Math.max(1L, System.currentTimeMillis() - t0);
         long bytes = 0;
@@ -661,6 +939,7 @@ public final class Http {
     private static final int SEG_OK = 2;      // 分段完成
     private static final int SEG_USABLE = 1;  // 不可分段（无 Range / 太小 / 前置探测失败）→ 回退单连接
     private static final int SEG_FAILED = 0;  // 支持分段但本轮没下完 → 保留残片，下一轮续传，不回退单连接
+    private static final int SEG_HARD_FAIL = 3; // 源确定性失败（404/403），不要回退单连接再撞一次
 
     /** 上一次 trySegmented 是否已判定「这个源支持分段」：决定失败后能否回退单连接。 */
     private static final ThreadLocal<Boolean> LAST_SEGMENTED = ThreadLocal.withInitial(() -> false);
@@ -675,7 +954,19 @@ public final class Http {
                     .method("HEAD", HttpRequest.BodyPublishers.noBody())
                     .build();
             HttpResponse<Void> hr = clientFor(url).send(head, HttpResponse.BodyHandlers.discarding());
-            if (hr.statusCode() != 200) return SEG_USABLE;
+            if (hr.statusCode() >= 400 && hr.statusCode() < 500) {
+                // HEAD 已经明确说没有/无权限：分段和单连接都不必再试
+                setHttpFailure(hr.statusCode(), "HEAD");
+                return SEG_HARD_FAIL;
+            }
+            if (hr.statusCode() >= 500) {
+                setHttpFailure(hr.statusCode(), "HEAD");
+                return SEG_USABLE;
+            }
+            if (hr.statusCode() != 200) {
+                setFailureKind(FailureKind.IO, "HEAD " + hr.statusCode());
+                return SEG_USABLE;
+            }
             if (!"bytes".equalsIgnoreCase(hr.headers().firstValue("Accept-Ranges").orElse(""))) return SEG_USABLE;
             long total = hr.headers().firstValueAsLong("Content-Length").orElse(-1);
             if (total < SEGMENT_MIN) return SEG_USABLE;
@@ -706,45 +997,55 @@ public final class Http {
 
                 @Override
                 public void onBytes(long bytes) {
-                    // 多块并发各写各的分片文件，单块字节数对整体进度没有意义（进度按分片总大小统计）
+                    // 每块写完后让外层重新统计所有分片总大小；DownloadManager 侧 200ms 节流，
+                    // 不会因为每块回调都 stat 一遍目录而拖慢下载。
+                    if (ctl != null) ctl.onBytes(bytes);
                 }
             };
+            java.util.concurrent.atomic.AtomicReference<Failure> segFailure =
+                    new java.util.concurrent.atomic.AtomicReference<>(Failure.NONE);
             int threads = Math.min(SEG_THREADS, n);
-            java.util.concurrent.ExecutorService pool =
-                    java.util.concurrent.Executors.newFixedThreadPool(threads);
             java.util.concurrent.atomic.AtomicInteger cursor = new java.util.concurrent.atomic.AtomicInteger(0);
+            java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(threads);
+            List<java.util.concurrent.Future<?>> workers = new java.util.ArrayList<>();
             for (int w = 0; w < threads; w++) {
-                pool.submit(() -> {
-                    while (!cancelled(segCtl) && System.currentTimeMillis() < deadline) {
-                        int idx = cursor.getAndIncrement();
-                        if (idx >= n) return;
-                        int i = idx;
-                        // 全局 16 条在飞：多文件同时下载时排队领连接，而不是把链路挤爆
-                        while (true) {
-                            try {
-                                if (SEG_SLOTS.tryAcquire(500, java.util.concurrent.TimeUnit.MILLISECONDS)) break;
-                            } catch (InterruptedException ie) {
-                                Thread.currentThread().interrupt();
-                                return;
+                workers.add(DownloadExecutors.segments().submit(() -> {
+                    try {
+                        while (!cancelled(segCtl) && System.currentTimeMillis() < deadline) {
+                            int idx = cursor.getAndIncrement();
+                            if (idx >= n) return;
+                            int i = idx;
+                            // 全局 32 条在飞：多文件同时下载时排队领连接，而不是把链路挤爆
+                            while (true) {
+                                try {
+                                    if (SEG_SLOTS.tryAcquire(500, java.util.concurrent.TimeUnit.MILLISECONDS)) break;
+                                } catch (InterruptedException ie) {
+                                    Thread.currentThread().interrupt();
+                                    return;
+                                }
+                                if (cancelled(segCtl) || System.currentTimeMillis() >= deadline) return;
                             }
-                            if (cancelled(segCtl) || System.currentTimeMillis() >= deadline) return;
+                            try {
+                                downloadSegment(url, parts.get(i), starts[i], ends[i], segCtl,
+                                        readTimeoutSec, deadline, segFailure);
+                            } finally {
+                                SEG_SLOTS.release();
+                            }
                         }
-                        try {
-                            downloadSegment(url, parts.get(i), starts[i], ends[i], segCtl, readTimeoutSec, deadline);
-                        } finally {
-                            SEG_SLOTS.release();
-                        }
+                    } finally {
+                        done.countDown();
                     }
-                });
+                }));
             }
-            pool.shutdown();
             long wait = Math.max(1_000L, deadline - System.currentTimeMillis());
             try {
-                pool.awaitTermination(wait, java.util.concurrent.TimeUnit.MILLISECONDS);
+                done.await(wait, java.util.concurrent.TimeUnit.MILLISECONDS);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
             }
-            pool.shutdownNow();
+            if (done.getCount() > 0) {
+                for (java.util.concurrent.Future<?> f : workers) f.cancel(true);
+            }
             long segBytes = 0;
             boolean allOk = true;
             for (int i = 0; i < n; i++) {
@@ -753,6 +1054,7 @@ public final class Http {
                 segBytes += have;
                 if (have != expect) allOk = false;
             }
+            if (!segFailure.get().none()) setFailure(segFailure.get());
             if (!allOk) {
                 if (segBytes == 0) {
                     // HEAD 声称支持 Range 但一段都没下下来（源对 GET+Range 回 200 全量）：
@@ -763,6 +1065,7 @@ public final class Http {
                         } catch (Exception ignore) {
                         }
                     }
+                    if (segFailure.get().none()) setFailureKind(FailureKind.EMPTY, "segmented-empty");
                     return SEG_USABLE;
                 }
                 // 残片按块独立、从各自起点顺序写入，长度即该块已下字节，下一轮从 start+have 续传，
@@ -771,9 +1074,30 @@ public final class Http {
             }
             Path tmp = target.resolveSibling(name + ".part");
             Files.deleteIfExists(tmp);
-            try (var out = Files.newOutputStream(tmp)) {
+            // 用 FileChannel.transferTo 合并分片：旧实现 Files.copy 走用户态缓冲区，
+            // 588MB 包会额外复制一遍；千兆下合并阶段本身就会变成瓶颈。
+            try (FileChannel out = FileChannel.open(tmp,
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
                 for (Path p : parts) {
-                    Files.copy(p, out);
+                    try (FileChannel in = FileChannel.open(p, StandardOpenOption.READ)) {
+                        long size = in.size();
+                        long pos = 0;
+                        while (pos < size) {
+                            long copied = in.transferTo(pos, size - pos, out);
+                            if (copied > 0) {
+                                pos += copied;
+                                continue;
+                            }
+                            // transferTo 在部分文件系统上可能返回 0：退回普通读写，避免死循环。
+                            in.position(pos);
+                            ByteBuffer buf = ByteBuffer.allocate(64 * 1024);
+                            int r = in.read(buf);
+                            if (r < 0) break;
+                            buf.flip();
+                            while (buf.hasRemaining()) out.write(buf);
+                            pos += r;
+                        }
+                    }
                 }
             }
             for (Path p : parts) Files.deleteIfExists(p);
@@ -785,6 +1109,7 @@ public final class Http {
             return SEG_OK;
         } catch (Exception e) {
             // HEAD 阶段/建目录失败：没有可利用的残片，允许调用方回退单连接
+            setFailureFrom(e);
             return LAST_SEGMENTED.get() ? SEG_FAILED : SEG_USABLE;
         }
     }
@@ -794,7 +1119,8 @@ public final class Http {
      * 失败保留已下部分（外层重试时继续推进，不再每次从头下导致大文件永远卡在开头）。
      */
     private static boolean downloadSegment(String url, Path part, long start, long end, DownloadControl ctl,
-                                           int readTimeoutSec, long deadline) {
+                                           int readTimeoutSec, long deadline,
+                                           java.util.concurrent.atomic.AtomicReference<Failure> firstFailure) {
         try {
             long have = Files.exists(part) ? Files.size(part) : 0;
             if (have > end - start + 1) {
@@ -808,7 +1134,7 @@ public final class Http {
                     .header("Range", "bytes=" + (start + have) + "-" + end)
                     .GET()
                     .build();
-            CompletableFuture<HttpResponse<Long>> fut = DL_CLIENT.sendAsync(req,
+            CompletableFuture<HttpResponse<Long>> fut = dlClientFor(url, start).sendAsync(req,
                     appendFileHandler(part, ctl, false)); // 分段必须 206，200 全量视为失败
             // 大文件的分段可用整个剩余预算（4 段并发、每段只负责 1/4），不再把每段卡在 60s：
             // 中继单连接约 120KB/s 时，7.5MB 一段要 60s 以上，卡 60s 会让每轮都失败、残片反复作废。
@@ -821,11 +1147,17 @@ public final class Http {
                 return true; // handler 已完成长度校验；完整段校验由合并时统一做
             } catch (java.util.concurrent.TimeoutException te) {
                 fut.cancel(true);
+                setFailureKind(FailureKind.TIMEOUT, "segment-timeout");
+                firstFailure.compareAndSet(Failure.NONE, lastFailure());
                 return false; // 已写部分保留，供续传
             } catch (Exception e) {
+                setFailureFrom(e);
+                firstFailure.compareAndSet(Failure.NONE, lastFailure());
                 return false;
             }
         } catch (Exception e) {
+            setFailureFrom(e);
+            firstFailure.compareAndSet(Failure.NONE, lastFailure());
             return false; // 已写部分保留，供续传
         }
     }
@@ -857,7 +1189,7 @@ public final class Http {
                 b.header("Range", "bytes=" + from + "-");
             }
             HttpRequest req = b.GET().build();
-            CompletableFuture<HttpResponse<Long>> fut = DL_CLIENT.sendAsync(req,
+            CompletableFuture<HttpResponse<Long>> fut = dlClientFor(url).sendAsync(req,
                     appendFileHandler(tmp, ctl, true));
             // 超时与传输上限对齐（最多 60s/轮，慢速节点每轮至少推进部分字节，累计下完）
             long remain = Math.min(
@@ -868,12 +1200,14 @@ public final class Http {
             } catch (java.util.concurrent.TimeoutException te) {
                 // body 卡死/慢速：中止本轮，断点（.part）保留，下一轮续传
                 fut.cancel(true);
+                setFailureKind(FailureKind.TIMEOUT, "read-timeout");
                 long cur = Files.exists(tmp) ? Files.size(tmp) : 0L;
                 if (cur <= from || cancelled(ctl)) {
                     Files.deleteIfExists(tmp);
                 }
                 return false;
             } catch (Exception e) {
+                setFailureFrom(e);
                 long cur = Files.exists(tmp) ? Files.size(tmp) : 0L;
                 if (cur <= from || cancelled(ctl)) {
                     Files.deleteIfExists(tmp);
@@ -887,6 +1221,7 @@ public final class Http {
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             return true;
         } catch (Exception e) {
+            setFailureFrom(e);
             try {
                 long cur = Files.exists(tmp) ? Files.size(tmp) : 0L;
                 if (cur <= from || cancelled(ctl)) {
