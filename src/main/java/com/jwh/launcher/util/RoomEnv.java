@@ -153,12 +153,28 @@ public final class RoomEnv {
         return o;
     }
 
-    /** 房客 clientId 是否被允许点「进入游戏」（没被房主单独设置过 = 允许）。 */
+    /** 房客身份：默认游客；房主可单独设为管理员。 */
+    public static final String ROLE_ADMIN = "admin";
+    public static final String ROLE_GUEST = "guest";
+
+    /** 取某个房客的身份，未登记一律按游客处理。 */
+    public String roleOf(String clientId) {
+        if (clientId == null || clientId.isBlank() || permissions == null) return ROLE_GUEST;
+        JSONObject p = permissions.optJSONObject(clientId);
+        if (p == null) return ROLE_GUEST;
+        return ROLE_ADMIN.equals(p.optString("role", ROLE_GUEST)) ? ROLE_ADMIN : ROLE_GUEST;
+    }
+
+    /** 是否管理员（可在游戏内使用指令）。 */
+    public boolean isAdmin(String clientId) {
+        return ROLE_ADMIN.equals(roleOf(clientId));
+    }
+
+    /** 旧版「允许进入 / 允许下载」字段不再参与房客门控，保留读出以兼容旧房间数据。 */
     public boolean allowsEnter(String clientId) {
         return permFlag(clientId, "enter", true);
     }
 
-    /** 房客 clientId 是否被允许一键下载同款环境（没设置过 = 允许）。 */
     public boolean allowsEnv(String clientId) {
         return permFlag(clientId, "env", true);
     }

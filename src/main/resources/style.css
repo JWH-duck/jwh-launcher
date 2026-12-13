@@ -133,6 +133,17 @@
     -fx-background-color: transparent;
     -fx-text-fill: #f2eef4;
 }
+.jwh-role-toggle {
+    -fx-background-color: #3e3044;
+    -fx-background-radius: 8;
+    -fx-text-fill: #cbb8d2;
+    -fx-font-size: 11px;
+    -fx-padding: 4 10 4 10;
+}
+.jwh-role-toggle:selected {
+    -fx-background-color: #d97ec2;
+    -fx-text-fill: #ffffff;
+}
 .combo-box .arrow-button .arrow {
     -fx-background-color: #d9c9e0;
 }

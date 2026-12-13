@@ -63,6 +63,10 @@ public final class UiSelfShot {
             runLobbyMock(app, stage, out);
             return;
         }
+        if ("permmock".equalsIgnoreCase(scene)) {
+            runPermMock(app, stage, out);
+            return;
+        }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
         after(1200, () -> {
             try {
@@ -132,6 +136,77 @@ public final class UiSelfShot {
             });
         });
     }
+
+    /** 房间权限弹窗预览：塞入房主 + 三名房客，默认游客，其中一人设为管理员。 */
+    private static void runPermMock(Object app, Stage stage, File out) {
+        after(1400, () -> {
+            try {
+                app.getClass().getMethod("showMultiplayerRoom").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开房间页失败: " + t);
+            }
+            after(1200, () -> {
+                Object view = field(app, "multiplayerRoomView");
+                if (view == null) {
+                    System.err.println("[uishot] multiplayerRoomView 为空");
+                    Platform.exit();
+                    return;
+                }
+                try {
+                    Class<?> mc = Class.forName("com.jwh.launcher.net.RoomCodeService$Member");
+                    java.lang.reflect.Constructor<?> ctor = mc.getDeclaredConstructor(
+                            String.class, String.class, String.class, String.class, boolean.class);
+                    ctor.setAccessible(true);
+                    java.util.List<Object> rs = new java.util.ArrayList<>();
+                    rs.add(ctor.newInstance(com.jwh.launcher.net.RoomCodeService.clientId(), "duck", "MICROSOFT", "", true));
+                    rs.add(ctor.newInstance("g-1", "Aqua", "MICROSOFT", "", false));
+                    rs.add(ctor.newInstance("g-2", "小北", "OFFLINE", "", false));
+                    rs.add(ctor.newInstance("g-3", "NineTails", "LITTLESKIN", "", false));
+                    java.lang.reflect.Field rf = view.getClass().getDeclaredField("roster");
+                    rf.setAccessible(true);
+                    @SuppressWarnings("unchecked")
+                    java.util.List<Object> roster = (java.util.List<Object>) rf.get(view);
+                    roster.clear();
+                    roster.addAll(rs);
+                    org.json.JSONObject perms = new org.json.JSONObject();
+                    perms.put("g-1", new org.json.JSONObject().put("role", "admin"));
+                    perms.put("g-2", new org.json.JSONObject().put("role", "guest"));
+                    java.lang.reflect.Field pf = view.getClass().getDeclaredField("hostPerms");
+                    pf.setAccessible(true);
+                    pf.set(view, perms);
+                    java.lang.reflect.Method rr = view.getClass().getDeclaredMethod("renderRoster");
+                    rr.setAccessible(true);
+                    rr.invoke(view);
+                    after(500, () -> {
+                        snap(stage, new File(out, "50-room-role.png"));
+                        after(900, () -> {
+                            snapDialog(stage, new File(out, "51-perm-dialog.png"));
+                            fireDialogButton(stage, "取消");
+                            after(500, () -> {
+                                System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                                Platform.exit();
+                            });
+                        });
+                        Platform.runLater(() -> {
+                            try {
+                                java.lang.reflect.Method d = view.getClass().getDeclaredMethod("showPermissionDialog");
+                                d.setAccessible(true);
+                                d.invoke(view);
+                            } catch (Throwable t) {
+                                Throwable c = t.getCause() != null ? t.getCause() : t;
+                                System.err.println("[uishot] 打开权限弹窗失败: " + c);
+                                c.printStackTrace();
+                            }
+                        });
+                    });
+                } catch (Throwable t) {
+                    System.err.println("[uishot] 权限预览装配失败: " + t);
+                    Platform.exit();
+                }
+            });
+        });
+    }
+
 
     /**
      * 联机大厅排版核对：停掉 5 秒轮询后塞入几间假房间，依次截「有房间 / 创建面板 / 空态」三张。

@@ -4,10 +4,12 @@ import com.jwh.launcher.net.RelayService;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 房主自动开局域网：把内置的 JVM agent 挂到游戏启动命令上。
@@ -59,6 +61,35 @@ public final class AutoLanInject {
             cmd.add("-javaagent:" + jar + "=out=" + log);
         } catch (IOException e) {
             System.err.println("[JWH] 注入自动开局域网失败：" + e.getMessage());
+        }
+    }
+
+    /** 房主身份表：和 agent 日志同目录，agent 每次轮询从这里读 admin / guest。 */
+    public static Path rolesFile(Path configDir) {
+        return configDir.resolve("autolan").resolve("roles.txt");
+    }
+
+    /** 把当前房间名单的身份写成 agent 可读的纯文本；内容没变就不落盘。 */
+    public static synchronized void writeRoles(Map<String, String> roles) {
+        Path f = rolesFile(com.jwh.launcher.config.ConfigManager.configPath().getParent());
+        StringBuilder sb = new StringBuilder();
+        if (roles != null) {
+            for (Map.Entry<String, String> e : roles.entrySet()) {
+                String name = e.getKey() == null ? "" : e.getKey().trim();
+                if (!name.matches("[^\\s=]{1,16}")) continue;
+                sb.append(com.jwh.launcher.util.RoomEnv.ROLE_ADMIN.equals(e.getValue())
+                        ? "admin" : "guest").append('=').append(name).append('\n');
+            }
+        }
+        try {
+            Files.createDirectories(f.getParent());
+            String text = sb.toString();
+            if (Files.exists(f) && Files.readString(f, StandardCharsets.UTF_8).equals(text)) return;
+            Path tmp = f.resolveSibling("roles.txt.tmp");
+            Files.writeString(tmp, text, StandardCharsets.UTF_8);
+            Files.move(tmp, f, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception e) {
+            System.err.println("[JWH] 写入房间身份表失败：" + e.getMessage());
         }
     }
 }

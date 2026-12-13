@@ -25,10 +25,17 @@ import java.nio.file.StandardOpenOption;
  */
 public final class AutoLanAgent {
 
-    private static volatile boolean allowCommands = false;
+    // 联机房间默认开指令：游客靠「不 op」限制，管理员靠 op 获得指令权限。
+    // 若这里是 false，房主自己选的管理员也无法使用指令，权限分配就失效了。
+    private static volatile boolean allowCommands = true;
     private static volatile Path outFile;
     private static int publishFails = 0;
     private static volatile String lastPublishErr = "";
+    private static long lastRoleCheck = 0L;
+    private static long lastCmdTry = 0L;
+    private static String lastRoleText = null;
+    private static long roleRetryUntil = 0L;
+    private static long lastRoleLog = 0L;
 
     public static void premain(String args, Instrumentation inst) {
         parseArgs(args);
@@ -104,12 +111,21 @@ public final class AutoLanAgent {
                     }
                     continue;
                 }
+                if (!plan.hasCommands() && System.currentTimeMillis() - lastCmdTry > 3000L) {
+                    lastCmdTry = System.currentTimeMillis();
+                    ReflectDiscovery.refreshCommands(plan);
+                    log("command bridge retry: " + plan.cmdStage
+                            + (plan.hasCommands() ? " ok" : ""));
+                }
                 if (server == lastServer) {
+                    syncRoles(plan, server);
                     continue;
                 }
                 // 每换一个世界/重新进存档都重新开一次：房主退出存档再进来时服务器是另一个实例，
                 // 旧实现用一个 published 标志挡住，第二次就再也不开了。
                 lastServer = server;
+                lastRoleText = null;
+                roleRetryUntil = 0L;
                 int port = pickPort();
                 if (port <= 0) {
                     lastServer = null;
@@ -144,6 +160,89 @@ public final class AutoLanAgent {
         } catch (Throwable ignored) {
         }
         return m.invoke(target);
+    }
+
+    /** 角色表默认和 agent 日志同目录：roles.txt。 */
+    private static Path roleFile() {
+        if (outFile == null) return null;
+        Path dir = outFile.getParent();
+        return dir == null ? Path.of("roles.txt") : dir.resolve("roles.txt");
+    }
+
+    /**
+     * 房主身份同步：读 roles.txt（admin=名字 / guest=名字），用服务端控制台权限执行 op / deop。
+     * 角色表一直保留，每 5 秒对账一次：这样房客晚进世界、或中途掉线重进，身份也能补上；
+     * 只有名单变化或每 30 秒才写一条日志，避免刷屏。
+     */
+    private static void syncRoles(ReflectDiscovery.Plan plan, Object server) {
+        long now = System.currentTimeMillis();
+        if (now - lastRoleCheck < 5000L) return;
+        lastRoleCheck = now;
+        Path f = roleFile();
+        if (f == null || !Files.exists(f)) return;
+        String text;
+        try {
+            text = Files.readString(f, StandardCharsets.UTF_8);
+        } catch (Throwable e) {
+            return;
+        }
+        boolean changed = !text.equals(lastRoleText);
+        lastRoleText = text;
+        if (changed) {
+            roleRetryUntil = now + 6000L;
+            log("roles loaded: " + summarize(text));
+        }
+        if (!plan.hasCommands()) {
+            if (changed) log("roles: command bridge unavailable, skip");
+            return;
+        }
+        Object commands;
+        Object source;
+        try {
+            commands = invoke(plan.commandsGetter, server);
+            source = invoke(plan.sourceGetter, server);
+        } catch (Throwable e) {
+            log("roles: command source failed: " + e);
+            return;
+        }
+        if (commands == null || source == null) {
+            if (changed) log("roles: command source null, skip");
+            return;
+        }
+        try {
+            plan.perform.setAccessible(true);
+        } catch (Throwable ignored) {
+        }
+        for (String line : text.split("\\R")) {
+            int eq = line.indexOf('=');
+            if (eq <= 0) continue;
+            String role = line.substring(0, eq).trim();
+            String name = line.substring(eq + 1).trim();
+            if (!name.matches("[^\\s=]{1,16}")) continue;
+            boolean admin = "admin".equalsIgnoreCase(role);
+            String cmd = (admin ? "op " : "deop ") + name;
+            try {
+                Object r = plan.perform.invoke(commands, source, cmd);
+                if (changed || now - lastRoleLog >= 30000L) {
+                    log("role " + name + " -> " + (admin ? "admin" : "guest") + " | " + cmd + " => " + r);
+                    lastRoleLog = now;
+                }
+            } catch (Throwable t) {
+                // 单个名字失败（未进过服、档案没缓存等）不能拖累其他房客的身份同步。
+                Throwable c = t.getCause() != null ? t.getCause() : t;
+                log("role " + name + " failed: " + c);
+            }
+        }
+    }
+
+    private static String summarize(String text) {
+        int admin = 0;
+        int guest = 0;
+        for (String line : text.split("\\R")) {
+            if (line.startsWith("admin=")) admin++;
+            else if (line.startsWith("guest=")) guest++;
+        }
+        return "admin=" + admin + ", guest=" + guest;
     }
 
     private static boolean publish(ReflectDiscovery.Plan plan, Object server, int port) {

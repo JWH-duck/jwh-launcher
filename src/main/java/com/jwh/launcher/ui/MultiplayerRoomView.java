@@ -14,6 +14,8 @@ import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.ToggleButton;
+import javafx.scene.control.ToggleGroup;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.input.Clipboard;
@@ -521,8 +523,8 @@ public class MultiplayerRoomView {
         envHint.setStyle("-fx-text-fill:" + (need ? "#eca6d6" : "#7ecb8a") + "; -fx-font-size:11px;");
         envInstallBtn.setVisible(need);
         envInstallBtn.setManaged(need);
-        boolean allowed = envHost == null || envHost.allowsEnv(RoomCodeService.clientId());
-        envInstallBtn.setDisable(!allowed);
+        // 身份只管「能不能用指令」，不再限制房客进入或下载同款环境。
+        envInstallBtn.setDisable(false);
     }
 
     /** 房客周期性补拉房主环境清单：hostStarted 与权限表都在里面，房主改完这里才看得见。 */
@@ -548,28 +550,26 @@ public class MultiplayerRoomView {
         }, err -> envMetaLoading = false);
     }
 
-    /** 房客「启动游戏」的亮/灰：房主没进世界、或房主把这个人挡在外面，都保持灰色。 */
+    /** 房客「启动游戏」的亮/灰：只看房主有没有进世界、环境是否装齐；身份不拦进入。 */
     private void updateGuestGate(RelayService.State s) {
         if (roomStartBtn == null || s == null || !s.isGuest()) return;
-        boolean allow = envHost == null || envHost.allowsEnter(RoomCodeService.clientId());
-        boolean allowEnv = envHost == null || envHost.allowsEnv(RoomCodeService.clientId());
         boolean needInstall = envHost != null && RoomEnvDialog.needsInstall(app, envHost);
         boolean started = envHost == null ? !envProbing : envHost.hostStarted;
-        boolean blocked = !started || !allow || (needInstall && !allowEnv);
+        boolean blocked = !started || needInstall;
         roomStartBtn.setDisable(blocked);
         roomStartBtn.setText(!started ? "等待房主进入"
-                : (!allow ? "房主未开放进入"
-                : (needInstall && !allowEnv ? "房主未开放环境下载" : "启动游戏")));
+                : (needInstall ? "安装同款环境" : "启动游戏"));
         if (envInstallBtn != null) {
-            envInstallBtn.setDisable(envHost != null && !envHost.allowsEnv(RoomCodeService.clientId()));
+            envInstallBtn.setDisable(false);
         }
     }
 
     /**
-     * 房主给房客分配权限。
+     * 房主给房客分配身份。
      *
-     * <p>只做启动器真正能执行的开关：能不能进游戏、能不能一键装同款环境。
-     * 游戏内的作弊 / OP 由存档和游戏本身决定，启动器没有服务端通道，不在这里假装能改。</p>
+     * <p>房客进房默认是「游客」：能正常进世界、能装同款环境，但不能使用游戏内指令。
+     * 房主改成「管理员」后，启动器会把这个名字写进 agent 的角色表，由游戏内服务端执行 op，
+     * 管理员就能正常用指令。身份变更不会阻断房客进入，也不影响环境下载。</p>
      */
     private void showPermissionDialog() {
         List<RoomCodeService.Member> guests = new ArrayList<>();
@@ -577,44 +577,83 @@ public class MultiplayerRoomView {
             if (!m.host) guests.add(m);
         }
         VBox body = new VBox(10);
+        Label tip = new Label("新进房的房客默认是游客，不能用指令；改成管理员后可以在游戏内使用指令。");
+        tip.setWrapText(true);
+        tip.setMaxWidth(400);
+        tip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+        body.getChildren().add(tip);
         if (guests.isEmpty()) {
             Label empty = new Label("房间里还没有房客。等有人进来后再分配。");
             empty.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
             body.getChildren().add(empty);
         }
-        java.util.LinkedHashMap<String, CheckBox[]> rows = new java.util.LinkedHashMap<>();
+        java.util.LinkedHashMap<String, ToggleButton> rows = new java.util.LinkedHashMap<>();
         for (RoomCodeService.Member m : guests) {
             String name = m.player == null || m.player.isBlank() ? "玩家" : m.player;
             Label who = new Label(name);
-            who.setMinWidth(120);
+            who.setMinWidth(110);
             who.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:12px; -fx-font-weight:bold;");
-            CheckBox enter = new CheckBox("允许进入游戏");
-            CheckBox env = new CheckBox("允许下载同款环境");
-            boolean e1 = hostPerms.optJSONObject(m.id) == null || hostPerms.optJSONObject(m.id).optBoolean("enter", true);
-            boolean e2 = hostPerms.optJSONObject(m.id) == null || hostPerms.optJSONObject(m.id).optBoolean("env", true);
-            enter.setSelected(e1);
-            env.setSelected(e2);
-            enter.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
-            env.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
-            HBox row = new HBox(10, who, enter, env);
+            ToggleGroup role = new ToggleGroup();
+            ToggleButton guestBtn = new ToggleButton("游客");
+            ToggleButton adminBtn = new ToggleButton("管理员");
+            for (ToggleButton b : new ToggleButton[]{guestBtn, adminBtn}) {
+                b.setToggleGroup(role);
+                b.setMinWidth(64);
+                b.getStyleClass().add("jwh-role-toggle");
+            }
+            boolean admin = isAdminRole(m.id);
+            guestBtn.setSelected(!admin);
+            adminBtn.setSelected(admin);
+            Label state = new Label(admin ? "管理员：可用指令" : "游客：不可用指令");
+            state.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+            role.selectedToggleProperty().addListener((o, ov, nv) -> {
+                    if (nv == null) return;
+                    boolean isAdmin = nv == adminBtn;
+                    state.setText(isAdmin ? "管理员：可用指令" : "游客：不可用指令");
+                });
+            HBox row = new HBox(8, who, guestBtn, adminBtn, state);
             row.setAlignment(Pos.CENTER_LEFT);
             body.getChildren().add(row);
-            rows.put(m.id, new CheckBox[]{enter, env});
+            rows.put(m.id, adminBtn);
         }
-        JwhDialog<String> d = new JwhDialog<>("房客权限", body, List.of(
+        JwhDialog<String> d = new JwhDialog<>("房间权限", body, List.of(
                 new JwhDialog.ButtonDef<>("取消", "cancel", true),
                 new JwhDialog.ButtonDef<>("保存", "save", false)));
         if (!"save".equals(d.showAndWait())) return;
-        for (java.util.Map.Entry<String, CheckBox[]> e : rows.entrySet()) {
+        for (java.util.Map.Entry<String, ToggleButton> e : rows.entrySet()) {
             org.json.JSONObject p = new org.json.JSONObject();
-            p.put("enter", e.getValue()[0].isSelected());
-            p.put("env", e.getValue()[1].isSelected());
+            p.put("role", e.getValue().isSelected() ? com.jwh.launcher.util.RoomEnv.ROLE_ADMIN
+                    : com.jwh.launcher.util.RoomEnv.ROLE_GUEST);
             hostPerms.put(e.getKey(), p);
         }
         envPushedKey = "";
+        syncRoleFile();
         RelayService.State s = RelayService.state();
         if (s != null && s.isHost()) pushHostEnv(s);
-        app.setStatus("权限已保存，房客会在 5 秒内看到新的开关。");
+        app.setStatus("身份已保存，游客不能用指令，管理员进游戏后会自动获得指令权限。");
+    }
+
+    /** 从房主本地权限表读取身份；未登记默认游客。 */
+    private boolean isAdminRole(String clientId) {
+        if (clientId == null || hostPerms == null) return false;
+        org.json.JSONObject p = hostPerms.optJSONObject(clientId);
+        return p != null && com.jwh.launcher.util.RoomEnv.ROLE_ADMIN.equals(p.optString("role", ""));
+    }
+
+    private String roleOfMember(String clientId) {
+        return isAdminRole(clientId) ? com.jwh.launcher.util.RoomEnv.ROLE_ADMIN
+                : com.jwh.launcher.util.RoomEnv.ROLE_GUEST;
+    }
+
+    /** 把房间名单和身份写成 agent 能读的角色表：admin=名字 / guest=名字。 */
+    private void syncRoleFile() {
+        if (RelayService.state() == null || !RelayService.state().isHost()) return;
+        java.util.LinkedHashMap<String, String> roles = new java.util.LinkedHashMap<>();
+        for (RoomCodeService.Member m : roster) {
+            if (m.host || m.player == null || m.player.isBlank()) continue;
+            roles.put(m.player, roleOfMember(m.id));
+        }
+        com.jwh.launcher.util.AutoLanInject.writeRoles(roles);
     }
 
     // ------------------------------------------------------------------ 在线名单
@@ -642,6 +681,7 @@ public class MultiplayerRoomView {
             // 房客：房主进世界 / 改权限后会重传环境清单，这里每 5 秒补拉一次，按钮才能及时变亮。
             RelayService.State st = RelayService.state();
             if (st != null && st.isGuest()) refreshGuestEnvMeta();
+            else if (st != null && st.isHost()) syncRoleFile();
         }, err -> {
             // 拉不到（发号服务关了 / 网络抖动）：保留上一次的名单，右栏不要突然清空
             polling = false;
@@ -837,6 +877,12 @@ public class MultiplayerRoomView {
         Label typeLabel = new Label(type);
         typeLabel.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
         VBox info = new VBox(2, nameLabel, typeLabel);
+        if (!isHost) {
+            boolean admin = isAdminRole(memberKey);
+            Label roleLabel = new Label(admin ? "管理员" : "游客");
+            roleLabel.setStyle("-fx-text-fill:" + (admin ? "#eca6d6" : DIM) + "; -fx-font-size:11px;");
+            info.getChildren().add(roleLabel);
+        }
         info.setAlignment(Pos.CENTER);
 
         StackPane card = new StackPane();

@@ -34,14 +34,25 @@ final class ReflectDiscovery {
         Method serverGetter;
         Class<?> gameTypeCls;
         Method publish;
+        Class<?> commandsCls;
+        Method commandsGetter;
+        Method sourceGetter;
+        Method perform;
 
         int nameCount;
         int candCount;
         String stage = "?";
+        String cmdStage = "?";
+        List<Class<?>> loaded = new ArrayList<>();
+        Instrumentation inst;
 
         boolean ok() {
             return publish != null && serverCls != null && gameTypeCls != null
                     && clientCls != null && clientGetter != null && serverGetter != null;
+        }
+
+        boolean hasCommands() {
+            return commandsGetter != null && sourceGetter != null && perform != null;
         }
 
         String describe() {
@@ -50,6 +61,8 @@ final class ReflectDiscovery {
                     + "(" + name(gameTypeCls) + ",Z,I)Z"
                     + " client=" + name(clientCls) + "#" + (clientGetter == null ? "-" : clientGetter.getName())
                     + " serverGetter=" + (serverGetter == null ? "-" : serverGetter.getName())
+                    + " cmd=" + (hasCommands() ? perform.getName() : "-")
+                    + "/" + cmdStage
                     + " cands=" + candCount;
         }
 
@@ -67,6 +80,7 @@ final class ReflectDiscovery {
      */
     static Plan build(Instrumentation inst) {
         Plan p = new Plan();
+        p.inst = inst;
         if (inst == null) {
             return p;
         }
@@ -85,6 +99,7 @@ final class ReflectDiscovery {
             }
         }
         p.candCount = cands.size();
+        p.loaded = cands;
 
         p.stage = "publish";
         findPublish(p, cands);
@@ -98,6 +113,8 @@ final class ReflectDiscovery {
         }
         p.stage = "serverGetter";
         findServerGetter(p);
+        p.stage = "commands";
+        findCommands(p);
         p.stage = p.ok() ? "ok" : "serverGetter";
         return p;
     }
@@ -180,5 +197,235 @@ final class ReflectDiscovery {
                 return;
             }
         }
+    }
+
+    /**
+     * 命令桥：{@code server.getCommands()} 返回的对象上必有一个 {@code (源, String)->int} 的方法
+     * （performCommand / performPrefixedCommand 都符合，任取一个即可）；源则是 server 上无参、
+     * 返回该方法第一个参数类型的方法（createCommandSourceStack）。全部按签名找，不认方法名，
+     * Fabric / Forge / NeoForge 的映射差异都不影响。
+     */
+    private static void findCommands(Plan p) {
+        int noarg = 0;
+        int perfHits = 0;
+        String diag = "";
+        for (Method m : methodsOf(p.serverCls)) {
+            if (m.getParameterCount() != 0 || Modifier.isStatic(m.getModifiers())) {
+                continue;
+            }
+            noarg++;
+            Class<?> r = m.getReturnType();
+            Method perform = null;
+            Class<?> srcGuess = null;
+            for (Method pm : methodsOf(r)) {
+                Class<?>[] ps = pm.getParameterTypes();
+                if (ps.length == 2 && (ps[0] == String.class || ps[1] == String.class)) {
+                    if (diag.length() < 700) {
+                        diag += " " + ps[0].getSimpleName() + "," + ps[1].getSimpleName()
+                                + "->" + pm.getReturnType().getSimpleName();
+                    }
+                }
+                if (ps.length != 2 || pm.getReturnType() != int.class
+                        || Modifier.isStatic(pm.getModifiers())) {
+                    continue;
+                }
+                Class<?> srcCls;
+                if (ps[1] == String.class) {
+                    srcCls = ps[0];
+                } else if (ps[0] == String.class) {
+                    srcCls = ps[1];
+                } else {
+                    continue;
+                }
+                if (srcCls == String.class || srcCls.isPrimitive()) {
+                    continue;
+                }
+                perform = pm;
+                srcGuess = srcCls;
+                break;
+            }
+            if (perform == null) {
+                continue;
+            }
+            perfHits++;
+            Class<?> srcCls = srcGuess;
+            Method source = null;
+            for (Method sm : methodsOf(p.serverCls)) {
+                if (sm.getParameterCount() != 0 || Modifier.isStatic(sm.getModifiers())) {
+                    continue;
+                }
+                Class<?> sr = sm.getReturnType();
+                if (sr == srcCls || srcCls.isAssignableFrom(sr)) {
+                    source = sm;
+                    break;
+                }
+            }
+            if (source == null) {
+                p.cmdStage = "noSource perf=" + perfHits + " src=" + srcCls.getName();
+                continue;
+            }
+            p.commandsCls = r;
+            p.commandsGetter = m;
+            p.sourceGetter = source;
+            p.perform = perform;
+            p.cmdStage = "ok";
+            return;
+        }
+        if (findCommandsGlobal(p)) {
+            p.cmdStage = "global ok";
+            return;
+        }
+        if (findPrefixedCommand(p)) {
+            p.cmdStage = "prefixed ok";
+            return;
+        }
+        p.cmdStage = "noarg=" + noarg + " perf=" + perfHits + (diag.isEmpty() ? "" : " |" + diag);
+    }
+
+    /**
+     * 兜底：服务器取 Commands 的入口不一定是无参 getter（有的映射把它放在字段里，或经调度器返回）。
+     * 先收集服务器全部无参返回值类型，再全局扫「一个 String 参数 + 另一个类型 + 返回 int」的方法，
+     * 只有另一个参数类型正好是服务器能产出的源类型、且服务器有方法返回该命令对象时才认。
+     */
+    /**
+     * 1.21.11 起原版把入口改成 {@code performPrefixedCommand(CommandSourceStack,String):void}，
+     * 不再有 (源, String)->int。这里按「类里有 CommandDispatcher 字段 / getter」认命令容器，
+     * 再找 (源, String)->void 的方法。
+     */
+    private static boolean findPrefixedCommand(Plan p) {
+        java.util.Set<Class<?>> rets = new java.util.HashSet<>();
+        for (Method m : methodsOf(p.serverCls)) {
+            if (m.getParameterCount() == 0 && !Modifier.isStatic(m.getModifiers())) {
+                rets.add(m.getReturnType());
+            }
+        }
+        Class<?>[] all = p.inst != null ? p.inst.getAllLoadedClasses()
+                : p.loaded.toArray(new Class<?>[0]);
+        if (all == null) return false;
+        for (Class<?> c : all) {
+            if (c == null || c.isArray() || c.isPrimitive()) continue;
+            if (!hasDispatcher(c)) continue;
+            for (Method pm : methodsOf(c)) {
+                Class<?>[] ps = pm.getParameterTypes();
+                if (ps.length != 2 || pm.getReturnType() != void.class
+                        || Modifier.isStatic(pm.getModifiers())) continue;
+                Class<?> src;
+                if (ps[1] == String.class) src = ps[0];
+                else if (ps[0] == String.class) src = ps[1];
+                else continue;
+                if (!rets.contains(src)) continue;
+                Method getter = findNoArgReturning(p.serverCls, c);
+                Method source = findNoArgReturning(p.serverCls, src);
+                if (getter == null || source == null) continue;
+                p.commandsCls = c;
+                p.commandsGetter = getter;
+                p.sourceGetter = source;
+                p.perform = pm;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasDispatcher(Class<?> c) {
+        try {
+            for (Field f : c.getDeclaredFields()) {
+                if ("com.mojang.brigadier.CommandDispatcher".equals(f.getType().getName())) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        for (Method m : methodsOf(c)) {
+            if (m.getParameterCount() == 0
+                    && "com.mojang.brigadier.CommandDispatcher".equals(m.getReturnType().getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Method findNoArgReturning(Class<?> owner, Class<?> want) {
+        for (Method m : methodsOf(owner)) {
+            if (m.getParameterCount() != 0 || Modifier.isStatic(m.getModifiers())) continue;
+            Class<?> r = m.getReturnType();
+            if (r == want || want.isAssignableFrom(r)) return m;
+        }
+        return null;
+    }
+
+    private static boolean findCommandsGlobal(Plan p) {
+        java.util.Set<Class<?>> rets = new java.util.HashSet<>();
+        for (Method m : methodsOf(p.serverCls)) {
+            if (m.getParameterCount() == 0 && !Modifier.isStatic(m.getModifiers())) {
+                rets.add(m.getReturnType());
+            }
+        }
+        Class<?>[] all = p.inst != null ? p.inst.getAllLoadedClasses()
+                : p.loaded.toArray(new Class<?>[0]);
+        if (all == null) return false;
+        for (Class<?> c : all) {
+            if (c == null || c.isArray() || c.isPrimitive()) continue;
+            String cn = c.getName();
+            if (cn.indexOf('.') >= 0 && !cn.startsWith("net.minecraft.")) continue;
+            for (Method pm : methodsOf(c)) {
+                Class<?>[] ps = pm.getParameterTypes();
+                if (ps.length != 2 || pm.getReturnType() != int.class
+                        || Modifier.isStatic(pm.getModifiers())) {
+                    continue;
+                }
+                Class<?> src;
+                if (ps[1] == String.class) src = ps[0];
+                else if (ps[0] == String.class) src = ps[1];
+                else continue;
+                if (!rets.contains(src)) continue;
+                Method getter = null;
+                for (Method sm : methodsOf(p.serverCls)) {
+                    if (sm.getParameterCount() != 0 || Modifier.isStatic(sm.getModifiers())) continue;
+                    Class<?> r = sm.getReturnType();
+                    if (r == c || c.isAssignableFrom(r)) {
+                        getter = sm;
+                        break;
+                    }
+                }
+                if (getter == null) continue;
+                Method source = null;
+                for (Method sm : methodsOf(p.serverCls)) {
+                    if (sm.getParameterCount() != 0 || Modifier.isStatic(sm.getModifiers())) continue;
+                    Class<?> r = sm.getReturnType();
+                    if (r == src || src.isAssignableFrom(r)) {
+                        source = sm;
+                        break;
+                    }
+                }
+                if (source == null) continue;
+                p.commandsCls = c;
+                p.commandsGetter = getter;
+                p.sourceGetter = source;
+                p.perform = pm;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 启动早期 Commands 类可能还没加载；世界起来后按需重扫一次。 */
+    static void refreshCommands(Plan p) {
+        if (p == null || p.serverCls == null) return;
+        findCommands(p);
+    }
+
+    private static List<Method> methodsOf(Class<?> c) {
+        List<Method> out = new ArrayList<>();
+        if (c == null) {
+            return out;
+        }
+        for (Class<?> k = c; k != null && k != Object.class; k = k.getSuperclass()) {
+            try {
+                for (Method m : k.getDeclaredMethods()) {
+                    out.add(m);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
     }
 }

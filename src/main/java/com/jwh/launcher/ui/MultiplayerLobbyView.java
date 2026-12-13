@@ -601,7 +601,8 @@ public class MultiplayerLobbyView {
                     + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-width:1; -fx-padding:5 9; -fx-cursor:hand;");
         }
         ToggleButton cheats = new ToggleButton("允许作弊");
-        styleVisToggle(cheats, false);
+        cheats.setSelected(true);
+        styleVisToggle(cheats, true);
         Runnable paintMode = () -> {
             styleVisToggle(survival, survival.isSelected());
             styleVisToggle(creative, creative.isSelected());
