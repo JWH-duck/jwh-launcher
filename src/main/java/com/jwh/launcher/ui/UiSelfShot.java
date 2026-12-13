@@ -59,6 +59,10 @@ public final class UiSelfShot {
             runCards(app, stage, out);
             return;
         }
+        if ("lobbymock".equalsIgnoreCase(scene)) {
+            runLobbyMock(app, stage, out);
+            return;
+        }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
         after(1200, () -> {
             try {
@@ -127,6 +131,87 @@ public final class UiSelfShot {
                 });
             });
         });
+    }
+
+    /**
+     * 联机大厅排版核对：停掉 5 秒轮询后塞入几间假房间，依次截「有房间 / 创建面板 / 空态」三张。
+     * 只用反射调用现成的 renderRooms / showCreatePanel，不改业务逻辑。
+     */
+    private static void runLobbyMock(Object app, Stage stage, File out) {
+        after(1200, () -> {
+            try {
+                app.getClass().getMethod("showMultiplayerLobby").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开联机大厅失败: " + t);
+            }
+            after(2400, () -> {
+                Object view = field(app, "multiplayerLobbyView");
+                if (view == null) {
+                    System.err.println("[uishot] multiplayerLobbyView 为空");
+                    Platform.exit();
+                    return;
+                }
+                try {
+                    view.getClass().getMethod("stop").invoke(view);
+                    java.lang.reflect.Method render = view.getClass()
+                            .getDeclaredMethod("renderRooms", java.util.List.class);
+                    render.setAccessible(true);
+                    java.util.List<Object> rooms = new java.util.ArrayList<>();
+                    rooms.add(mockRoom("318204", "duck", "public", 25631, "暮色森林生存"));
+                    rooms.add(mockRoom("560117", "Aqua", "password", 25591, "红石实验场 · 周末联机"));
+                    rooms.add(mockRoom("907741", "小北", "public", 0, "新手生存服"));
+                    rooms.add(mockRoom("465230", "NineTails", "password", 0,
+                            "九尾狐护航内部测试房间（超长名字用来验证省略号显示是否截断）"));
+                    rooms.add(mockRoom("120933", "ZBW", "public", 25723, "创造建筑服"));
+                    render.invoke(view, rooms);
+                    Object finalView = view;
+                    Object finalRender = render;
+                    after(600, () -> {
+                        snap(stage, new File(out, "40-lobby.png"));
+                        try {
+                            java.lang.reflect.Method m = view.getClass()
+                                    .getDeclaredMethod("showCreatePanel", boolean.class);
+                            m.setAccessible(true);
+                            m.invoke(view, true);
+                        } catch (Throwable t) {
+                            System.err.println("[uishot] 展开创建面板失败: " + t);
+                        }
+                        after(700, () -> {
+                            snapDialog(stage, new File(out, "41-create.png"));
+                            togglePasswordInDialog(stage);
+                            after(450, () -> {
+                                snapDialog(stage, new File(out, "43-create-pwd.png"));
+                                try {
+                                    java.lang.reflect.Method cm = view.getClass()
+                                            .getDeclaredMethod("showCreatePanel", boolean.class);
+                                    cm.setAccessible(true);
+                                    cm.invoke(view, false);
+                                    ((java.lang.reflect.Method) finalRender).invoke(finalView, java.util.List.of());
+                                } catch (Throwable t) {
+                                    System.err.println("[uishot] 渲染空态失败: " + t);
+                                }
+                                after(600, () -> {
+                                    snap(stage, new File(out, "42-empty.png"));
+                                    System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                                    after(400, Platform::exit);
+                                });
+                            });
+                        });
+                    });
+                } catch (Throwable t) {
+                    System.err.println("[uishot] 塞入假房间失败: " + t);
+                    Platform.exit();
+                }
+            });
+        });
+    }
+
+    /** 反射造一条 RoomInfo（构造器是包内可见）。 */
+    private static Object mockRoom(String shortCode, String player, String vis, int port, String title) throws Exception {
+        java.lang.reflect.Constructor<?> c = com.jwh.launcher.net.RoomCodeService.RoomInfo.class
+                .getDeclaredConstructor(String.class, String.class, String.class, int.class, long.class, String.class);
+        c.setAccessible(true);
+        return c.newInstance(shortCode, player, vis, port, System.currentTimeMillis() + 600000L, title);
     }
 
     /** 展开左侧导航，验证内容区随导航宽度右推（Q21），并把左 padding 与说明规整结果写文件。 */
@@ -457,6 +542,31 @@ public final class UiSelfShot {
     }
 
     /** 把整个 Scene 画成 PNG。 */
+    /** 把建房弹窗切到「密码房」，用于检查密码行展开后的排版。 */
+    private static void togglePasswordInDialog(Stage main) {
+        for (javafx.stage.Window w : javafx.stage.Window.getWindows()) {
+            if (w instanceof Stage s && s != main && s.isShowing() && s.getScene() != null) {
+                for (javafx.scene.Node n : s.getScene().getRoot().lookupAll(".toggle-button")) {
+                    if (n instanceof javafx.scene.control.ToggleButton tb && "密码房".equals(tb.getText())) {
+                        tb.fire();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /** 弹窗是独立透明 Stage，主窗口 snap 拍不到；这里找当前显示的非主窗口单独截，保留透明边。 */
+    private static void snapDialog(Stage main, File file) {
+        for (javafx.stage.Window w : javafx.stage.Window.getWindows()) {
+            if (w instanceof Stage s && s != main && s.isShowing() && s.getScene() != null) {
+                snap(s, file);
+                return;
+            }
+        }
+        System.err.println("[uishot] 没找到弹窗，跳过 " + file.getName());
+    }
+
     private static void snap(Stage stage, File file) {
         try {
             Scene scene = stage.getScene();

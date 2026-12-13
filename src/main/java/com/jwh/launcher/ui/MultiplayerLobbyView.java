@@ -12,6 +12,7 @@ import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
+import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
@@ -24,7 +25,11 @@ import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.stage.Modality;
+import javafx.stage.Stage;
+import javafx.stage.StageStyle;
 import javafx.util.Duration;
 
 import java.util.List;
@@ -44,19 +49,18 @@ public class MultiplayerLobbyView {
     private final HomeView home;
 
     private final VBox root;
-    private GridPane grid;
+    /** 房间列表：两间一行，宽度跟着窗口走。 */
+    private GridPane roomsGrid;
     private Label stateLabel;
+    private Label countLabel;
+    /** 房主 / 房客从房间里回到大厅时的快捷返回条。 */
+    private HBox myRoomBar;
+    private Label myRoomLabel;
     private TextField searchField;
     private Timeline poller;
 
-    // ---- 创建房间面板 ----
-    private VBox createPanel;
-    private ToggleButton visPublic;
-    private ToggleButton visPassword;
-    private TextField pwdField;
-    /** 房间名称：大厅列表上给人看的那行字，默认取房主最近进的存档名，建房前可改。 */
-    private TextField titleField;
-    private Label createHint;
+    /** 建房弹窗：小型居中圆角卡，同一时间只开一个。 */
+    private javafx.stage.Stage createStage;
     /** 一个可用实例都没有时的一行提示：大厅照常能看，但开世界 / 启动游戏要先去装版本。 */
     private Label noVerHint;
 
@@ -109,6 +113,7 @@ public class MultiplayerLobbyView {
         waitingShort = null;
         syncConfig();
         updateNoVerHint();
+        updateMyRoomBar();
         loadRooms(false);
     }
 
@@ -175,24 +180,27 @@ public class MultiplayerLobbyView {
     // ------------------------------------------------------------------ 装配
 
     private void build() {
-        root.setPadding(new Insets(16, 20, 16, 20));
+        root.setSpacing(14);
+        root.setPadding(new Insets(18, 22, 16, 22));
         root.setFillWidth(true);
         root.setMinSize(0, 0);
 
-        // ---- 标题行 ----
+        // ---- 标题行：页名 + 一句说明，右侧刷新 / 创建房间 ----
         Button backBtn = new Button("‹ 返回");
         backBtn.setStyle("-fx-background-color:transparent; -fx-text-fill:" + DIM
                 + "; -fx-border-width:0; -fx-font-size:13px; -fx-cursor:hand; -fx-padding:2 4;");
         backBtn.setOnAction(e -> app.showHome());
 
         Label title = new Label("联机大厅");
-        title.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:15px; -fx-font-weight:bold;");
+        title.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:18px; -fx-font-weight:bold;");
+        VBox titleBox = new VBox(title);
+        titleBox.setAlignment(Pos.CENTER_LEFT);
 
         Region titleSpacer = new Region();
         HBox.setHgrow(titleSpacer, Priority.ALWAYS);
 
         refreshBtn = new Button("刷新");
-        styleGhost(refreshBtn);
+        styleGhostSm(refreshBtn);
         refreshBtn.setOnAction(e -> {
             refreshBtn.setText("刷新中…");
             refreshBtn.setDisable(true);
@@ -203,18 +211,42 @@ public class MultiplayerLobbyView {
         stylePrimary(createBtn);
         createBtn.setOnAction(e -> toggleCreatePanel());
 
-        HBox titleRow = new HBox(12, backBtn, title, titleSpacer, refreshBtn, createBtn);
+        HBox titleRow = new HBox(14, backBtn, titleBox, titleSpacer, refreshBtn, createBtn);
         titleRow.setAlignment(Pos.CENTER_LEFT);
 
-        // ---- 搜索行 ----
+        // ---- 自己还在房间里时的快捷返回条（只有房主 / 房客回到大厅才出现）----
+        Label myDot = new Label("●");
+        myDot.setStyle("-fx-text-fill:" + GREEN + "; -fx-font-size:10px;");
+        myRoomLabel = new Label("");
+        myRoomLabel.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:12px;");
+        Region mySpacer = new Region();
+        HBox.setHgrow(mySpacer, Priority.ALWAYS);
+        Button myBtn = new Button("返回房间");
+        styleGhostSm(myBtn);
+        myBtn.setOnAction(e -> app.showMultiplayerRoom());
+        myRoomBar = new HBox(10, myDot, myRoomLabel, mySpacer, myBtn);
+        myRoomBar.setAlignment(Pos.CENTER_LEFT);
+        myRoomBar.setPadding(new Insets(8, 12, 8, 12));
+        myRoomBar.setStyle("-fx-background-color:rgba(126,203,138,0.09); -fx-background-radius:12;"
+                + "-fx-border-radius:12; -fx-border-color:rgba(126,203,138,0.30);");
+        myRoomBar.setVisible(false);
+        myRoomBar.setManaged(false);
+
+        // ---- 房号直连卡片：输入框与「进入」装在同一个圆角容器里 ----
+        Label hash = new Label("#");
+        hash.setMinSize(30, 30);
+        hash.setPrefSize(30, 30);
+        hash.setMaxSize(30, 30);
+        hash.setAlignment(Pos.CENTER);
+        hash.setStyle("-fx-text-fill:" + PINK + "; -fx-font-size:15px; -fx-font-weight:bold;"
+                + "-fx-background-color:rgba(236,166,214,0.14); -fx-background-radius:9;");
+
         searchField = new TextField();
-        searchField.setPromptText("输入 6 位房间号或完整码，回车进入（房主把房号给你，即视为免密直进）");
-        searchField.setPrefHeight(40);
+        searchField.setPromptText("输入 6 位房号，或粘贴完整房间码");
+        searchField.setPrefHeight(34);
         HBox.setHgrow(searchField, Priority.ALWAYS);
-        searchField.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + TITLE + ";"
-                + "-fx-prompt-text-fill:#9a86a0; -fx-background-radius:12;"
-                + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-radius:12;"
-                + "-fx-padding:9 12; -fx-font-size:13px;");
+        searchField.setStyle("-fx-background-color:transparent; -fx-text-fill:" + TITLE + ";"
+                + "-fx-prompt-text-fill:#9a86a0; -fx-border-width:0; -fx-padding:4 2; -fx-font-size:13px;");
         searchField.setTextFormatter(new TextFormatter<String>(ch -> {
             if (!ch.isContentChange()) return ch;
             String n = Terracotta.normalizeRoom(ch.getControlNewText());
@@ -226,17 +258,20 @@ public class MultiplayerLobbyView {
         searchField.textProperty().addListener((o, a, b) -> hintRoomLength(b));
 
         Button searchBtn = new Button("进入");
-        stylePrimary(searchBtn);
+        stylePrimarySm(searchBtn);
         searchBtn.setOnAction(e -> searchGo());
 
-        HBox searchRow = new HBox(10, searchField, searchBtn);
-        searchRow.setAlignment(Pos.CENTER_LEFT);
+        HBox joinCard = new HBox(10, hash, searchField, searchBtn);
+        joinCard.setAlignment(Pos.CENTER_LEFT);
+        joinCard.setPadding(new Insets(9, 9, 9, 10));
+        joinCard.setStyle("-fx-background-color:" + CARD_BG + "; -fx-background-radius:14;"
+                + "-fx-border-radius:14; -fx-border-color:" + CARD_BORDER + ";");
 
         // ---- 状态行 ----
         stateLabel = new Label("");
         stateLabel.setWrapText(true);
         stateLabel.setMinWidth(0);
-        stateLabel.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+        stateLabel.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11.5px;");
 
         // ---- 无实例提示（默认隐藏，只有真没有可启动实例时才占一行）----
         noVerHint = new Label(HINT_NONE);
@@ -246,25 +281,37 @@ public class MultiplayerLobbyView {
         noVerHint.setManaged(false);
         noVerHint.setStyle("-fx-text-fill:#e0b46a; -fx-font-size:11px;");
 
-        // ---- 创建面板（默认收起） ----
-        createPanel = buildCreatePanel();
-        createPanel.setVisible(false);
-        createPanel.setManaged(false);
+        // ---- 列表标题行：房间数 + 自动刷新说明 ----
+        Label listTitle = new Label("房间列表");
+        listTitle.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:12.5px; -fx-font-weight:bold;");
+        countLabel = new Label("");
+        countLabel.setStyle("-fx-text-fill:" + PINK + "; -fx-font-size:10.5px;"
+                + "-fx-background-color:rgba(236,166,214,0.10); -fx-background-radius:8; -fx-padding:2 9;");
+        Region listSpacer = new Region();
+        HBox.setHgrow(listSpacer, Priority.ALWAYS);
+        Label autoTip = new Label("每 5 秒自动刷新");
+        autoTip.setStyle("-fx-text-fill:#8d7a95; -fx-font-size:10px;");
+        HBox listHead = new HBox(8, listTitle, countLabel, listSpacer, autoTip);
+        listHead.setAlignment(Pos.CENTER_LEFT);
+        listHead.setPadding(new Insets(0, 2, 0, 2));
 
-        // ---- 房间网格 ----
-        grid = new GridPane();
-        grid.setHgap(14);
-        grid.setVgap(14);
-        grid.setAlignment(Pos.TOP_LEFT);
-        for (int i = 0; i < 2; i++) {
-            ColumnConstraints cc = new ColumnConstraints();
-            cc.setPercentWidth(50);
-            cc.setHgrow(Priority.ALWAYS);
-            cc.setFillWidth(true);
-            grid.getColumnConstraints().add(cc);
-        }
+        // ---- 房间列表：两间一行，列宽各占一半 ----
+        roomsGrid = new GridPane();
+        roomsGrid.setHgap(10);
+        roomsGrid.setVgap(10);
+        roomsGrid.setMinSize(0, 0);
+        roomsGrid.setPadding(new Insets(0, 2, 2, 0));
+        ColumnConstraints colLeft = new ColumnConstraints();
+        colLeft.setPercentWidth(50);
+        colLeft.setHgrow(Priority.ALWAYS);
+        colLeft.setFillWidth(true);
+        ColumnConstraints colRight = new ColumnConstraints();
+        colRight.setPercentWidth(50);
+        colRight.setHgrow(Priority.ALWAYS);
+        colRight.setFillWidth(true);
+        roomsGrid.getColumnConstraints().addAll(colLeft, colRight);
 
-        ScrollPane scroll = new ScrollPane(grid);
+        ScrollPane scroll = new ScrollPane(roomsGrid);
         scroll.setFitToWidth(true);
         scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
@@ -272,114 +319,278 @@ public class MultiplayerLobbyView {
         scroll.getStyleClass().add("jwh-lobby-scroll");
         VBox.setVgrow(scroll, Priority.ALWAYS);
 
-        root.getChildren().addAll(titleRow, createPanel, searchRow, noVerHint, stateLabel, scroll);
+        root.getChildren().addAll(titleRow, myRoomBar, joinCard, noVerHint, stateLabel, listHead, scroll);
+        updateMyRoomBar();
     }
+    /** 建房弹窗：标题区 / 表单区 / 按钮区分三段，500 宽居中浮在主窗口上。 */
+    private void showCreateRoomDialog() {
+        if (createStage != null && createStage.isShowing()) {
+            createStage.toFront();
+            return;
+        }
+        syncConfig();
 
-    /** 顶部内联创建面板：房间类型（公开 / 密码）+ 4 位密码 + 创建。 */
-    private VBox buildCreatePanel() {
-        Label head = new Label("创建房间");
-        head.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:14px; -fx-font-weight:bold;");
+        Label badge = new Label("＋");
+        badge.setMinSize(30, 30);
+        badge.setPrefSize(30, 30);
+        badge.setMaxSize(30, 30);
+        badge.setAlignment(Pos.CENTER);
+        badge.setStyle("-fx-text-fill:" + PINK + "; -fx-font-size:15px; -fx-font-weight:bold;"
+                + "-fx-background-color:rgba(236,166,214,0.14); -fx-background-radius:9;");
 
-        Label desc = new Label("公开房会出现在联机大厅，所有人点卡片就能进；密码房也在大厅显示，"
-                + "点卡片加入要输 4 位入房密码——把房号直接发给朋友，对方在搜索框输入就能免密进来。");
-        desc.setWrapText(true);
-        desc.setMinWidth(0);
-        desc.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+        Label dlgTitle = new Label("创建房间");
+        dlgTitle.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:16px; -fx-font-weight:bold;");
+        VBox headText = new VBox(dlgTitle);
+        headText.setAlignment(Pos.CENTER_LEFT);
 
-        ToggleGroup g = new ToggleGroup();
-        visPublic = new ToggleButton("公开房");
-        visPassword = new ToggleButton("密码房");
-        visPublic.setToggleGroup(g);
-        visPassword.setToggleGroup(g);
-        visPublic.setSelected(true);
-        styleVisToggle(visPublic, true);
-        styleVisToggle(visPassword, false);
-        g.selectedToggleProperty().addListener((o, a, b) -> {
-            boolean pwdMode = b == visPassword;
-            if (b == null) {
-                visPublic.setSelected(true);
-                return;
-            }
-            styleVisToggle(visPublic, visPublic.isSelected());
-            styleVisToggle(visPassword, visPassword.isSelected());
-            pwdField.setVisible(pwdMode);
-            pwdField.setManaged(pwdMode);
-            if (pwdMode) Platform.runLater(pwdField::requestFocus);
-        });
+        Region headSpacer = new Region();
+        HBox.setHgrow(headSpacer, Priority.ALWAYS);
+        Button closeBtn = new Button("✕");
+        String closeStyle = "-fx-background-color:transparent; -fx-text-fill:" + DIM
+                + "; -fx-font-size:13px; -fx-border-width:0; -fx-padding:2 4; -fx-cursor:hand;";
+        String closeHover = "-fx-background-color:transparent; -fx-text-fill:" + PINK
+                + "; -fx-font-size:13px; -fx-border-width:0; -fx-padding:2 4; -fx-cursor:hand;";
+        closeBtn.setStyle(closeStyle);
+        closeBtn.setOnMouseEntered(e -> closeBtn.setStyle(closeHover));
+        closeBtn.setOnMouseExited(e -> closeBtn.setStyle(closeStyle));
+        HBox header = new HBox(11, badge, headText, headSpacer, closeBtn);
+        header.setAlignment(Pos.CENTER_LEFT);
+        header.setPadding(new Insets(18, 20, 14, 20));
 
-        pwdField = new TextField();
-        pwdField.setPromptText("4 位数字密码");
-        pwdField.setPrefWidth(140);
-        pwdField.setMaxWidth(140);
-        pwdField.setVisible(false);
-        pwdField.setManaged(false);
-        pwdField.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + TITLE + ";"
-                + "-fx-prompt-text-fill:#9a86a0; -fx-background-radius:10;"
-                + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-radius:10;"
-                + "-fx-padding:8 10; -fx-font-size:13px;");
-        pwdField.setTextFormatter(new TextFormatter<String>(ch -> {
-            if (!ch.isContentChange()) return ch;
-            return ch.getControlNewText().matches("\\d{0,4}") ? ch : null;
-        }));
-
-        createHint = new Label();
-        createHint.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+        Region lineTop = new Region();
+        lineTop.setMinHeight(1);
+        lineTop.setPrefHeight(1);
+        lineTop.setMaxWidth(Double.MAX_VALUE);
+        lineTop.setStyle("-fx-background-color:rgba(236,166,214,0.13);");
 
         Label nameTip = new Label("房间名称");
+        nameTip.setMinWidth(64);
         nameTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
 
-        titleField = new TextField();
+        TextField titleField = new TextField();
+        titleField.setPrefHeight(36);
         titleField.setPromptText("默认用你进的存档名");
-        titleField.setPrefWidth(300);
-        titleField.setMaxWidth(300);
+        HBox.setHgrow(titleField, Priority.ALWAYS);
         titleField.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + TITLE + ";"
-                + "-fx-prompt-text-fill:#9a86a0; -fx-background-radius:10;"
-                + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-radius:10;"
-                + "-fx-padding:8 10; -fx-font-size:13px;");
+                + "-fx-prompt-text-fill:#9a86a0; -fx-background-radius:9; -fx-border-radius:9;"
+                + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-width:1; -fx-padding:6 10; -fx-font-size:13px;");
         titleField.setTextFormatter(new TextFormatter<String>(ch ->
-                !ch.isContentChange() || ch.getControlNewText().length() <= 24 ? ch : null));
+                ch.isContentChange() && ch.getControlNewText().length() > 24 ? null : ch));
+        String defTitle = defaultRoomTitle();
+        titleField.setText(defTitle);
 
-        Label nameHint = new Label("大厅只显示这个名字，房间号要进房后才看得到");
-        nameHint.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+        Label typeTip = new Label("房型");
+        typeTip.setMinWidth(64);
+        typeTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
 
-        HBox nameRow = new HBox(10, nameTip, titleField, nameHint);
+        ToggleGroup group = new ToggleGroup();
+        ToggleButton visPublic = new ToggleButton("公开房");
+        ToggleButton visPassword = new ToggleButton("密码房");
+        visPublic.setToggleGroup(group);
+        visPassword.setToggleGroup(group);
+        visPublic.setSelected(true);
+        visPublic.setMinWidth(108);
+        visPublic.setPrefWidth(108);
+        visPublic.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(visPublic, Priority.ALWAYS);
+        visPassword.setMinWidth(108);
+        visPassword.setPrefWidth(108);
+        visPassword.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(visPassword, Priority.ALWAYS);
+        styleVisToggle(visPublic, true);
+        styleVisToggle(visPassword, false);
+
+        Label pwdTip = new Label("入房密码");
+        pwdTip.setMinWidth(64);
+        pwdTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+
+        TextField pwdField = new TextField();
+        pwdField.setPromptText("4 位数字");
+        pwdField.setPrefWidth(130);
+        pwdField.setPrefHeight(34);
+        pwdField.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + TITLE + ";"
+                + "-fx-prompt-text-fill:#9a86a0; -fx-background-radius:8; -fx-border-radius:8;"
+                + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-width:1; -fx-padding:5 9; -fx-font-size:12px;");
+        pwdField.setTextFormatter(new TextFormatter<String>(ch -> {
+            if (!ch.isContentChange()) return ch;
+            String t = ch.getControlNewText();
+            return t.matches("\\d{0,4}") ? ch : null;
+        }));
+        HBox pwdRow = new HBox(12, pwdTip, pwdField);
+        pwdRow.setAlignment(Pos.CENTER_LEFT);
+        pwdRow.setVisible(false);
+        pwdRow.setManaged(false);
+
+        group.selectedToggleProperty().addListener((o, a, b) -> {
+            styleVisToggle(visPublic, visPublic.isSelected());
+            styleVisToggle(visPassword, visPassword.isSelected());
+            boolean pwdMode = visPassword.isSelected();
+            pwdRow.setVisible(pwdMode);
+            pwdRow.setManaged(pwdMode);
+            Platform.runLater(() -> {
+                Stage s = createStage;
+                if (s != null && s.isShowing()) {
+                    s.sizeToScene();
+                    centerOnOwner(s, root.getScene() == null ? null : root.getScene().getWindow());
+                }
+            });
+        });
+
+        Label hint = new Label("");
+        hint.setWrapText(true);
+        hint.setMinWidth(0);
+        hint.setMaxWidth(460);
+        hint.setStyle("-fx-text-fill:#e07a8a; -fx-font-size:11px;");
+        hint.setVisible(false);
+        hint.setManaged(false);
+        hint.textProperty().addListener((o, a, b) -> {
+            boolean show = b != null && !b.isBlank();
+            hint.setVisible(show);
+            hint.setManaged(show);
+        });
+
+        HBox nameRow = new HBox(12, nameTip, titleField);
         nameRow.setAlignment(Pos.CENTER_LEFT);
+        HBox typeRow = new HBox(10, typeTip, visPublic, visPassword);
+        typeRow.setAlignment(Pos.CENTER_LEFT);
 
-        Button confirm = new Button("创建并进入");
-        stylePrimary(confirm);
-        confirm.setOnAction(e -> createRoom());
+        VBox body = new VBox(12, nameRow, typeRow, pwdRow, hint);
+        body.setPadding(new Insets(15, 20, 15, 20));
+        body.setMinWidth(0);
 
-        Button cancel = new Button("取消");
-        styleGhost(cancel);
-        cancel.setOnAction(e -> showCreatePanel(false));
+        Region lineBottom = new Region();
+        lineBottom.setMinHeight(1);
+        lineBottom.setPrefHeight(1);
+        lineBottom.setMaxWidth(Double.MAX_VALUE);
+        lineBottom.setStyle("-fx-background-color:rgba(236,166,214,0.13);");
 
-        Region sp = new Region();
-        HBox.setHgrow(sp, Priority.ALWAYS);
+        Button cancelBtn = new Button("取消");
+        styleGhostSm(cancelBtn);
+        Button confirmBtn = new Button("创建并进入");
+        stylePrimary(confirmBtn);
+        confirmBtn.setMinWidth(122);
+        Region btnSpacer = new Region();
+        HBox.setHgrow(btnSpacer, Priority.ALWAYS);
+        HBox footer = new HBox(10, btnSpacer, cancelBtn, confirmBtn);
+        footer.setAlignment(Pos.CENTER_RIGHT);
+        footer.setPadding(new Insets(13, 20, 16, 20));
 
-        HBox types = new HBox(10, visPublic, visPassword, pwdField, sp, cancel, confirm);
-        types.setAlignment(Pos.CENTER_LEFT);
+        VBox card = new VBox(header, lineTop, body, lineBottom, footer);
+        card.setPrefWidth(500);
+        card.setMinWidth(500);
+        card.setMaxWidth(500);
+        card.setStyle("-fx-background-color:" + PANEL_BG + "; -fx-background-radius:18;"
+                + "-fx-border-radius:18; -fx-border-color:rgba(236,166,214,0.22); -fx-border-width:1;"
+                + "-fx-effect:dropshadow(gaussian, rgba(0,0,0,0.55), 24, 0.25, 0, 8);");
 
-        VBox panel = new VBox(10, head, desc, nameRow, types, createHint);
-        panel.setPadding(new Insets(16));
-        panel.setStyle("-fx-background-color:" + CARD_BG + "; -fx-background-radius:16;"
-                + "-fx-border-radius:16; -fx-border-color:" + CARD_BORDER + ";");
-        return panel;
+        StackPane holder = new StackPane(card);
+        holder.setPadding(new Insets(18));
+        holder.setStyle("-fx-background-color:transparent;");
+
+        Stage st = new Stage(StageStyle.TRANSPARENT);
+        Scene scene = new Scene(holder);
+        scene.setFill(javafx.scene.paint.Color.TRANSPARENT);
+        Ui.applyStylesheet(scene);
+        st.setScene(scene);
+        st.setResizable(false);
+        st.initModality(Modality.WINDOW_MODAL);
+        javafx.stage.Window owner = root.getScene() == null ? null : root.getScene().getWindow();
+        if (owner != null) st.initOwner(owner);
+        st.setOnShown(e -> {
+            centerOnOwner(st, owner);
+            Platform.runLater(() -> {
+                titleField.requestFocus();
+                titleField.positionCaret(titleField.getText().length());
+                titleField.deselect();
+            });
+        });
+        scene.setOnKeyPressed(e -> {
+            if (e.getCode() == javafx.scene.input.KeyCode.ESCAPE) st.close();
+        });
+
+        closeBtn.setOnAction(e -> st.close());
+        cancelBtn.setOnAction(e -> st.close());
+
+        confirmBtn.setOnAction(e -> {
+            InstanceState stt = instanceState();
+            if (stt != InstanceState.OK) {
+                setCreateHint(hint, stt == InstanceState.NONE
+                        ? "你还没有安装游戏版本，建了房也开不了世界。先在左侧「下载版本 / 加载器」装一个版本。"
+                        : "当前选中的实例已经不存在了，建房要用它开局域网。先回主页左侧选一个已安装的版本，再回来创建房间。", true);
+                return;
+            }
+            boolean pwdMode = visPassword.isSelected();
+            String pwd = pwdField.getText() == null ? "" : pwdField.getText().trim();
+            if (pwdMode && !pwd.matches("\\d{4}")) {
+                setCreateHint(hint, "密码房需要设置 4 位数字入房密码。", true);
+                return;
+            }
+            String title = titleField.getText() == null ? "" : titleField.getText().trim();
+            if (title.isEmpty()) title = defTitle;
+            String visibility = pwdMode ? "password" : "public";
+            String roomTitle = title;
+
+            setCreateHint(hint, "正在创建房间…", false);
+            confirmBtn.setDisable(true);
+            cancelBtn.setDisable(true);
+            closeBtn.setDisable(true);
+            titleField.setDisable(true);
+            visPublic.setDisable(true);
+            visPassword.setDisable(true);
+            pwdField.setDisable(true);
+
+            startCreate(roomTitle, visibility, pwdMode ? pwd : "", () -> {
+                st.close();
+                app.showMultiplayerRoom();
+            }, msg -> {
+                confirmBtn.setDisable(false);
+                cancelBtn.setDisable(false);
+                closeBtn.setDisable(false);
+                titleField.setDisable(false);
+                visPublic.setDisable(false);
+                visPassword.setDisable(false);
+                pwdField.setDisable(false);
+                setCreateHint(hint, "创建失败：" + msg, true);
+            });
+        });
+
+        st.setOnHidden(e -> {
+            if (createStage == st) createStage = null;
+        });
+        createStage = st;
+        st.show();
+    }
+
+    /** 弹窗底部提示：错误红字 / 进度灰字，空文本自动收起不占高度。 */
+    private void setCreateHint(Label hint, String text, boolean error) {
+        hint.setStyle("-fx-text-fill:" + (error ? "#e07a8a" : DIM) + "; -fx-font-size:11px;");
+        hint.setText(text);
+    }
+
+    /** 把弹窗摆到主窗口正中（按当前尺寸算，切房型后会重新调用）。 */
+    private static void centerOnOwner(Stage st, javafx.stage.Window owner) {
+        if (owner == null) return;
+        st.setX(owner.getX() + (owner.getWidth() - st.getWidth()) / 2);
+        st.setY(owner.getY() + (owner.getHeight() - st.getHeight()) / 2);
+    }
+
+    private void closeCreateDialog() {
+        if (createStage != null) {
+            Stage s = createStage;
+            createStage = null;
+            s.close();
+        }
     }
 
     private void toggleCreatePanel() {
-        showCreatePanel(!createPanel.isVisible());
+        showCreateRoomDialog();
     }
 
     private void showCreatePanel(boolean show) {
-        createPanel.setVisible(show);
-        createPanel.setManaged(show);
         if (show) {
-            createHint.setText("");
-            syncConfig();
-            if (titleField.getText() == null || titleField.getText().isBlank()) {
-                titleField.setText(defaultRoomTitle());
-            }
-            Platform.runLater(pwdField::requestFocus);
+            showCreateRoomDialog();
+        } else {
+            closeCreateDialog();
         }
     }
 
@@ -398,7 +609,10 @@ public class MultiplayerLobbyView {
             return;
         }
         loading = true;
-        if (!silent) setState("正在获取房间列表…");
+        if (!silent) {
+            setState("正在获取房间列表…");
+            if (countLabel != null) countLabel.setText("获取中…");
+        }
         Ui.async2(() -> {
             if (!RoomCodeService.configured()) {
                 throw new java.io.IOException("这台启动器没有配发号服务（设置 → 联机房间号），联机大厅暂时不可用。");
@@ -443,9 +657,8 @@ public class MultiplayerLobbyView {
             setState("6 位房号还差 " + (6 - len) + " 位（也可以粘贴 16 位完整码）。");
         }
     }
-
     private void renderRooms(List<RoomCodeService.RoomInfo> rooms) {
-        grid.getChildren().clear();
+        roomsGrid.getChildren().clear();
 
         // 等待中的房间一就绪就自动进去：房客点一次卡片就该等着，不该反复手点「刷新」。
         if (waitingShort != null && rooms != null) {
@@ -459,24 +672,16 @@ public class MultiplayerLobbyView {
         }
 
         if (rooms == null || rooms.isEmpty()) {
-            VBox empty = new VBox(8);
-            empty.setAlignment(Pos.CENTER);
-            empty.setPadding(new Insets(48, 20, 48, 20));
-            empty.setStyle("-fx-background-color:" + PANEL_BG + "; -fx-background-radius:16;"
-                    + "-fx-border-radius:16; -fx-border-color:" + PANEL_BORDER + ";");
-            Label t = new Label("大厅里还没有房间");
-            t.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:15px; -fx-font-weight:bold;");
-            Label s = new Label("点右上角「＋ 创建房间」，开一间公开房或密码房，好友就会在这里看到。");
-            s.setWrapText(true);
-            s.setMinWidth(0);
-            s.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
-            empty.getChildren().addAll(t, s);
-            grid.add(empty, 0, 0, 2, 1);
+            VBox empty = emptyState();
+            GridPane.setHgrow(empty, Priority.ALWAYS);
+            GridPane.setFillWidth(empty, true);
+            roomsGrid.add(empty, 0, 0, 2, 1);
+            if (countLabel != null) countLabel.setText("暂无房间");
             if (waitingShort != null) {
                 waitingShort = null;
                 setState("你正在等的房间已经从大厅消失，可能房主把房间关了。");
             } else {
-                setState("共 0 个房间");
+                setState("");
             }
             return;
         }
@@ -484,7 +689,10 @@ public class MultiplayerLobbyView {
         for (int i = 0; i < rooms.size(); i++) {
             RoomCodeService.RoomInfo r = rooms.get(i);
             if (r.ready()) ready++;
-            grid.add(roomCard(r), i % 2, i / 2);
+            roomsGrid.add(roomCard(r), i % 2, i / 2);
+        }
+        if (countLabel != null) {
+            countLabel.setText("共 " + rooms.size() + " 间 · " + ready + " 间可进");
         }
         if (waitingShort != null) {
             long sec = Math.max(0L, (System.currentTimeMillis() - waitingSince) / 1000L);
@@ -498,8 +706,29 @@ public class MultiplayerLobbyView {
             }
             return;
         }
-        setState("共 " + rooms.size() + " 个房间，其中 " + ready + " 个已就绪可加入");
+        setState("");
     }
+
+    /** 空列表占位：收成一张能直接点「创建一间」的小卡片，不再铺半屏高的空面板。 */
+    private VBox emptyState() {
+        Label t = new Label("还没有人开房");
+        t.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:14px; -fx-font-weight:bold;");
+        Label s = new Label("自己开一间公开房，好友就会在这里看到；也可以把房号直接发给朋友。");
+        s.setWrapText(true);
+        s.setMinWidth(0);
+        s.setMaxWidth(460);
+        s.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11.5px;");
+        Button b = new Button("＋ 创建一间");
+        styleGhostSm(b);
+        b.setOnAction(e -> showCreatePanel(true));
+        VBox box = new VBox(9, t, s, b);
+        box.setAlignment(Pos.CENTER);
+        box.setPadding(new Insets(26, 20, 26, 20));
+        box.setStyle("-fx-background-color:" + PANEL_BG + "; -fx-background-radius:14;"
+                + "-fx-border-radius:14; -fx-border-color:" + PANEL_BORDER + ";");
+        return box;
+    }
+
 
     /** 点了一个还没就绪的房间：挂起等待，列表自动刷新到它可加入就直接进。 */
     private void beginWaiting(String shortCode, String label) {
@@ -508,11 +737,20 @@ public class MultiplayerLobbyView {
         setState("「" + label + "」还没就绪（房主还没开局域网）。"
                 + "已经开始自动等，房主一开好就直接进，不用再点刷新。");
     }
-
+    /** 一间房一张卡：两列网格里各占一格，名称、房型、房主、状态与操作都收在卡内。 */
     private VBox roomCard(RoomCodeService.RoomInfo r) {
-        // 卡片上只写房间名称（房主起的 / 默认的存档名），房号留到进房之后才显示。
+        boolean ready = r.ready();
+        boolean own = isOwnRoom(r.shortCode);
+
+        javafx.scene.shape.Circle dot = new javafx.scene.shape.Circle(4);
+        dot.setFill(ready ? javafx.scene.paint.Color.web(GREEN) : javafx.scene.paint.Color.TRANSPARENT);
+        if (!ready) {
+            dot.setStroke(javafx.scene.paint.Color.web("#7a6a84"));
+            dot.setStrokeWidth(1.2);
+        }
+
         Label name = new Label(r.displayName());
-        name.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:18px; -fx-font-weight:bold;");
+        name.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:15px; -fx-font-weight:bold;");
         name.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
         name.setMinWidth(0);
         name.setMaxWidth(Double.MAX_VALUE);
@@ -520,41 +758,56 @@ public class MultiplayerLobbyView {
 
         Label tag = new Label(r.locked() ? "密码房" : "公开房");
         tag.setMinWidth(Region.USE_PREF_SIZE);
-        tag.setStyle("-fx-text-fill:" + (r.locked() ? PINK : GREEN) + "; -fx-font-size:11px;"
-                + "-fx-font-weight:bold; -fx-background-radius:8; -fx-padding:3 9;"
+        tag.setStyle("-fx-text-fill:" + (r.locked() ? PINK : GREEN) + "; -fx-font-size:10px;"
+                + "-fx-font-weight:bold; -fx-background-radius:7; -fx-padding:2 8;"
                 + "-fx-background-color:" + (r.locked()
                         ? "rgba(236,166,214,0.14)" : "rgba(126,203,138,0.14)") + ";");
 
-        HBox topRow = new HBox(10, name, tag);
+        HBox topRow = new HBox(8, dot, name, tag);
         topRow.setAlignment(Pos.CENTER_LEFT);
+        topRow.setMinWidth(0);
 
-        Label host = new Label("房主：" + (r.player == null || r.player.isBlank() ? "未知玩家" : r.player));
-        host.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+        Label host = new Label("房主 " + (r.player == null || r.player.isBlank() ? "未知玩家" : r.player));
+        host.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11.5px;");
+        host.setMaxWidth(Double.MAX_VALUE);
 
-        String statusText = r.ready() ? "已就绪，可加入" : "房主正在准备房间";
-        Label status = new Label((r.ready() ? "● " : "○ ") + statusText);
-        status.setStyle("-fx-text-fill:" + (r.ready() ? GREEN : DIM) + "; -fx-font-size:11px;");
+        String statusText;
+        String statusColor;
+        if (own) {
+            statusText = "你在这个房间里";
+            statusColor = PINK;
+        } else if (ready) {
+            statusText = "已就绪，可加入";
+            statusColor = GREEN;
+        } else {
+            statusText = "房主正在准备";
+            statusColor = DIM;
+        }
+        Label status = new Label(statusText);
+        status.setStyle("-fx-text-fill:" + statusColor + "; -fx-font-size:11.5px;");
 
-        Button enter = new Button(r.locked() ? "输入密码进入" : "进入房间");
-        enter.setStyle("-fx-background-color:" + (r.ready() ? PINK : "#4A3A52") + ";"
-                + "-fx-text-fill:#ffffff; -fx-font-size:12px; -fx-font-weight:bold;"
-                + "-fx-background-radius:10; -fx-border-width:0; -fx-padding:7 14; -fx-cursor:hand;");
-        enter.setDisable(!r.ready());
+        String btnText = own ? "返回房间" : ready ? (r.locked() ? "输入密码" : "进入房间") : "未就绪";
+        Button enter = new Button(btnText);
+        enter.setMinWidth(88);
+        enter.setPrefWidth(94);
+        enter.setPrefHeight(30);
+        enter.setDisable(!ready);
+        styleRowButton(enter, own, ready);
         enter.setOnAction(e -> enterRoom(r));
 
-        Region sp2 = new Region();
-        HBox.setHgrow(sp2, Priority.ALWAYS);
-        HBox bottomRow = new HBox(10, status, sp2, enter);
+        Region statusSpacer = new Region();
+        HBox.setHgrow(statusSpacer, Priority.ALWAYS);
+        HBox bottomRow = new HBox(8, status, statusSpacer, enter);
         bottomRow.setAlignment(Pos.CENTER_LEFT);
 
-        VBox card = new VBox(9, topRow, host, bottomRow);
-        card.setPadding(new Insets(15, 16, 15, 16));
-        card.setMaxWidth(Double.MAX_VALUE);
+        VBox card = new VBox(7, topRow, host, bottomRow);
+        card.setPadding(new Insets(12, 14, 12, 14));
         card.setMinWidth(0);
+        card.setMaxWidth(Double.MAX_VALUE);
         card.setCursor(javafx.scene.Cursor.HAND);
-        applyCardStyle(card, false, r.locked());
-        card.setOnMouseEntered(e -> applyCardStyle(card, true, r.locked()));
-        card.setOnMouseExited(e -> applyCardStyle(card, false, r.locked()));
+        applyCardStyle(card, false);
+        card.setOnMouseEntered(e -> applyCardStyle(card, true));
+        card.setOnMouseExited(e -> applyCardStyle(card, false));
         card.setOnMouseClicked(e -> {
             if (reopenOwnRoom(r.shortCode)) return;
             if (r.ready()) {
@@ -563,15 +816,72 @@ public class MultiplayerLobbyView {
                 beginWaiting(r.shortCode, r.displayName());
             }
         });
+        GridPane.setHgrow(card, Priority.ALWAYS);
+        GridPane.setFillWidth(card, true);
         return card;
     }
 
-    private static void applyCardStyle(VBox card, boolean hover, boolean locked) {
+    private static void applyCardStyle(VBox card, boolean hover) {
         card.setStyle("-fx-background-color:" + (hover ? CARD_BG_HOVER : CARD_BG) + ";"
-                + "-fx-background-radius:16; -fx-border-radius:16;"
-                + "-fx-border-color:" + (hover ? CARD_BORDER_HOVER : CARD_BORDER) + ";"
-                + "-fx-border-width:1;");
+                + "-fx-background-radius:14; -fx-border-radius:14; -fx-border-width:1;"
+                + "-fx-border-color:" + (hover ? CARD_BORDER_HOVER : CARD_BORDER) + ";");
     }
+
+    /** 行尾按钮：自己的房间走粉色描边，可进的房间实心粉，未就绪灰底。 */
+    private static void styleRowButton(Button b, boolean own, boolean ready) {
+        String base;
+        if (own) {
+            base = "-fx-background-color:rgba(236,166,214,0.10); -fx-text-fill:" + PINK + ";"
+                    + "-fx-font-size:12px; -fx-font-weight:bold; -fx-background-radius:9;"
+                    + "-fx-border-color:rgba(236,166,214,0.45); -fx-border-radius:9; -fx-border-width:1;"
+                    + "-fx-padding:6 12; -fx-cursor:hand;";
+        } else if (ready) {
+            base = "-fx-background-color:" + PINK + "; -fx-text-fill:#ffffff;"
+                    + "-fx-font-size:12px; -fx-font-weight:bold; -fx-background-radius:9;"
+                    + "-fx-border-width:0; -fx-padding:6 12; -fx-cursor:hand;";
+        } else {
+            base = "-fx-background-color:#43384B; -fx-text-fill:#9b889f;"
+                    + "-fx-font-size:12px; -fx-font-weight:bold; -fx-background-radius:9;"
+                    + "-fx-border-width:0; -fx-padding:6 12;";
+        }
+        b.setStyle(base);
+        if (own || ready) {
+            String hover = base.replace("-fx-background-color:" + PINK + ";",
+                            "-fx-background-color:#f2b8de;")
+                    .replace("-fx-background-color:rgba(236,166,214,0.10);",
+                            "-fx-background-color:rgba(236,166,214,0.18);");
+            b.setOnMouseEntered(e -> b.setStyle(hover));
+            b.setOnMouseExited(e -> b.setStyle(base));
+        }
+    }
+
+    /** 这个房号是不是自己正待着的房间（房主或房客）。 */
+    private boolean isOwnRoom(String shortCode) {
+        if (shortCode == null || shortCode.isEmpty()) return false;
+        if (!shortCode.equals(MultiplayerView.activeShort)) return false;
+        RelayService.State s = RelayService.state();
+        return s != null && (s.isHost() || s.isGuest());
+    }
+
+    /** 大厅顶部「我的房间」条：只有真正在房里才占位，否则彻底收起。 */
+    private void updateMyRoomBar() {
+        if (myRoomBar == null) return;
+        RelayService.State s;
+        try {
+            s = RelayService.state();
+        } catch (Exception e) {
+            s = null;
+        }
+        boolean inRoom = s != null && (s.isHost() || s.isGuest())
+                && MultiplayerView.activeShort != null && !MultiplayerView.activeShort.isBlank();
+        myRoomBar.setVisible(inRoom);
+        myRoomBar.setManaged(inRoom);
+        if (inRoom && myRoomLabel != null) {
+            myRoomLabel.setText("你已经在房间 " + MultiplayerView.activeShort + " 里"
+                    + (s.isHost() ? "（房主）" : "（房客）"));
+        }
+    }
+
 
     private void setState(String text) {
         if (stateLabel != null) stateLabel.setText(text == null ? "" : text);
@@ -663,10 +973,7 @@ public class MultiplayerLobbyView {
      * 直接回房间页，不再重复 alloc / join，避免把自己的通道顶掉。
      */
     private boolean reopenOwnRoom(String shortCode) {
-        if (shortCode == null || shortCode.isEmpty()) return false;
-        if (!shortCode.equals(MultiplayerView.activeShort)) return false;
-        RelayService.State s = RelayService.state();
-        if (!s.isHost() && !s.isGuest()) return false;
+        if (!isOwnRoom(shortCode)) return false;
         app.showMultiplayerRoom();
         return true;
     }
@@ -683,40 +990,30 @@ public class MultiplayerLobbyView {
 
     // ------------------------------------------------------------------ 创建房间
 
+    /** 离屏探针 / 兜底入口：按默认名直接开一间公开房，不经过弹窗。 */
     private void createRoom() {
-        // 没有可启动实例时房间开不了世界（房主只能一直「未就绪」，房客会白等 90 秒），
-        // 所以这里拦在建房之前，并把下一步说清楚。
-        InstanceState st = instanceState();
-        if (st != InstanceState.OK) {
-            createHint.setStyle("-fx-text-fill:#e07a8a; -fx-font-size:11px;");
-            createHint.setText(st == InstanceState.NONE
+        closeCreateDialog();
+        InstanceState stt = instanceState();
+        if (stt != InstanceState.OK) {
+            setState(stt == InstanceState.NONE
                     ? "你还没有安装游戏版本，建了房也开不了世界。先在左侧「下载版本 / 加载器」装一个版本。"
-                    : "当前选中的实例已经不存在了，建房要用它开局域网。先回主页左侧选一个已安装的版本，再回来创建房间。");
+                    : "当前选中的实例已经不存在了，建房要用它开局域网。先回主页左侧选一个已安装的版本。");
             return;
         }
-        boolean pwdMode = visPassword.isSelected();
-        String pwd = pwdField.getText() == null ? "" : pwdField.getText().trim();
-        if (pwdMode && !pwd.matches("\\d{4}")) {
-            createHint.setText("密码房需要设置 4 位数字入房密码。");
-            createHint.setStyle("-fx-text-fill:#e07a8a; -fx-font-size:11px;");
-            return;
-        }
-        createHint.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
-        createHint.setText("正在创建房间…");
-        visPublic.setDisable(true);
-        visPassword.setDisable(true);
-        pwdField.setDisable(true);
-        titleField.setDisable(true);
+        startCreate(defaultRoomTitle(), "public", "", () -> app.showMultiplayerRoom(), msg -> {
+            setState("创建失败：" + msg);
+            app.showToast("创建房间失败：" + msg);
+        });
+    }
 
-        String visibility = pwdMode ? "password" : "public";
-        String title = titleField.getText() == null ? "" : titleField.getText().trim();
-        if (title.isEmpty()) title = defaultRoomTitle();
-        String roomTitle = title;
+    /** 建房主流程：拿号、挂心跳、开中继；成功 / 失败都交给调用方决定界面怎么收尾。 */
+    private void startCreate(String roomTitle, String visibility, String pwd,
+                             Runnable onOk, java.util.function.Consumer<String> onErr) {
         Ui.async2(() -> {
             if (!RoomCodeService.configured()) {
                 throw new java.io.IOException("没有配发号服务（设置 → 联机房间号），建房需要先打开它。");
             }
-            RoomCodeService.Ticket t = RoomCodeService.alloc(playerName(), visibility, pwdMode ? pwd : "", roomTitle);
+            RoomCodeService.Ticket t = RoomCodeService.alloc(playerName(), visibility, pwd, roomTitle);
             MultiplayerView.activeShort = t.shortCode;
             MultiplayerView.expectedCode = t.code;
             // 号一拿到就开始心跳：服务端 90 秒没心跳就会把房间从大厅摘掉，
@@ -726,20 +1023,9 @@ public class MultiplayerLobbyView {
             return t;
         }, t -> {
             MultiplayerView.presence(app, t.code, true);
-            visPublic.setDisable(false);
-            visPassword.setDisable(false);
-            pwdField.setDisable(false);
-            titleField.setDisable(false);
-            showCreatePanel(false);
-            app.showMultiplayerRoom();
+            if (onOk != null) onOk.run();
         }, err -> {
-            visPublic.setDisable(false);
-            visPassword.setDisable(false);
-            pwdField.setDisable(false);
-            titleField.setDisable(false);
-            createHint.setStyle("-fx-text-fill:#e07a8a; -fx-font-size:11px;");
-            createHint.setText("创建失败：" + err.getMessage());
-            app.showToast("创建房间失败：" + err.getMessage());
+            if (onErr != null) onErr.accept(err.getMessage());
         });
     }
 
@@ -815,6 +1101,34 @@ public class MultiplayerLobbyView {
         String hover = "-fx-background-color:linear-gradient(to bottom, #f2b8de 0%, #e38ccb 100%);"
                 + "-fx-text-fill:#ffffff; -fx-font-size:13px; -fx-font-weight:bold;"
                 + "-fx-background-radius:12; -fx-border-width:0; -fx-padding:9 16; -fx-cursor:hand;";
+        b.setStyle(base);
+        b.setOnMouseEntered(e -> b.setStyle(hover));
+        b.setOnMouseExited(e -> b.setStyle(base));
+    }
+
+    /** 小号幽灵按钮：页头「刷新」、面板「取消」与空态「创建一间」共用。 */
+    private static void styleGhostSm(Button b) {
+        String base = "-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + TITLE + ";"
+                + "-fx-font-size:12px; -fx-font-weight:bold; -fx-background-radius:10;"
+                + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-radius:10;"
+                + "-fx-padding:7 14; -fx-cursor:hand;";
+        String hover = "-fx-background-color:#4a3a52; -fx-text-fill:" + TITLE + ";"
+                + "-fx-font-size:12px; -fx-font-weight:bold; -fx-background-radius:10;"
+                + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-radius:10;"
+                + "-fx-padding:7 14; -fx-cursor:hand;";
+        b.setStyle(base);
+        b.setOnMouseEntered(e -> b.setStyle(hover));
+        b.setOnMouseExited(e -> b.setStyle(base));
+    }
+
+    /** 小号主按钮：房号卡里的「进入」。 */
+    private static void stylePrimarySm(Button b) {
+        String base = "-fx-background-color:linear-gradient(to bottom, #eca6d6 0%, #d97ec2 100%);"
+                + "-fx-text-fill:#ffffff; -fx-font-size:12.5px; -fx-font-weight:bold;"
+                + "-fx-background-radius:10; -fx-border-width:0; -fx-padding:7 20; -fx-cursor:hand;";
+        String hover = "-fx-background-color:linear-gradient(to bottom, #f2b8de 0%, #e38ccb 100%);"
+                + "-fx-text-fill:#ffffff; -fx-font-size:12.5px; -fx-font-weight:bold;"
+                + "-fx-background-radius:10; -fx-border-width:0; -fx-padding:7 20; -fx-cursor:hand;";
         b.setStyle(base);
         b.setOnMouseEntered(e -> b.setStyle(hover));
         b.setOnMouseExited(e -> b.setStyle(base));
