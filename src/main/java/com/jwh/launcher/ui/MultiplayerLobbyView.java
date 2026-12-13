@@ -583,11 +583,19 @@ public class MultiplayerLobbyView {
         ToggleGroup gameMode = new ToggleGroup();
         ToggleButton survival = new ToggleButton("生存");
         ToggleButton creative = new ToggleButton("创造");
+        ToggleButton adventure = new ToggleButton("冒险");
+        ToggleButton spectator = new ToggleButton("旁观");
         survival.setToggleGroup(gameMode);
         creative.setToggleGroup(gameMode);
+        adventure.setToggleGroup(gameMode);
+        spectator.setToggleGroup(gameMode);
         survival.setSelected(true);
-        for (ToggleButton b : List.of(survival, creative)) {
-            b.setMinWidth(70);
+        survival.setUserData(0);
+        creative.setUserData(1);
+        adventure.setUserData(2);
+        spectator.setUserData(3);
+        for (ToggleButton b : List.of(survival, creative, adventure, spectator)) {
+            b.setMinWidth(58);
             b.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + DIM + ";"
                     + "-fx-font-size:12px; -fx-background-radius:8; -fx-border-radius:8;"
                     + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-width:1; -fx-padding:5 9; -fx-cursor:hand;");
@@ -597,13 +605,15 @@ public class MultiplayerLobbyView {
         Runnable paintMode = () -> {
             styleVisToggle(survival, survival.isSelected());
             styleVisToggle(creative, creative.isSelected());
+            styleVisToggle(adventure, adventure.isSelected());
+            styleVisToggle(spectator, spectator.isSelected());
         };
         paintMode.run();
         gameMode.selectedToggleProperty().addListener((o, a, b) -> paintMode.run());
         Label modeTip = new Label("模式");
         modeTip.setMinWidth(64);
         modeTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
-        HBox newOpts = new HBox(10, modeTip, survival, creative);
+        HBox newOpts = new HBox(8, modeTip, survival, creative, adventure, spectator);
         newOpts.setAlignment(Pos.CENTER_LEFT);
 
         ComboBox<String> difficultyBox = new ComboBox<>();
@@ -815,7 +825,8 @@ public class MultiplayerLobbyView {
                 }
                 String worldName = newName.getText() == null ? "" : newName.getText().trim();
                 if (worldName.isEmpty()) worldName = SaveFactory.suggestName(dir);
-                int gameType = creative.isSelected() ? 1 : 0;
+                int gameType = gameMode.getSelectedToggle() != null
+                        ? (Integer) gameMode.getSelectedToggle().getUserData() : 0;
                 int difficulty = Math.max(0, Math.min(3, difficultyBox.getSelectionModel().getSelectedIndex()));
                 boolean allowCheats = cheats.isSelected();
                 boolean bonus = bonusChest.isSelected();

@@ -58,7 +58,7 @@ public final class SaveFactory {
         return out;
     }
 
-    /** 新建存档的参数。gameType：0 生存 / 1 创造；difficulty：0 和平 / 1 简单 / 2 普通 / 3 困难。 */
+    /** 新建存档的参数。gameType：0 生存 / 1 创造 / 2 冒险 / 3 旁观；difficulty：0 和平 / 1 简单 / 2 普通 / 3 困难。 */
     public record NewWorld(String name, long seed, int gameType, int difficulty,
                            boolean cheats, boolean bonusChest) {
     }
