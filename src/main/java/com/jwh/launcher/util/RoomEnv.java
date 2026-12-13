@@ -56,6 +56,19 @@ public final class RoomEnv {
     /** 实例版本目录名（房主端用来定位 mods 目录；房客端不需要）。 */
     public final String versionId;
 
+    /**
+     * 房主是否已经真正进入世界（局域网已开）。
+     *
+     * <p>房客的「进入游戏」在房主进世界前保持灰色：环境清单本来就跟着房间走，
+     * 把这一位搭在清单上，不用再给房间后台加接口，老服务端也能存。</p>
+     */
+    public boolean hostStarted;
+    /**
+     * 房主给房客分配的启动器权限：key = 成员 clientId，value = {"enter":bool,"env":bool}。
+     * 只覆盖被房主改过的人；不在表里的人按默认允许处理（老版本客户端也不会被误挡）。
+     */
+    public org.json.JSONObject permissions = new org.json.JSONObject();
+
     public RoomEnv(String mcVersion, String loader, String loaderVersion, List<ModFile> mods, String versionId) {
         this.mcVersion = mcVersion == null ? "" : mcVersion;
         this.loader = loader == null || loader.isBlank() ? "VANILLA" : loader;
@@ -135,7 +148,26 @@ public final class RoomEnv {
             arr.put(f);
         }
         o.put("mods", arr);
+        o.put("hostStarted", hostStarted);
+        o.put("perms", permissions == null ? new JSONObject() : permissions);
         return o;
+    }
+
+    /** 房客 clientId 是否被允许点「进入游戏」（没被房主单独设置过 = 允许）。 */
+    public boolean allowsEnter(String clientId) {
+        return permFlag(clientId, "enter", true);
+    }
+
+    /** 房客 clientId 是否被允许一键下载同款环境（没设置过 = 允许）。 */
+    public boolean allowsEnv(String clientId) {
+        return permFlag(clientId, "env", true);
+    }
+
+    private boolean permFlag(String clientId, String key, boolean def) {
+        if (clientId == null || clientId.isBlank() || permissions == null) return def;
+        JSONObject p = permissions.optJSONObject(clientId);
+        if (p == null) return def;
+        return p.optBoolean(key, def);
     }
 
     public static RoomEnv fromJson(JSONObject o) {
@@ -159,12 +191,19 @@ public final class RoomEnv {
                         f.optString("p", ""), f.optString("v", ""), u));
             }
         }
-        return new RoomEnv(mc, loader, lv, mods, "");
+        RoomEnv e = new RoomEnv(mc, loader, lv, mods, "");
+        e.hostStarted = o.optBoolean("hostStarted", false);
+        JSONObject p = o.optJSONObject("perms");
+        e.permissions = p == null ? new JSONObject() : p;
+        return e;
     }
 
-    /** 换一份 Mod 清单（补全下载地址后重建环境对象）。 */
+    /** 换一份 Mod 清单（补全下载地址后重建环境对象），元数据原样带过去。 */
     public RoomEnv withMods(List<ModFile> list) {
-        return new RoomEnv(mcVersion, loader, loaderVersion, list, versionId);
+        RoomEnv e = new RoomEnv(mcVersion, loader, loaderVersion, list, versionId);
+        e.hostStarted = hostStarted;
+        e.permissions = permissions == null ? new JSONObject() : permissions;
+        return e;
     }
 
     /** 清单里 Mod 的总字节数，用来在下载确认框里给个量级。 */

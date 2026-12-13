@@ -178,22 +178,35 @@ public final class UiSelfShot {
                         }
                         after(700, () -> {
                             snapDialog(stage, new File(out, "41-create.png"));
-                            togglePasswordInDialog(stage);
-                            after(450, () -> {
-                                snapDialog(stage, new File(out, "43-create-pwd.png"));
-                                try {
-                                    java.lang.reflect.Method cm = view.getClass()
-                                            .getDeclaredMethod("showCreatePanel", boolean.class);
-                                    cm.setAccessible(true);
-                                    cm.invoke(view, false);
-                                    ((java.lang.reflect.Method) finalRender).invoke(finalView, java.util.List.of());
-                                } catch (Throwable t) {
-                                    System.err.println("[uishot] 渲染空态失败: " + t);
-                                }
-                                after(600, () -> {
-                                    snap(stage, new File(out, "42-empty.png"));
-                                    System.out.println("[uishot] done -> " + out.getAbsolutePath());
-                                    after(400, Platform::exit);
+                            // 点「下一步」截第二步（实例 + 存档）版式
+                            fireDialogButton(stage, "下一步");
+                            after(650, () -> {
+                                snapDialog(stage, new File(out, "44-create-step2.png"));
+                                fireDialogButton(stage, "新建存档");
+                                after(500, () -> {
+                                    snapDialog(stage, new File(out, "45-create-new.png"));
+                                    fireDialogButton(stage, "已有存档");
+                                    fireDialogButton(stage, "上一步");
+                                    after(450, () -> {
+                                        togglePasswordInDialog(stage);
+                                        after(450, () -> {
+                                            snapDialog(stage, new File(out, "43-create-pwd.png"));
+                                            try {
+                                                java.lang.reflect.Method cm = view.getClass()
+                                                        .getDeclaredMethod("showCreatePanel", boolean.class);
+                                                cm.setAccessible(true);
+                                                cm.invoke(view, false);
+                                                ((java.lang.reflect.Method) finalRender).invoke(finalView, java.util.List.of());
+                                            } catch (Throwable t) {
+                                                System.err.println("[uishot] 渲染空态失败: " + t);
+                                            }
+                                            after(600, () -> {
+                                                snap(stage, new File(out, "42-empty.png"));
+                                                System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                                                after(400, Platform::exit);
+                                            });
+                                        });
+                                    });
                                 });
                             });
                         });
@@ -557,6 +570,24 @@ public final class UiSelfShot {
     }
 
     /** 弹窗是独立透明 Stage，主窗口 snap 拍不到；这里找当前显示的非主窗口单独截，保留透明边。 */
+    /** 在自绘弹窗里按按钮文字点一下（截图第二步 / 回退用）。 */
+    private static void fireDialogButton(Stage main, String text) {
+        for (javafx.stage.Window w : javafx.stage.Window.getWindows()) {
+            if (!(w instanceof Stage) || w == main || !w.isShowing() || w.getScene() == null) continue;
+            for (javafx.scene.Node n : w.getScene().getRoot().lookupAll("*")) {
+                if (n instanceof javafx.scene.control.Button b && text.equals(b.getText()) && !b.isDisabled()) {
+                    b.fire();
+                    return;
+                }
+                if (n instanceof javafx.scene.control.ToggleButton tb && text.equals(tb.getText()) && !tb.isDisabled()) {
+                    tb.fire();
+                    return;
+                }
+            }
+        }
+        System.err.println("[uishot] 没找到弹窗按钮: " + text);
+    }
+
     private static void snapDialog(Stage main, File file) {
         for (javafx.stage.Window w : javafx.stage.Window.getWindows()) {
             if (w instanceof Stage s && s != main && s.isShowing() && s.getScene() != null) {

@@ -12,6 +12,7 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
@@ -67,6 +68,7 @@ public class MultiplayerRoomView {
     private Button roomStartBtn;
     private Button roomLeaveBtn;
     private Button roomBottomStartBtn;
+    private Button permBtn;
     private Button confirmKickBtn;
     private Button cancelKickBtn;
     private HBox kickBar;
@@ -87,6 +89,14 @@ public class MultiplayerRoomView {
     private long envPushCooldownUntil = 0L;
     private boolean kickArmed = false;
     private final Set<String> selectedKick = new HashSet<>();
+    /** 房主是否已经真正进入世界（拿到局域网端口）；房客的「进入游戏」按它变亮。 */
+    private volatile boolean hostStarted = false;
+    /** 房主给房客分配的启动器权限：clientId -> {"enter":bool,"env":bool}。 */
+    private org.json.JSONObject hostPerms = new org.json.JSONObject();
+    private long lastEnvMetaAt = 0L;
+    private boolean envMetaLoading = false;
+    private boolean hostAutoLaunched = false;
+    private String permRoom = "";
     private VBox root;
 
     /** 最近一次拉到的在线名单（房主在前）与最近进出记录。 */
@@ -231,6 +241,11 @@ public class MultiplayerRoomView {
             }
         });
 
+        permBtn = new Button("权限分配");
+        styleGhost(permBtn);
+        permBtn.setMaxWidth(Double.MAX_VALUE);
+        permBtn.setOnAction(e -> showPermissionDialog());
+
         confirmKickBtn = new Button("确认踢出");
         stylePrimary(confirmKickBtn);
         confirmKickBtn.setMaxWidth(Double.MAX_VALUE);
@@ -305,17 +320,30 @@ public class MultiplayerRoomView {
                     return;
                 }
                 if (envHost != null && RoomEnvDialog.needsInstall(app, envHost)) {
-                    RoomEnvDialog.offer(app, home, envHost, envHostBase);
+                    // 房客点了亮起的「进入游戏」：不再弹确认，直接按房主环境安装，装完自动进房。
+                    final String addr = cur.url;
+                    RoomEnvDialog.install(app, home, envHost, envHostBase, () -> {
+                        RelayService.State now = RelayService.state();
+                        if (now != null && now.isGuest() && now.ready() && !now.url.isBlank()) {
+                            app.showHome();
+                            home.launchToServer(now.url);
+                        }
+                    });
                     return;
                 }
                 app.showHome();
                 home.launchToServer(cur.url);
                 return;
             }
-            // 房主开世界前把最新环境推给房客（刚装 / 刚删的 Mod 立刻生效）
+            // 房主已建房时选过存档：直接进那个世界；老流程（没选存档）仍按普通启动。
             RoomEnvServer.refreshEnvironment(app.config, app.config.selectedVersionId);
             app.showHome();
-            home.launchToServer(null);
+            String save = MultiplayerView.hostSaveName;
+            if (save != null && !save.isBlank()) {
+                home.launchToLocalWorld(save);
+            } else {
+                home.launchToServer(null);
+            }
         });
         confirmKickBtn.setOnAction(e -> confirmKick());
         roomLeaveBtn.setOnAction(e -> {
@@ -353,12 +381,47 @@ public class MultiplayerRoomView {
         if (!guest && RelayService.hostPort() > 0) {
             RoomCodeService.updatePort(RelayService.hostPort());
         }
+        // 换了一个房间就清掉上一轮的「房主已进世界 / 权限表 / 自动启动」状态，
+        // 否则新房客会看到上一房留下的绿灯和权限。
+        if (!guest && !s.room.equals(permRoom)) {
+            permRoom = s.room;
+            hostStarted = false;
+            hostPerms = new org.json.JSONObject();
+            envPushedKey = "";
+            hostAutoLaunched = false;
+        }
+
+        // 房主真正进了世界（agent 已开局域网）才把 hostStarted 置真并重推环境：
+        // 房客端的「进入游戏」就是等这一位变真才亮。
+        if (!guest && "host-ready".equals(s.kind) && !hostStarted) {
+            hostStarted = true;
+            envPushedKey = "";
+        }
 
         statusLine = statusText(s);
         renderLog();
         renderRoster();
+        refreshBottomBar();
         pollRoster(false);
         syncRoomEnv(s);
+        updateGuestGate(s);
+
+        // 建房时选了存档：房间一成型就自动拉起游戏，房主不用再手点「开始游戏」。
+        if (!guest && MultiplayerView.autoLaunchHost && !hostAutoLaunched) {
+            hostAutoLaunched = true;
+            MultiplayerView.autoLaunchHost = false;
+            final String save = MultiplayerView.hostSaveName;
+            if (save != null && !save.isBlank()) {
+                app.setStatus("正在创建房间…");
+                Platform.runLater(() -> {
+                    RelayService.State cur = RelayService.state();
+                    if (cur != null && cur.isHost()) {
+                        RoomEnvServer.refreshEnvironment(app.config, app.config.selectedVersionId);
+                        home.launchToLocalWorld(save);
+                    }
+                });
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 房间环境（版本 / 加载器 / Mod）
@@ -392,10 +455,7 @@ public class MultiplayerRoomView {
                 envProbing = false;
                 envHost = env;
                 updateEnvRow();
-                if (env != null && !envPrompted && RoomEnvDialog.needsInstall(app, env)) {
-                    envPrompted = true;
-                    RoomEnvDialog.offer(app, home, env, envHostBase);
-                }
+                updateGuestGate(RelayService.state());
             }, err -> {
                 // 清单读不到（服务端抖了）：留一句可见的说明，别让房客进游戏才发现崩
                 envProbing = false;
@@ -411,7 +471,8 @@ public class MultiplayerRoomView {
         if (s.room == null || s.room.isBlank()) return;
         String ver = app.config.selectedVersionId;
         if (ver == null || ver.isBlank()) return;
-        String key = s.room + "|" + ver + "|" + modsStamp(app.config.gameDirFor(ver).resolve("mods"));
+        String key = s.room + "|" + ver + "|" + modsStamp(app.config.gameDirFor(ver).resolve("mods"))
+                + "|" + hostStarted + "|" + hostPerms;
         if (key.equals(envPushedKey) || System.currentTimeMillis() < envPushCooldownUntil) return;
         envPushedKey = key;
         String code = s.room;
@@ -419,6 +480,8 @@ public class MultiplayerRoomView {
             // 先补「这是源里的哪个项目、哪一版、从哪儿下」，房客才能按清单直下
             com.jwh.launcher.util.RoomEnv e = RoomEnvEnricher.enrich(
                     com.jwh.launcher.util.RoomEnv.of(app.config, ver), null);
+            e.hostStarted = hostStarted;
+            e.permissions = hostPerms;
             RoomCodeService.putEnv(code, e, "");
             return e;
         }, e -> {
@@ -458,6 +521,100 @@ public class MultiplayerRoomView {
         envHint.setStyle("-fx-text-fill:" + (need ? "#eca6d6" : "#7ecb8a") + "; -fx-font-size:11px;");
         envInstallBtn.setVisible(need);
         envInstallBtn.setManaged(need);
+        boolean allowed = envHost == null || envHost.allowsEnv(RoomCodeService.clientId());
+        envInstallBtn.setDisable(!allowed);
+    }
+
+    /** 房客周期性补拉房主环境清单：hostStarted 与权限表都在里面，房主改完这里才看得见。 */
+    private void refreshGuestEnvMeta() {
+        RelayService.State s = RelayService.state();
+        if (s == null || !s.isGuest() || s.room == null || s.room.isBlank()) return;
+        long now = System.currentTimeMillis();
+        if (envMetaLoading || now - lastEnvMetaAt < 5000L) return;
+        lastEnvMetaAt = now;
+        envMetaLoading = true;
+        String code = s.room;
+        Ui.async2(() -> RoomCodeService.envOf(code), env -> {
+            envMetaLoading = false;
+            if (env == null) return;
+            // 只更新元数据：清单内容仍以首次拉到的为准，避免每 5 秒重建整个列表。
+            if (envHost == null) envHost = env;
+            else {
+                envHost.hostStarted = env.hostStarted;
+                envHost.permissions = env.permissions;
+            }
+            updateEnvRow();
+            updateGuestGate(RelayService.state());
+        }, err -> envMetaLoading = false);
+    }
+
+    /** 房客「启动游戏」的亮/灰：房主没进世界、或房主把这个人挡在外面，都保持灰色。 */
+    private void updateGuestGate(RelayService.State s) {
+        if (roomStartBtn == null || s == null || !s.isGuest()) return;
+        boolean allow = envHost == null || envHost.allowsEnter(RoomCodeService.clientId());
+        boolean allowEnv = envHost == null || envHost.allowsEnv(RoomCodeService.clientId());
+        boolean needInstall = envHost != null && RoomEnvDialog.needsInstall(app, envHost);
+        boolean started = envHost == null ? !envProbing : envHost.hostStarted;
+        boolean blocked = !started || !allow || (needInstall && !allowEnv);
+        roomStartBtn.setDisable(blocked);
+        roomStartBtn.setText(!started ? "等待房主进入"
+                : (!allow ? "房主未开放进入"
+                : (needInstall && !allowEnv ? "房主未开放环境下载" : "启动游戏")));
+        if (envInstallBtn != null) {
+            envInstallBtn.setDisable(envHost != null && !envHost.allowsEnv(RoomCodeService.clientId()));
+        }
+    }
+
+    /**
+     * 房主给房客分配权限。
+     *
+     * <p>只做启动器真正能执行的开关：能不能进游戏、能不能一键装同款环境。
+     * 游戏内的作弊 / OP 由存档和游戏本身决定，启动器没有服务端通道，不在这里假装能改。</p>
+     */
+    private void showPermissionDialog() {
+        List<RoomCodeService.Member> guests = new ArrayList<>();
+        for (RoomCodeService.Member m : roster) {
+            if (!m.host) guests.add(m);
+        }
+        VBox body = new VBox(10);
+        if (guests.isEmpty()) {
+            Label empty = new Label("房间里还没有房客。等有人进来后再分配。");
+            empty.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+            body.getChildren().add(empty);
+        }
+        java.util.LinkedHashMap<String, CheckBox[]> rows = new java.util.LinkedHashMap<>();
+        for (RoomCodeService.Member m : guests) {
+            String name = m.player == null || m.player.isBlank() ? "玩家" : m.player;
+            Label who = new Label(name);
+            who.setMinWidth(120);
+            who.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:12px; -fx-font-weight:bold;");
+            CheckBox enter = new CheckBox("允许进入游戏");
+            CheckBox env = new CheckBox("允许下载同款环境");
+            boolean e1 = hostPerms.optJSONObject(m.id) == null || hostPerms.optJSONObject(m.id).optBoolean("enter", true);
+            boolean e2 = hostPerms.optJSONObject(m.id) == null || hostPerms.optJSONObject(m.id).optBoolean("env", true);
+            enter.setSelected(e1);
+            env.setSelected(e2);
+            enter.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+            env.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+            HBox row = new HBox(10, who, enter, env);
+            row.setAlignment(Pos.CENTER_LEFT);
+            body.getChildren().add(row);
+            rows.put(m.id, new CheckBox[]{enter, env});
+        }
+        JwhDialog<String> d = new JwhDialog<>("房客权限", body, List.of(
+                new JwhDialog.ButtonDef<>("取消", "cancel", true),
+                new JwhDialog.ButtonDef<>("保存", "save", false)));
+        if (!"save".equals(d.showAndWait())) return;
+        for (java.util.Map.Entry<String, CheckBox[]> e : rows.entrySet()) {
+            org.json.JSONObject p = new org.json.JSONObject();
+            p.put("enter", e.getValue()[0].isSelected());
+            p.put("env", e.getValue()[1].isSelected());
+            hostPerms.put(e.getKey(), p);
+        }
+        envPushedKey = "";
+        RelayService.State s = RelayService.state();
+        if (s != null && s.isHost()) pushHostEnv(s);
+        app.setStatus("权限已保存，房客会在 5 秒内看到新的开关。");
     }
 
     // ------------------------------------------------------------------ 在线名单
@@ -482,6 +639,9 @@ public class MultiplayerRoomView {
             events.addAll(r.events.size() > 6 ? r.events.subList(0, 6) : r.events);
             renderLog();
             renderRoster();
+            // 房客：房主进世界 / 改权限后会重传环境清单，这里每 5 秒补拉一次，按钮才能及时变亮。
+            RelayService.State st = RelayService.state();
+            if (st != null && st.isGuest()) refreshGuestEnvMeta();
         }, err -> {
             // 拉不到（发号服务关了 / 网络抖动）：保留上一次的名单，右栏不要突然清空
             polling = false;
@@ -747,7 +907,21 @@ public class MultiplayerRoomView {
     // ------------------------------------------------------------------ 踢出预选模式
 
     private void refreshBottomBar() {
-        bottomSlot.getChildren().setAll(kickArmed ? kickBar : roomBottomStartBtn);
+        if (kickArmed) {
+            bottomSlot.getChildren().setAll(kickBar);
+            return;
+        }
+        RelayService.State s = RelayService.state();
+        boolean guest = s != null && s.isGuest();
+        if (guest) {
+            bottomSlot.getChildren().setAll(roomBottomStartBtn);
+        } else {
+            HBox.setHgrow(roomBottomStartBtn, Priority.ALWAYS);
+            HBox.setHgrow(permBtn, Priority.ALWAYS);
+            HBox row = new HBox(10, permBtn, roomBottomStartBtn);
+            row.setAlignment(Pos.CENTER_LEFT);
+            bottomSlot.getChildren().setAll(row);
+        }
     }
 
     private void enterKickMode() {

@@ -161,6 +161,13 @@ public final class RoomEnvDialog {
 
     /** 直接进入安装（房间页「下载同款环境」按钮用）。 */
     public static void install(LauncherApp app, HomeView home, RoomEnv host, String hostBase) {
+        install(app, home, host, hostBase, null);
+    }
+
+    /**
+     * 直接进入安装，装完执行 {@code onDone}（房客点「进入游戏」时自动装完接着启动）。
+     */
+    public static void install(LauncherApp app, HomeView home, RoomEnv host, String hostBase, Runnable onDone) {
         if (host == null) return;
         RoomEnvClient.Probe probe = new RoomEnvClient.Probe(hostBase == null ? "" : hostBase, host);
         AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -199,9 +206,13 @@ public final class RoomEnvDialog {
                             + "游戏版本 / 加载器已对齐，Mod 新增 " + r.downloaded() + " 个、"
                             + "复用 " + r.skipped() + " 个"
                             + (r.movedOut() > 0 ? "，多余 " + r.movedOut() + " 个已移到 mods-disabled" : "")
-                            + "。\n现在点房间里的「启动游戏」即可进房。";
+                            + "。";
+                    if (onDone == null) {
+                        text += "\n现在点房间里的「启动游戏」即可进房。";
+                    }
                     new JwhDialog<String>("安装完成", tip(text), List.of(
                             new JwhDialog.ButtonDef<>("好", "ok", true))).showAndWait();
+                    if (onDone != null) onDone.run();
                 });
             } catch (RoomEnvInstaller.Canceled ce) {
                 pd.close();

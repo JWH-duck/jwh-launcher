@@ -1,9 +1,11 @@
 package com.jwh.launcher.ui;
 
 import com.jwh.launcher.LauncherApp;
+import com.jwh.launcher.game.LocalVersions;
 import com.jwh.launcher.net.RelayService;
 import com.jwh.launcher.net.RoomCodeService;
 import com.jwh.launcher.net.Terracotta;
+import com.jwh.launcher.util.SaveFactory;
 
 import javafx.animation.Animation;
 import javafx.animation.KeyFrame;
@@ -14,7 +16,10 @@ import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.ListCell;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextFormatter;
@@ -31,6 +36,7 @@ import javafx.stage.Modality;
 import javafx.stage.Stage;
 import javafx.stage.StageStyle;
 import javafx.util.Duration;
+import javafx.util.StringConverter;
 
 import java.util.List;
 
@@ -454,9 +460,194 @@ public class MultiplayerLobbyView {
         HBox typeRow = new HBox(10, typeTip, visPublic, visPassword);
         typeRow.setAlignment(Pos.CENTER_LEFT);
 
-        VBox body = new VBox(12, nameRow, typeRow, pwdRow, hint);
-        body.setPadding(new Insets(15, 20, 15, 20));
-        body.setMinWidth(0);
+        VBox step1 = new VBox(12, nameRow, typeRow, pwdRow, hint);
+        step1.setPadding(new Insets(15, 20, 15, 20));
+        step1.setMinWidth(0);
+
+        // ===================== 第二步：选实例 + 选存档 / 新建存档 =====================
+        Label instTip = new Label("游戏实例");
+        instTip.setMinWidth(64);
+        instTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+        ComboBox<LocalVersions.LocalVersion> instBox = new ComboBox<>();
+        instBox.getStyleClass().add("jwh-lobby-picker");
+        instBox.setPrefHeight(34);
+        instBox.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(instBox, Priority.ALWAYS);
+        instBox.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-background-radius:9;"
+                + "-fx-border-radius:9; -fx-border-color:" + INPUT_BORDER + "; -fx-border-width:1;"
+                + "-fx-font-size:12px;");
+        List<LocalVersions.LocalVersion> insts = app.localVersions.scanVisible();
+        instBox.getItems().setAll(insts);
+        LocalVersions.LocalVersion pickInst = null;
+        for (LocalVersions.LocalVersion x : insts) {
+            if (x.id().equals(app.config.selectedVersionId)) {
+                pickInst = x;
+                break;
+            }
+        }
+        if (pickInst == null && !insts.isEmpty()) pickInst = insts.get(0);
+        if (pickInst != null) instBox.getSelectionModel().select(pickInst);
+        instBox.setConverter(new StringConverter<>() {
+            @Override
+            public String toString(LocalVersions.LocalVersion v) {
+                return v == null ? "" : v.displayName();
+            }
+
+            @Override
+            public LocalVersions.LocalVersion fromString(String s) {
+                return null;
+            }
+        });
+        HBox instRow = new HBox(12, instTip, instBox);
+        instRow.setAlignment(Pos.CENTER_LEFT);
+
+        Label saveTip = new Label("存档");
+        saveTip.setMinWidth(64);
+        saveTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+        ToggleGroup saveMode = new ToggleGroup();
+        ToggleButton useExisting = new ToggleButton("已有存档");
+        ToggleButton createNew = new ToggleButton("新建存档");
+        useExisting.setToggleGroup(saveMode);
+        createNew.setToggleGroup(saveMode);
+        useExisting.setSelected(true);
+        for (ToggleButton b : List.of(useExisting, createNew)) {
+            b.setMinWidth(92);
+            b.setPrefWidth(92);
+            b.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + DIM + ";"
+                    + "-fx-font-size:12px; -fx-background-radius:8; -fx-border-radius:8;"
+                    + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-width:1; -fx-padding:6 10; -fx-cursor:hand;");
+        }
+        Runnable paintSaveMode = () -> {
+            styleVisToggle(useExisting, useExisting.isSelected());
+            styleVisToggle(createNew, createNew.isSelected());
+        };
+        paintSaveMode.run();
+        HBox saveModeRow = new HBox(10, saveTip, useExisting, createNew);
+        saveModeRow.setAlignment(Pos.CENTER_LEFT);
+
+        ComboBox<SaveFactory.SaveEntry> saveBox = new ComboBox<>();
+        saveBox.getStyleClass().add("jwh-lobby-picker");
+        saveBox.setPrefHeight(34);
+        saveBox.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(saveBox, Priority.ALWAYS);
+        saveBox.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-background-radius:9;"
+                + "-fx-border-radius:9; -fx-border-color:" + INPUT_BORDER + "; -fx-border-width:1;"
+                + "-fx-font-size:12px;");
+        saveBox.setConverter(new StringConverter<>() {
+            @Override
+            public String toString(SaveFactory.SaveEntry e) {
+                return e == null ? "" : e.displayName();
+            }
+
+            @Override
+            public SaveFactory.SaveEntry fromString(String s) {
+                return null;
+            }
+        });
+        saveBox.setCellFactory(v -> new ListCell<>() {
+            @Override
+            protected void updateItem(SaveFactory.SaveEntry e, boolean empty) {
+                super.updateItem(e, empty);
+                setText(empty || e == null ? "" : e.displayName());
+            }
+        });
+        Label existingTip = new Label("");
+        existingTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
+        VBox existingBox = new VBox(6, saveBox, existingTip);
+        VBox.setMargin(existingBox, new Insets(0, 0, 0, 76));
+
+        TextField newName = new TextField();
+        newName.setPrefHeight(34);
+        newName.setPromptText("新世界的名字");
+        newName.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + TITLE + ";"
+                + "-fx-prompt-text-fill:#9a86a0; -fx-background-radius:8; -fx-border-radius:8;"
+                + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-width:1; -fx-padding:5 9; -fx-font-size:12px;");
+        TextField seedField = new TextField();
+        seedField.setPrefHeight(34);
+        seedField.setPromptText("留空 = 随机");
+        seedField.setStyle(newName.getStyle());
+        Label worldNameTip = new Label("名字");
+        worldNameTip.setMinWidth(64);
+        worldNameTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+        HBox newNameRow = new HBox(12, worldNameTip, newName);
+        newNameRow.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(newName, Priority.ALWAYS);
+
+        Label seedTip = new Label("种子");
+        seedTip.setMinWidth(64);
+        seedTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+        HBox seedRow = new HBox(12, seedTip, seedField);
+        seedRow.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(seedField, Priority.ALWAYS);
+
+        ToggleGroup gameMode = new ToggleGroup();
+        ToggleButton survival = new ToggleButton("生存");
+        ToggleButton creative = new ToggleButton("创造");
+        survival.setToggleGroup(gameMode);
+        creative.setToggleGroup(gameMode);
+        survival.setSelected(true);
+        for (ToggleButton b : List.of(survival, creative)) {
+            b.setMinWidth(70);
+            b.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-text-fill:" + DIM + ";"
+                    + "-fx-font-size:12px; -fx-background-radius:8; -fx-border-radius:8;"
+                    + "-fx-border-color:" + INPUT_BORDER + "; -fx-border-width:1; -fx-padding:5 9; -fx-cursor:hand;");
+        }
+        ToggleButton cheats = new ToggleButton("允许作弊");
+        styleVisToggle(cheats, false);
+        Runnable paintMode = () -> {
+            styleVisToggle(survival, survival.isSelected());
+            styleVisToggle(creative, creative.isSelected());
+        };
+        paintMode.run();
+        gameMode.selectedToggleProperty().addListener((o, a, b) -> paintMode.run());
+        Label modeTip = new Label("模式");
+        modeTip.setMinWidth(64);
+        modeTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+        HBox newOpts = new HBox(10, modeTip, survival, creative);
+        newOpts.setAlignment(Pos.CENTER_LEFT);
+
+        ComboBox<String> difficultyBox = new ComboBox<>();
+        difficultyBox.getStyleClass().add("jwh-lobby-picker");
+        difficultyBox.getItems().setAll("和平", "简单", "普通", "困难");
+        difficultyBox.getSelectionModel().select(2);
+        difficultyBox.setPrefWidth(96);
+        difficultyBox.setMaxWidth(96);
+        difficultyBox.setStyle("-fx-background-color:" + INPUT_BG + "; -fx-background-radius:8;"
+                + "-fx-border-radius:8; -fx-border-color:" + INPUT_BORDER + "; -fx-border-width:1;"
+                + "-fx-font-size:12px;");
+        ToggleButton bonusChest = new ToggleButton("奖励箱");
+        styleVisToggle(bonusChest, false);
+        cheats.selectedProperty().addListener((o, a, b) -> styleVisToggle(cheats, b));
+        bonusChest.selectedProperty().addListener((o, a, b) -> styleVisToggle(bonusChest, b));
+        Label diffLabel = new Label("难度");
+        diffLabel.setMinWidth(64);
+        diffLabel.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:12px;");
+        HBox diffRow = new HBox(8, diffLabel, difficultyBox, bonusChest, cheats);
+        diffRow.setAlignment(Pos.CENTER_LEFT);
+
+        VBox newBox = new VBox(9, newNameRow, seedRow, newOpts, diffRow);
+        VBox.setMargin(newBox, new Insets(0, 0, 0, 76));
+
+        Label stepHint = new Label("");
+        stepHint.setWrapText(true);
+        stepHint.setMinWidth(0);
+        stepHint.setStyle("-fx-text-fill:#e07a8a; -fx-font-size:11px;");
+        stepHint.setVisible(false);
+        stepHint.setManaged(false);
+        stepHint.textProperty().addListener((o, a, b) -> {
+            boolean show = b != null && !b.isBlank();
+            stepHint.setVisible(show);
+            stepHint.setManaged(show);
+        });
+
+        VBox step2 = new VBox(11, instRow, saveModeRow, existingBox, newBox, stepHint);
+        step2.setPadding(new Insets(15, 20, 15, 20));
+        step2.setMinWidth(0);
+        step2.setVisible(false);
+        step2.setManaged(false);
+
+        StackPane bodyStack = new StackPane(step1, step2);
+        bodyStack.setMinWidth(0);
 
         Region lineBottom = new Region();
         lineBottom.setMinHeight(1);
@@ -466,16 +657,20 @@ public class MultiplayerLobbyView {
 
         Button cancelBtn = new Button("取消");
         styleGhostSm(cancelBtn);
-        Button confirmBtn = new Button("创建并进入");
+        Button backBtn = new Button("上一步");
+        styleGhostSm(backBtn);
+        backBtn.setVisible(false);
+        backBtn.setManaged(false);
+        Button confirmBtn = new Button("下一步");
         stylePrimary(confirmBtn);
         confirmBtn.setMinWidth(122);
         Region btnSpacer = new Region();
         HBox.setHgrow(btnSpacer, Priority.ALWAYS);
-        HBox footer = new HBox(10, btnSpacer, cancelBtn, confirmBtn);
+        HBox footer = new HBox(10, btnSpacer, cancelBtn, backBtn, confirmBtn);
         footer.setAlignment(Pos.CENTER_RIGHT);
         footer.setPadding(new Insets(13, 20, 16, 20));
 
-        VBox card = new VBox(header, lineTop, body, lineBottom, footer);
+        VBox card = new VBox(header, lineTop, bodyStack, lineBottom, footer);
         card.setPrefWidth(500);
         card.setMinWidth(500);
         card.setMaxWidth(500);
@@ -508,49 +703,181 @@ public class MultiplayerLobbyView {
             if (e.getCode() == javafx.scene.input.KeyCode.ESCAPE) st.close();
         });
 
+        // 存档列表跟着实例走：换实例就重新扫该实例的 saves，并给出「有没有模板」的提示。
+        Runnable[] refreshSaves = new Runnable[1];
+        refreshSaves[0] = () -> {
+            LocalVersions.LocalVersion iv = instBox.getValue();
+            java.nio.file.Path dir = iv == null ? null : savesDirFor(iv.id());
+            List<SaveFactory.SaveEntry> saves = SaveFactory.list(dir);
+            saveBox.getItems().setAll(saves);
+            if (!saves.isEmpty()) saveBox.getSelectionModel().selectFirst();
+            boolean hasTemplate = SaveFactory.newestTemplate(dir) != null;
+            existingTip.setText(saves.isEmpty()
+                    ? "这个实例还没有存档。可以选「新建存档」，用同实例已有存档作模板生成一个。"
+                    : "共 " + saves.size() + " 个存档，默认选最近玩过的那个。");
+            existingTip.setStyle("-fx-text-fill:" + (saves.isEmpty() ? "#e07a8a" : DIM) + "; -fx-font-size:11px;");
+            if (newName.getText() == null || newName.getText().isBlank() || newName.getText().equals("新的世界")) {
+                newName.setText(SaveFactory.suggestName(dir));
+            }
+            createNew.setDisable(!hasTemplate);
+            if (!hasTemplate) {
+                if (createNew.isSelected()) useExisting.setSelected(true);
+                setStepHint(stepHint, "这个实例还没有可用作模板的存档：先在游戏里进一次世界，再回来新建。");
+            } else {
+                setStepHint(stepHint, "");
+            }
+        };
+        instBox.valueProperty().addListener((o, a, b) -> refreshSaves[0].run());
+        refreshSaves[0].run();
+
+        boolean[] stepTwo = {false};
+        Runnable[] switchStep = new Runnable[1];
+        switchStep[0] = () -> {
+            step1.setVisible(!stepTwo[0]);
+            step1.setManaged(!stepTwo[0]);
+            step2.setVisible(stepTwo[0]);
+            step2.setManaged(stepTwo[0]);
+            backBtn.setVisible(stepTwo[0]);
+            backBtn.setManaged(stepTwo[0]);
+            confirmBtn.setText(stepTwo[0] ? "创建并进入" : "下一步");
+            confirmBtn.setDisable(false);
+            st.sizeToScene();
+            centerOnOwner(st, root.getScene() == null ? null : root.getScene().getWindow());
+        };
+
+        Runnable paintSaveBoxes = () -> {
+            boolean useNew = createNew.isSelected();
+            existingBox.setVisible(!useNew);
+            existingBox.setManaged(!useNew);
+            newBox.setVisible(useNew);
+            newBox.setManaged(useNew);
+            st.sizeToScene();
+            centerOnOwner(st, root.getScene() == null ? null : root.getScene().getWindow());
+        };
+        saveMode.selectedToggleProperty().addListener((o, a, b) -> {
+            paintSaveMode.run();
+            paintSaveBoxes.run();
+        });
+        paintSaveBoxes.run();
+
         closeBtn.setOnAction(e -> st.close());
         cancelBtn.setOnAction(e -> st.close());
+        backBtn.setOnAction(e -> {
+            stepTwo[0] = false;
+            stepHint.setText("");
+            switchStep[0].run();
+        });
 
         confirmBtn.setOnAction(e -> {
-            InstanceState stt = instanceState();
-            if (stt != InstanceState.OK) {
-                setCreateHint(hint, stt == InstanceState.NONE
-                        ? "你还没有安装游戏版本，建了房也开不了世界。先在左侧「下载版本 / 加载器」装一个版本。"
-                        : "当前选中的实例已经不存在了，建房要用它开局域网。先回主页左侧选一个已安装的版本，再回来创建房间。", true);
+            // 第一步只校验房间本身，通过后切到第二步；真正建房在第二步点「创建并进入」。
+            if (!stepTwo[0]) {
+                InstanceState stt = instanceState();
+                if (stt != InstanceState.OK) {
+                    setCreateHint(hint, stt == InstanceState.NONE
+                            ? "你还没有安装游戏版本，建了房也开不了世界。先在左侧「下载版本 / 加载器」装一个版本。"
+                            : "当前选中的实例已经不存在了，建房要用它开局域网。先回主页左侧选一个已安装的版本，再回来创建房间。", true);
+                    return;
+                }
+                boolean pwdMode = visPassword.isSelected();
+                String pwd = pwdField.getText() == null ? "" : pwdField.getText().trim();
+                if (pwdMode && !pwd.matches("\\d{4}")) {
+                    setCreateHint(hint, "密码房需要设置 4 位数字入房密码。", true);
+                    return;
+                }
+                setCreateHint(hint, "", false);
+                stepTwo[0] = true;
+                switchStep[0].run();
+                Platform.runLater(() -> {
+                    if (instBox.isVisible()) instBox.requestFocus();
+                });
+                return;
+            }
+
+            LocalVersions.LocalVersion iv = instBox.getValue();
+            if (iv == null) {
+                setStepHint(stepHint, "先选一个要用来开房的游戏实例。");
                 return;
             }
             boolean pwdMode = visPassword.isSelected();
             String pwd = pwdField.getText() == null ? "" : pwdField.getText().trim();
-            if (pwdMode && !pwd.matches("\\d{4}")) {
-                setCreateHint(hint, "密码房需要设置 4 位数字入房密码。", true);
-                return;
-            }
             String title = titleField.getText() == null ? "" : titleField.getText().trim();
             if (title.isEmpty()) title = defTitle;
             String visibility = pwdMode ? "password" : "public";
             String roomTitle = title;
 
-            setCreateHint(hint, "正在创建房间…", false);
+            java.nio.file.Path dir = savesDirFor(iv.id());
+            String saveId;
+            if (createNew.isSelected()) {
+                java.nio.file.Path template = SaveFactory.newestTemplate(dir);
+                if (template == null) {
+                    setStepHint(stepHint, "这个实例还没有可用作模板的存档，先在游戏里创建一个世界再回来新建。");
+                    return;
+                }
+                String worldName = newName.getText() == null ? "" : newName.getText().trim();
+                if (worldName.isEmpty()) worldName = SaveFactory.suggestName(dir);
+                int gameType = creative.isSelected() ? 1 : 0;
+                int difficulty = Math.max(0, Math.min(3, difficultyBox.getSelectionModel().getSelectedIndex()));
+                boolean allowCheats = cheats.isSelected();
+                boolean bonus = bonusChest.isSelected();
+                long seed = SaveFactory.parseSeed(seedField.getText());
+                try {
+                    saveId = SaveFactory.create(dir, new SaveFactory.NewWorld(
+                            worldName, seed, gameType, difficulty, allowCheats, bonus), template);
+                } catch (Exception ex) {
+                    setStepHint(stepHint, "新建存档失败：" + ex.getMessage());
+                    return;
+                }
+            } else {
+                SaveFactory.SaveEntry se = saveBox.getValue();
+                if (se == null) {
+                    setStepHint(stepHint, "这个实例还没有存档：切到「新建存档」，或用游戏先创建一个。");
+                    return;
+                }
+                saveId = se.id();
+            }
+
+            app.config.selectedVersionId = iv.id();
+            try {
+                com.jwh.launcher.config.ConfigManager.save(app.config);
+            } catch (Exception ignored) {
+            }
+            MultiplayerView.hostSaveName = saveId;
+            MultiplayerView.autoLaunchHost = true;
+            MultiplayerView.hostVersionId = iv.id();
+
+            setStepHint(stepHint, "正在创建房间…");
             confirmBtn.setDisable(true);
+            backBtn.setDisable(true);
             cancelBtn.setDisable(true);
             closeBtn.setDisable(true);
             titleField.setDisable(true);
             visPublic.setDisable(true);
             visPassword.setDisable(true);
             pwdField.setDisable(true);
+            instBox.setDisable(true);
+            saveBox.setDisable(true);
+            useExisting.setDisable(true);
+            createNew.setDisable(true);
 
             startCreate(roomTitle, visibility, pwdMode ? pwd : "", () -> {
                 st.close();
                 app.showMultiplayerRoom();
             }, msg -> {
                 confirmBtn.setDisable(false);
+                backBtn.setDisable(false);
                 cancelBtn.setDisable(false);
                 closeBtn.setDisable(false);
                 titleField.setDisable(false);
                 visPublic.setDisable(false);
                 visPassword.setDisable(false);
                 pwdField.setDisable(false);
-                setCreateHint(hint, "创建失败：" + msg, true);
+                instBox.setDisable(false);
+                saveBox.setDisable(false);
+                useExisting.setDisable(false);
+                createNew.setDisable(false);
+                MultiplayerView.autoLaunchHost = false;
+                MultiplayerView.hostSaveName = "";
+                setStepHint(stepHint, "创建失败：" + msg);
             });
         });
 
@@ -565,6 +892,14 @@ public class MultiplayerLobbyView {
     private void setCreateHint(Label hint, String text, boolean error) {
         hint.setStyle("-fx-text-fill:" + (error ? "#e07a8a" : DIM) + "; -fx-font-size:11px;");
         hint.setText(text);
+    }
+
+    /** 第二步自己的提示行：错误/进度只写在弹窗里，不挤到第一步的提示上。 */
+    private void setStepHint(Label stepHint, String text) {
+        boolean show = text != null && !text.isBlank();
+        stepHint.setText(show ? text : "");
+        stepHint.setVisible(show);
+        stepHint.setManaged(show);
     }
 
     /** 把弹窗摆到主窗口正中（按当前尺寸算，切房型后会重新调用）。 */
@@ -1067,8 +1402,18 @@ public class MultiplayerLobbyView {
         try {
             if (!app.config.versionIsolation) return app.config.minecraftPath().resolve("saves");
             String id = app.config.selectedVersionId;
-            if (id == null || id.isBlank()) return null;
-            return app.config.gameDirFor(id).resolve("saves");
+            return savesDirFor(id);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 指定实例的存档目录（建房第二步换实例时按它扫描）。 */
+    private java.nio.file.Path savesDirFor(String versionId) {
+        try {
+            if (versionId == null || versionId.isBlank()) return null;
+            if (!app.config.versionIsolation) return app.config.minecraftPath().resolve("saves");
+            return app.config.gameDirFor(versionId).resolve("saves");
         } catch (Exception e) {
             return null;
         }

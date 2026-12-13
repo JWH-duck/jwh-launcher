@@ -205,6 +205,8 @@ public class HomeView {
 
     /** 「多人游戏」待生效的服务器地址：点按钮时填，launch() 里消费一次后清空。 */
     private String pendingQuickPlay;
+    /** 房主建房时选中的存档：本次启动直接进这个世界（quickPlaySingleplayer）。 */
+    private String pendingQuickPlaySingleplayer;
     /** 上一次填过的服务器地址（只存在内存里，方便下次改个端口就启动）。 */
     private String lastServer = "";
 
@@ -2468,6 +2470,7 @@ public class HomeView {
 
     /** 给「多人游戏」面板用：直接把游戏拉起来连到指定地址（房间号联机成功走这里）。 */
     public void launchToServer(String addr) {
+        ensureSelectedVersion();
         LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
         if (v == null) {
             Ui.error("无法启动", "当前没有可用的游戏版本：请先在左侧「下载版本 / 加载器」装一个版本"
@@ -2479,7 +2482,66 @@ public class HomeView {
                     + "陶瓦已经把房主的房间广播进游戏多人列表，进「多人游戏」列表里点「陶瓦房间」即可。");
         }
         pendingQuickPlay = addr;
+        pendingQuickPlaySingleplayer = null;
         launch();
+    }
+
+    /**
+     * 房主建房后点「开始游戏」：直接把游戏拉进建房时选中的本地存档。
+     *
+     * @param saveId saves 下的存档文件夹名；空 = 普通启动（旧行为）
+     */
+    public void launchToLocalWorld(String saveId) {
+        ensureSelectedVersion();
+        LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
+        if (v == null) {
+            Ui.error("无法启动", "当前没有可用的游戏版本：请先在左侧「下载版本 / 加载器」装一个版本。");
+            return;
+        }
+        pendingQuickPlay = null;
+        pendingQuickPlaySingleplayer = saveId == null || saveId.isBlank() ? null : saveId.trim();
+        if (pendingQuickPlaySingleplayer != null && !supportsQuickPlaySingle(v.id())) {
+            app.showToast("当前实例（" + v.id() + "）不支持直达存档，将普通启动；进游戏后手动打开「"
+                    + pendingQuickPlaySingleplayer + "」并开局域网。");
+            pendingQuickPlaySingleplayer = null;
+        }
+        launch();
+    }
+
+    /** 让版本下拉的选中项跟 config.selectedVersionId 对齐（大厅里选了别的实例后直接启动用）。 */
+    private void ensureSelectedVersion() {
+        String want = app.config.selectedVersionId;
+        if (want == null || want.isBlank()) return;
+        LocalVersions.LocalVersion cur = versionList.getSelectionModel().getSelectedItem();
+        if (cur != null && want.equals(cur.id())) return;
+        for (LocalVersions.LocalVersion x : versionList.getItems()) {
+            if (want.equals(x.id())) {
+                versionList.getSelectionModel().select(x);
+                return;
+            }
+        }
+    }
+
+    /** 该版本的启动参数里有没有 quickPlaySingleplayer（整合包实例看 inheritsFrom 的基础版本）。 */
+    private boolean supportsQuickPlaySingle(String id) {
+        return versionJsonDeclares(id, "quickPlaySingleplayer");
+    }
+
+    private boolean versionJsonDeclares(String id, String arg) {
+        try {
+            Path p = app.config.versionsPath().resolve(id).resolve(id + ".json");
+            if (!Files.isRegularFile(p)) return false;
+            String s = Files.readString(p, StandardCharsets.UTF_8);
+            if (s.contains(arg)) return true;
+            Matcher m = Pattern.compile("\"inheritsFrom\"\\s*:\\s*\"([^\"]+)\"").matcher(s);
+            if (!m.find()) return false;
+            String base = m.group(1);
+            Path bp = app.config.versionsPath().resolve(base).resolve(base + ".json");
+            if (!Files.isRegularFile(bp)) return false;
+            return Files.readString(bp, StandardCharsets.UTF_8).contains(arg);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public LauncherApp app() {
@@ -2685,6 +2747,8 @@ public class HomeView {
         // 「多人游戏」带的地址只用这一次，无论成功失败都不留给下一次普通启动
         final String quickPlay = pendingQuickPlay;
         pendingQuickPlay = null;
+        final String quickPlaySingleplayer = pendingQuickPlaySingleplayer;
+        pendingQuickPlaySingleplayer = null;
         final long clickAtNs = System.nanoTime();
         // 游戏加载阶段把本机 CPU 让出来：暂停主页背景粒子（78 个高斯模糊圆、16ms 一帧）
         app.setGameRunning(true);
@@ -2714,7 +2778,7 @@ public class HomeView {
             // 抓到特征就立刻在「游戏输出」里写一段针对性说明，玩家不用等我们远程猜。
             final java.util.concurrent.atomic.AtomicBoolean kickHintShown =
                     new java.util.concurrent.atomic.AtomicBoolean(false);
-            Process p = app.gameLauncher.launch(v.id(), acc, javaExe, ss, quickPlay, line -> {
+            Process p = app.gameLauncher.launch(v.id(), acc, javaExe, ss, quickPlay, quickPlaySingleplayer, line -> {
                 // 联机端口由陶瓦自己扫（它监听游戏发出的局域网广播），启动器不再解析游戏日志
                 if (firstLineNs.compareAndSet(0L, System.nanoTime())) {
                     app.gameLogSink.append("[JWH] 启动器侧准备完成，用时 "

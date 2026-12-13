@@ -55,6 +55,11 @@ public final class MultiplayerView {
     static volatile String activeShort = "";
     /** 本次建房从发号服务器拿到的完整码。 */
     static volatile String expectedCode = "";
+    /** 建房第二步选中的实例与存档；房主进入房间后直接按它启动。 */
+    static volatile String hostVersionId = "";
+    static volatile String hostSaveName = "";
+    /** 建房成功后房主不用再点「开始游戏」，房间页直接拉起游戏。 */
+    static volatile boolean autoLaunchHost;
 
     /** 给包外（LauncherApp 关闭窗口）读当前房间号，用于房主退出时释放房间。 */
     public static String activeShortCode() {

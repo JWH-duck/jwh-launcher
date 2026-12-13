@@ -118,8 +118,23 @@
 .text-field .text {
     -fx-text-fill: #e8eaed;
 }
+.combo-box .arrow-button {
+    -fx-background-color: transparent;
+    -fx-background-radius: 0 8 8 0;
+}
+.jwh-lobby-picker .arrow-button {
+    -fx-background-color: #3e3044;
+    -fx-background-radius: 0 9 9 0;
+}
+.jwh-lobby-picker .arrow-button:hover {
+    -fx-background-color: #46364d;
+}
+.jwh-lobby-picker .list-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: #f2eef4;
+}
 .combo-box .arrow-button .arrow {
-    -fx-background-color: #b9bfc7;
+    -fx-background-color: #d9c9e0;
 }
 
 .scroll-bar:vertical, .scroll-bar:horizontal {
@@ -224,19 +239,21 @@
 }
 
 .combo-box-popup .list-view {
-    -fx-background-color: #2c2336;
+    -fx-background-color: #3e3044;
     -fx-background-radius: 10;
-    -fx-border-color: rgba(255, 255, 255, 0.14);
+    -fx-border-color: rgba(236, 166, 214, 0.30);
+    -fx-border-radius: 10;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.45), 14, 0.2, 0, 6);
     -fx-padding: 4;
 }
 .combo-box-popup .list-cell {
     -fx-background-color: transparent;
-    -fx-text-fill: #e8eaed;
+    -fx-text-fill: #f2eef4;
     -fx-background-radius: 8;
     -fx-padding: 8 12;
 }
 .combo-box-popup .list-cell:hover {
-    -fx-background-color: rgba(255, 255, 255, 0.08);
+    -fx-background-color: rgba(236, 166, 214, 0.16);
 }
 .combo-box-popup .list-cell:filled:selected {
     -fx-background-color: #d982c2;

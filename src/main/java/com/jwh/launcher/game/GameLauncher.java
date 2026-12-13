@@ -175,8 +175,10 @@ public class GameLauncher {
         return v != null && v.optString("mainClass", "").startsWith("net.neoforged.fml.startup.");
     }
 
-    /** 直达服务器（多人游戏）用：本线程本次组装是否带 quickPlay，影响 version.json 里 rules 的 features 判定。 */
+    /** 直达服务器 / 直达存档用：本线程本次组装是否带 quickPlay，影响 version.json 里 rules 的 features 判定。 */
     private final ThreadLocal<Boolean> quickPlayActive = ThreadLocal.withInitial(() -> false);
+    /** 本次是否带 quickPlaySingleplayer（房主建房后直接进选中的存档）。 */
+    private final ThreadLocal<Boolean> quickPlaySingleActive = ThreadLocal.withInitial(() -> false);
 
     /** 组装启动命令（普通启动：进游戏停在主菜单）。 */
     public LaunchCommand buildCommand(String versionId, LauncherConfig.Account account,
@@ -191,16 +193,31 @@ public class GameLauncher {
      */
     public LaunchCommand buildCommand(String versionId, LauncherConfig.Account account,
                                       Path javaExe, SkinServer skin, String quickPlay) throws IOException {
+        return buildCommand(versionId, account, javaExe, skin, quickPlay, null);
+    }
+
+    /**
+     * 组装启动命令，可直达服务器或直达本地存档。
+     *
+     * @param quickPlaySingleplayer 存档文件夹名（saves 下的 levelId）；null/空 = 不直达存档
+     */
+    public LaunchCommand buildCommand(String versionId, LauncherConfig.Account account,
+                                      Path javaExe, SkinServer skin, String quickPlay,
+                                      String quickPlaySingleplayer) throws IOException {
         // 房客在房间里已经连上房主、却回主页点了一次普通「启动游戏」时，也要直接进房：
         // 这时 state 是 guest-ready，取它的地址补进来。房主/已退出房间（idle）都不会命中。
         String addr = quickPlay;
         if (addr == null || addr.isBlank()) addr = activeGuestAddress();
         boolean qp = addr != null && !addr.isBlank();
+        String sp = quickPlaySingleplayer == null ? "" : quickPlaySingleplayer.trim();
+        boolean qsp = !sp.isEmpty();
         quickPlayActive.set(qp);
+        quickPlaySingleActive.set(qsp);
         try {
-            return buildCommand0(versionId, account, javaExe, skin, qp ? addr.trim() : "");
+            return buildCommand0(versionId, account, javaExe, skin, qp ? addr.trim() : "", sp);
         } finally {
             quickPlayActive.set(false);
+            quickPlaySingleActive.set(false);
         }
     }
 
@@ -216,10 +233,15 @@ public class GameLauncher {
 
     /** 该版本或它继承的基础版本里，arguments.game 是否声明了 quickPlayMultiplayer。 */
     private static boolean supportsQuickPlayArg(JSONObject v, JSONObject base) {
-        return declaresQuickPlay(v) || declaresQuickPlay(base);
+        return declaresArg(v, "--quickPlayMultiplayer") || declaresArg(base, "--quickPlayMultiplayer");
     }
 
-    private static boolean declaresQuickPlay(JSONObject o) {
+    /** 该版本或它继承的基础版本里，arguments.game 是否声明了 quickPlaySingleplayer。 */
+    private static boolean supportsQuickPlaySingleArg(JSONObject v, JSONObject base) {
+        return declaresArg(v, "--quickPlaySingleplayer") || declaresArg(base, "--quickPlaySingleplayer");
+    }
+
+    private static boolean declaresArg(JSONObject o, String arg) {
         if (o == null) return false;
         JSONObject args = Json.optObj(o, "arguments");
         if (args == null) return false;
@@ -231,12 +253,12 @@ public class GameLauncher {
                 Object val = obj.opt("value");
                 if (val instanceof JSONArray arr) {
                     for (int j = 0; j < arr.length(); j++) {
-                        if ("--quickPlayMultiplayer".equals(arr.optString(j, ""))) return true;
+                        if (arg.equals(arr.optString(j, ""))) return true;
                     }
-                } else if (val instanceof String s && s.contains("quickPlayMultiplayer")) {
+                } else if (val instanceof String s && s.contains(arg)) {
                     return true;
                 }
-            } else if (e instanceof String s && s.contains("quickPlayMultiplayer")) {
+            } else if (e instanceof String s && s.contains(arg)) {
                 return true;
             }
         }
@@ -245,7 +267,8 @@ public class GameLauncher {
 
     /** 组装启动命令。account 可为 null（将尝试不传身份参数，一般不推荐）。skin 为离线皮肤注入服务（可 null）。 */
     private LaunchCommand buildCommand0(String versionId, LauncherConfig.Account account,
-                                        Path javaExe, SkinServer skin, String quickPlay) throws IOException {
+                                        Path javaExe, SkinServer skin, String quickPlay,
+                                        String quickPlaySingleplayer) throws IOException {
         JSONObject v = new JSONObject(Files.readString(
                 config.versionsPath().resolve(versionId).resolve(versionId + ".json"),
                 StandardCharsets.UTF_8));
@@ -255,7 +278,7 @@ public class GameLauncher {
         // NeoForge 21.9+ 换了启动架构（mainClass = net.neoforged.fml.startup.*）：版本 json 自带
         // 完整 mainClass/arguments/libraries，classpath 直启，不再走 BootstrapLauncher 模块模式。
         if (versionId.startsWith("neoforge-") && isModernNeoForge(v) && !isStartupNeoForge(v)) {
-            return buildNeoForgeCommand(versionId, account, javaExe, skin, quickPlay);
+            return buildNeoForgeCommand(versionId, account, javaExe, skin, quickPlay, quickPlaySingleplayer);
         }
 
         // 加载器版本（NeoForge/Fabric 等）通过 inheritsFrom 继承基础版本（如 1.21.1）：
@@ -534,7 +557,7 @@ public class GameLauncher {
         } catch (IOException ignored) {
         }
         vars.put("quickPlayPath", quickPlayLog.toString());
-        vars.put("quickPlaySingleplayer", "");
+        vars.put("quickPlaySingleplayer", quickPlaySingleplayer == null ? "" : quickPlaySingleplayer.trim());
         vars.put("quickPlayMultiplayer", quickPlay);
         vars.put("quickPlayRealms", "");
 
@@ -644,6 +667,19 @@ public class GameLauncher {
             gameArgs.add(quickPlay.trim());
         }
 
+        // 直达本地存档（房主建房后直接进选中的世界）。只有声明过该参数的版本才补，
+        // 老版本没有这个开关，塞进去会当成未知参数直接报错。
+        if (quickPlaySingleplayer != null && !quickPlaySingleplayer.isBlank()
+                && !gameArgs.contains("--quickPlaySingleplayer")
+                && supportsQuickPlaySingleArg(v, base)) {
+            if (!gameArgs.contains("--quickPlayPath")) {
+                gameArgs.add("--quickPlayPath");
+                gameArgs.add(vars.get("quickPlayPath"));
+            }
+            gameArgs.add("--quickPlaySingleplayer");
+            gameArgs.add(quickPlaySingleplayer.trim());
+        }
+
         // --- 版本自带 JVM 参数（1.13+ arguments.jvm）---
         // NeoForge 1.21+ 的 version.json 自带完整 JPMS 启动参数：
         //   -DlibraryDirectory=${library_directory}、-p <module-path>、--add-modules ALL-MODULE-PATH、
@@ -722,7 +758,8 @@ public class GameLauncher {
      * data/win_args.txt（已实测跑通），依赖内置清单资源，不依赖网络元数据。
      */
     private LaunchCommand buildNeoForgeCommand(String versionId, LauncherConfig.Account account,
-                                               Path javaExe, SkinServer skin, String quickPlay) throws IOException {
+                                               Path javaExe, SkinServer skin, String quickPlay,
+                                               String quickPlaySingleplayer) throws IOException {
         Path libs = config.librariesPath();
         Path vd = config.versionsPath().resolve(versionId);
         String loaderVersion = versionId.substring("neoforge-".length());
@@ -975,6 +1012,11 @@ public class GameLauncher {
         if (quickPlay != null && !quickPlay.isBlank()) {
             cmd.add("--quickPlayMultiplayer");
             cmd.add(quickPlay.trim());
+        }
+        // 房主建房后直达选中的本地存档
+        if (quickPlaySingleplayer != null && !quickPlaySingleplayer.isBlank()) {
+            cmd.add("--quickPlaySingleplayer");
+            cmd.add(quickPlaySingleplayer.trim());
         }
 
         return new LaunchCommand(cmd, gameDir);
@@ -1441,8 +1483,19 @@ public class GameLauncher {
     public Process launch(String versionId, LauncherConfig.Account account, Path javaExe,
                           SkinServer skin, String quickPlay,
                           Consumer<String> logLine, Consumer<Integer> onExit) throws IOException {
+        return launch(versionId, account, javaExe, skin, quickPlay, null, logLine, onExit);
+    }
+
+    /**
+     * 启动游戏进程，可直达服务器或直达本地存档。
+     *
+     * @param quickPlaySingleplayer 存档文件夹名；null/空 = 不直达存档
+     */
+    public Process launch(String versionId, LauncherConfig.Account account, Path javaExe,
+                          SkinServer skin, String quickPlay, String quickPlaySingleplayer,
+                          Consumer<String> logLine, Consumer<Integer> onExit) throws IOException {
         long buildStartNs = System.nanoTime();
-        LaunchCommand lc = buildCommand(versionId, account, javaExe, skin, quickPlay);
+        LaunchCommand lc = buildCommand(versionId, account, javaExe, skin, quickPlay, quickPlaySingleplayer);
         long buildMs = (System.nanoTime() - buildStartNs) / 1_000_000L;
         // 首次启动准备：新版本第一次打开不弹「选择语言」「辅助功能」引导页，直接进主菜单且默认简体中文
         boolean firstRunPatched = FirstRunSetup.apply(lc.workingDir());
@@ -1592,8 +1645,8 @@ public class GameLauncher {
             case "has_custom_resolution" -> true;
             // 只有本次确实要直达服务器时才声称支持 quickPlay，
             // 否则 1.21.x 的 arguments 会把 --quickPlaySingleplayer 等空参数也塞进命令行。
-            case "has_quick_plays_support" -> quickPlayActive.get();
-            case "is_quick_play_singleplayer" -> false;
+            case "has_quick_plays_support" -> quickPlayActive.get() || quickPlaySingleActive.get();
+            case "is_quick_play_singleplayer" -> quickPlaySingleActive.get();
             case "is_quick_play_multiplayer" -> quickPlayActive.get();
             case "is_quick_play_realms" -> false;
             default -> false;
