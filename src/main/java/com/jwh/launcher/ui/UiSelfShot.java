@@ -63,6 +63,10 @@ public final class UiSelfShot {
             runLobbyMock(app, stage, out);
             return;
         }
+        if ("emptysave".equalsIgnoreCase(scene)) {
+            runEmptySaveMock(app, stage, out);
+            return;
+        }
         if ("permmock".equalsIgnoreCase(scene)) {
             runPermMock(app, stage, out);
             return;
@@ -251,6 +255,83 @@ public final class UiSelfShot {
         }));
     }
 
+
+    /**
+     * 无存档建房预览：往实例下拉里塞一个“空实例”，让第二步真实走无存档分支。
+     * 用来确认「新建存档」不再灰、提示不再是“先在游戏里进一次世界”。
+     */
+    private static void runEmptySaveMock(Object app, Stage stage, File out) {
+        after(1400, () -> {
+            try {
+                app.getClass().getMethod("showMultiplayerLobby").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开联机大厅失败: " + t);
+            }
+            after(2200, () -> {
+                Object view = field(app, "multiplayerLobbyView");
+                if (view == null) {
+                    System.err.println("[uishot] multiplayerLobbyView 为空");
+                    Platform.exit();
+                    return;
+                }
+                try {
+                    view.getClass().getMethod("stop").invoke(view);
+                    java.lang.reflect.Method m = view.getClass()
+                            .getDeclaredMethod("showCreatePanel", boolean.class);
+                    m.setAccessible(true);
+                    m.invoke(view, true);
+                } catch (Throwable t) {
+                    System.err.println("[uishot] 展开创建面板失败: " + t);
+                    Platform.exit();
+                    return;
+                }
+                after(900, () -> {
+                    Object createStage = field(view, "createStage");
+                    if (!(createStage instanceof Stage cs) || cs.getScene() == null) {
+                        System.err.println("[uishot] 找不到建房弹窗");
+                        Platform.exit();
+                        return;
+                    }
+                    javafx.scene.control.ComboBox<?> instBox = null;
+                    java.util.List<javafx.scene.Node> nodes = new java.util.ArrayList<>();
+                    collectNodes(cs.getScene().getRoot(), nodes);
+                    for (javafx.scene.Node n : nodes) {
+                        if (n instanceof javafx.scene.control.ComboBox<?> cb) {
+                            for (Object item : cb.getItems()) {
+                                if (item instanceof com.jwh.launcher.game.LocalVersions.LocalVersion) {
+                                    instBox = cb;
+                                    break;
+                                }
+                            }
+                        }
+                        if (instBox != null) break;
+                    }
+                    if (instBox == null) {
+                        System.err.println("[uishot] 找不到实例下拉");
+                        Platform.exit();
+                        return;
+                    }
+                    @SuppressWarnings("unchecked")
+                    javafx.scene.control.ComboBox<com.jwh.launcher.game.LocalVersions.LocalVersion> box =
+                            (javafx.scene.control.ComboBox<com.jwh.launcher.game.LocalVersions.LocalVersion>) instBox;
+                    com.jwh.launcher.game.LocalVersions.LocalVersion empty =
+                            new com.jwh.launcher.game.LocalVersions.LocalVersion(
+                                    "__jwh_empty_save_preview__", "", false, 0L,
+                                    "1.21.11", "Fabric", "0.19.5", "1.21.11 · Fabric 0.19.5");
+                    box.getItems().add(0, empty);
+                    box.getSelectionModel().select(empty);
+                    after(800, () -> {
+                        fireDialogButton(stage, "下一步");
+                        after(700, () -> {
+                            snapDialog(stage, new File(out, "71-create-new-empty.png"));
+                            System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                            after(400, Platform::exit);
+                        });
+                    });
+                });
+            });
+        });
+    }
 
     private static void runLobbyMock(Object app, Stage stage, File out) {
         after(1200, () -> {

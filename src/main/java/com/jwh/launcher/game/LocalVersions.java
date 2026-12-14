@@ -5,6 +5,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,6 +13,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * 本地已安装版本扫描（versions/<id>/<id>.json 存在即视为已安装）。
@@ -272,6 +275,65 @@ public class LocalVersions {
 
     public Path versionJar(String id) {
         return versionDir(id).resolve(id + ".jar");
+    }
+
+    /**
+     * 目标版本存档的 DataVersion（level.dat 的版本号）。
+     *
+     * <p>原版客户端 jar 里的 {@code version.json} 带 {@code world_version}；加载器版本通常
+     * 没有自己的世界版本，顺着 {@code inheritsFrom} 找到基础版本再读。读不到时用常见版本的
+     * 静态兜底，保证「无存档建房」不会因为解析失败直接不可用。</p>
+     */
+    public int dataVersion(String id) {
+        String cur = id;
+        for (int depth = 0; depth < 8 && cur != null && !cur.isBlank(); depth++) {
+            Path json = versionJson(cur);
+            if (!Files.isRegularFile(json)) break;
+            try {
+                JSONObject o = new JSONObject(Files.readString(json, StandardCharsets.UTF_8));
+                int world = o.optInt("world_version", 0);
+                if (world <= 0) world = readJarWorldVersion(versionJar(cur));
+                if (world > 0) return world;
+                String inherits = o.optString("inheritsFrom", "").trim();
+                if (inherits.isEmpty() || inherits.equals(cur)) break;
+                cur = inherits;
+            } catch (Exception ignored) {
+                break;
+            }
+        }
+        return fallbackDataVersion(id);
+    }
+
+    private static int readJarWorldVersion(Path jar) {
+        if (!Files.isRegularFile(jar)) return 0;
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            ZipEntry entry = zip.getEntry("version.json");
+            if (entry == null) return 0;
+            try (InputStream in = zip.getInputStream(entry)) {
+                JSONObject v = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                return v.optInt("world_version", 0);
+            }
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private static int fallbackDataVersion(String id) {
+        String s = id == null ? "" : id.toLowerCase();
+        if (s.contains("26.3")) return 5023;
+        if (s.contains("26.2")) return 4903;
+        if (s.contains("1.21.11")) return 4671;
+        if (s.contains("1.21.4")) return 4189;
+        if (s.contains("1.21.1")) return 3955;
+        if (s.contains("1.21")) return 3953;
+        if (s.contains("1.20.1")) return 3465;
+        if (s.contains("1.20")) return 3463;
+        if (s.contains("1.19")) return 3105;
+        if (s.contains("1.18")) return 2860;
+        if (s.contains("1.17")) return 2724;
+        if (s.contains("1.16.5")) return 2586;
+        if (s.contains("1.16")) return 2566;
+        return 3955;
     }
 
     public boolean exists(String id) {

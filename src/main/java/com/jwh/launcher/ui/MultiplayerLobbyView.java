@@ -722,21 +722,19 @@ public class MultiplayerLobbyView {
             List<SaveFactory.SaveEntry> saves = SaveFactory.list(dir);
             saveBox.getItems().setAll(saves);
             if (!saves.isEmpty()) saveBox.getSelectionModel().selectFirst();
-            boolean hasTemplate = SaveFactory.newestTemplate(dir) != null;
             existingTip.setText(saves.isEmpty()
-                    ? "这个实例还没有存档。可以选「新建存档」，用同实例已有存档作模板生成一个。"
+                    ? "这个实例还没有存档。选「新建存档」会直接生成一个全新世界，不需要先手动进游戏。"
                     : "共 " + saves.size() + " 个存档，默认选最近玩过的那个。");
-            existingTip.setStyle("-fx-text-fill:" + (saves.isEmpty() ? "#e07a8a" : DIM) + "; -fx-font-size:11px;");
+            existingTip.setStyle("-fx-text-fill:" + DIM + "; -fx-font-size:11px;");
             if (newName.getText() == null || newName.getText().isBlank() || newName.getText().equals("新的世界")) {
                 newName.setText(SaveFactory.suggestName(dir));
             }
-            createNew.setDisable(!hasTemplate);
-            if (!hasTemplate) {
-                if (createNew.isSelected()) useExisting.setSelected(true);
-                setStepHint(stepHint, "这个实例还没有可用作模板的存档：先在游戏里进一次世界，再回来新建。");
-            } else {
-                setStepHint(stepHint, "");
+            if (iv != null && saves.isEmpty() && !createNew.isSelected()) {
+                // 无存档时默认切到「新建存档」：否则「已有存档」为空，用户还得自己发现灰掉的按钮。
+                createNew.setSelected(true);
             }
+            createNew.setDisable(false);
+            setStepHint(stepHint, "");
         };
         instBox.valueProperty().addListener((o, a, b) -> refreshSaves[0].run());
         refreshSaves[0].run();
@@ -819,11 +817,9 @@ public class MultiplayerLobbyView {
             java.nio.file.Path dir = savesDirFor(iv.id());
             String saveId;
             if (createNew.isSelected()) {
+                // 有存档就拿最近的 level.dat 当结构模板；一个存档都没有时 SaveFactory 用内置空白模板，
+                // 不再要求房主先手动进一次世界（否则「没有存档 → 进不了世界 → 没有模板」死循环）。
                 java.nio.file.Path template = SaveFactory.newestTemplate(dir);
-                if (template == null) {
-                    setStepHint(stepHint, "这个实例还没有可用作模板的存档，先在游戏里创建一个世界再回来新建。");
-                    return;
-                }
                 String worldName = newName.getText() == null ? "" : newName.getText().trim();
                 if (worldName.isEmpty()) worldName = SaveFactory.suggestName(dir);
                 int gameType = gameMode.getSelectedToggle() != null
@@ -832,9 +828,12 @@ public class MultiplayerLobbyView {
                 boolean allowCheats = cheats.isSelected();
                 boolean bonus = bonusChest.isSelected();
                 long seed = SaveFactory.parseSeed(seedField.getText());
+                String versionName = iv.mcBase() == null || iv.mcBase().isBlank() ? iv.id() : iv.mcBase();
+                int dataVersion = new LocalVersions(app.config).dataVersion(versionName);
                 try {
                     saveId = SaveFactory.create(dir, new SaveFactory.NewWorld(
-                            worldName, seed, gameType, difficulty, allowCheats, bonus), template);
+                            worldName, seed, gameType, difficulty, allowCheats, bonus), template,
+                            dataVersion, versionName);
                 } catch (Exception ex) {
                     setStepHint(stepHint, "新建存档失败：" + ex.getMessage());
                     return;

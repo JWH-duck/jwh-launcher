@@ -1,6 +1,7 @@
 package com.jwh.launcher.util;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -8,6 +9,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.stream.Stream;
+import java.util.zip.GZIPInputStream;
 
 /**
  * 启动器内「新建存档」。
@@ -17,8 +19,12 @@ import java.util.stream.Stream;
  * 只改写名字 / 种子 / 游戏模式 / 作弊开关，并删掉 region、玩家数据等「属于旧世界」的内容。
  * 这样游戏第一次打开时会按新种子重新生成地形，得到的是一个真正的新世界。</p>
  *
- * <p>要求模板与本实例同版本：DataVersion 不一致时游戏会拒绝加载或把世界升级坏掉，
- * 所以宁可拒绝创建，也不跨实例借模板。</p>
+ * <p>实例里一个存档都没有时，用启动器内置的空白 level.dat 模板（由 1.21.11 游戏生成的
+ * 空白世界结构精简而来），运行时按目标版本的 DataVersion 改写后直接创建。这样房主不需要
+ * 先手动进一次世界，也能在联机大厅里新建存档。</p>
+ *
+ * <p>已有存档作模板时仍要求同版本：DataVersion 不一致时游戏可能拒绝加载或把世界升级坏掉，
+ * 所以不会跨实例借模板。</p>
  */
 public final class SaveFactory {
 
@@ -66,20 +72,43 @@ public final class SaveFactory {
     /**
      * 在 savesDir 里新建一个世界。
      *
-     * @param template 同一实例里任一现有存档的 level.dat（作为结构模板）
+     * @param template 同一实例里任一现有存档的 level.dat（作为结构模板）；为 null 时用内置空白模板
+     * @param dataVersion 目标实例的 DataVersion（从版本 jar 的 version.json 读取）
+     * @param versionName 目标实例的版本名（写进 level.dat 的 Version.Name）
      * @return 新存档的文件夹名（quickPlaySingleplayer 用这个名字）
      */
-    public static String create(Path savesDir, NewWorld spec, Path templateLevelDat) throws IOException {
+    public static String create(Path savesDir, NewWorld spec, Path templateLevelDat,
+                                int dataVersion, String versionName) throws IOException {
         if (savesDir == null) throw new IOException("找不到存档目录。");
-        if (templateLevelDat == null || !Files.isRegularFile(templateLevelDat)) {
-            throw new IOException("这个实例还没有可用作模板的存档：先在游戏里创建一个世界，再回来新建。");
-        }
+        boolean blank = templateLevelDat == null || !Files.isRegularFile(templateLevelDat);
         String name = spec.name() == null ? "" : spec.name().trim();
         if (name.isEmpty()) name = "新的世界";
         if (name.length() > 32) name = name.substring(0, 32);
 
-        Nbt.Tag root = Nbt.readGzip(templateLevelDat);
+        Nbt.Tag root;
+        if (blank) {
+            root = readBlankTemplate();
+        } else {
+            root = Nbt.readGzip(templateLevelDat);
+        }
         Nbt.Tag data = Nbt.dataOf(root);
+        if (blank) {
+            // 内置模板按 1.21.1 结构生成；目标版本更高时先让游戏自己升级，
+            // 避免把 1.21.11 的新标签硬塞给 26.x 后因缺少新字段读不出来。
+            int dv = dataVersion > 0 ? Math.min(dataVersion, 4671) : 3955;
+            Nbt.putInt(data, "DataVersion", dv);
+            Nbt.Tag ver = Nbt.compound(data, "Version");
+            Nbt.putInt(ver, "Id", dv);
+            Nbt.putString(ver, "Name", versionName == null || versionName.isBlank() ? "1.21.1" : versionName);
+            Nbt.putByte(ver, "Snapshot", (byte) 0);
+            Nbt.putString(ver, "Series", "main");
+            Nbt.putByte(data, "initialized", (byte) 0);
+            for (String key : List.of("Player", "spawn", "DragonFight", "ScheduledEvents",
+                    "CustomBossEvents", "WanderingTraderId", "WanderingTraderSpawnChance",
+                    "WanderingTraderSpawnDelay", "ServerBrands")) {
+                Nbt.remove(data, key);
+            }
+        }
         Nbt.putString(data, "LevelName", name);
         Nbt.putInt(data, "GameType", spec.gameType());
         Nbt.putByte(data, "Difficulty", (byte) spec.difficulty());
@@ -111,6 +140,16 @@ public final class SaveFactory {
         }
         Files.deleteIfExists(dst.resolve("icon.png"));
         return folder;
+    }
+
+    /** 内置空白 level.dat：1.21.1 结构，已去掉玩家、龙战、天气、游戏规则等旧世界状态。 */
+    private static Nbt.Tag readBlankTemplate() throws IOException {
+        try (InputStream in = SaveFactory.class.getResourceAsStream("/blank-level.dat")) {
+            if (in == null) throw new IOException("启动器内置的空白存档模板缺失，请重新安装启动器。");
+            try (InputStream gzip = new GZIPInputStream(in)) {
+                return Nbt.read(gzip);
+            }
+        }
     }
 
     /** 文件夹名：去掉路径分隔符与 Windows 非法字符，重名加 -2、-3。 */
