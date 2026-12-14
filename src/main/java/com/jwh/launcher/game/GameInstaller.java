@@ -479,6 +479,18 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
         // === 5. srg/extra（neoform 产物）从内置资源释放 ===
         releaseNeoFormArtifacts(fml, listener);
 
+        // === 5.5 补丁层与加载器同代校验 ===
+        // 磁盘上已存在的 srg 一律沿用，但它的补丁集可能比本实例的加载器新（多了一批新钩子的调用），
+        // 运行期会 NoSuchMethodError 崩世界。安装收尾时先用内置同代产物把错配纠正掉。
+        String nfFormForGuard = fml.get("neoFormVersion");
+        if (nfFormForGuard != null && !nfFormForGuard.isBlank()) {
+            boolean fixed = NeoForgePatchGuard.repair(config.librariesPath(),
+                    mcVersion + "-" + nfFormForGuard, loaderVersion);
+            if (fixed && listener != null) {
+                listener.onProgress("已修复 NeoForge 补丁层与加载器（" + loaderVersion + "）版本不匹配", 100, 100);
+            }
+        }
+
         // === 6. minecraft.jar（game layer 模块）：client jar 无 module-info，
         // securejarhandler 按文件名派生自动模块名，须以 minecraft.jar 命名提供，
         // 否则 runTarget 的 layer.findModule("minecraft") 报 NoSuchElementException。 ===

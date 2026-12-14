@@ -930,6 +930,12 @@ public class GameLauncher {
         // 此时 FML 按 Maven 坐标找不到 srg/extra，minecraft 模块无类，报 CNFE LoadingOverlay。
         ensureGameLayerArtifacts(libs, mcVersion, neoFormVersion, loaderVersion);
 
+        // 共享补丁层（client-<mc>-<neoform>-srg.jar）与加载器必须同代。旧加载器的 universal
+        // （如 21.1.250）没有 EventHooks 的附魔掉落钩子，而新补丁集的 ApplyBonusCount 会调用它，
+        // 于是进世界后水流冲掉方块、触发掉落表那一刻就 NoSuchMethodError，世界 tick 崩溃、退出 -1。
+        // 这里在拉起 JVM 前把超前/错配的补丁层换回内置同代产物；实在无法匹配则给出明确提示。
+        NeoForgePatchGuard.repair(libs, mcVersion + "-" + neoFormVersion, loaderVersion);
+
         // 身份参数（与 buildCommand 同一套逻辑）
         boolean injected = false;
         String injectRoot = "";
