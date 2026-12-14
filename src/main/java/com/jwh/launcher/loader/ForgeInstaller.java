@@ -103,9 +103,13 @@ public class ForgeInstaller {
                     {"net/neoforged/neoforge/", loader, "neoforge-" + loader + "-client.jar"},
                     {"net/neoforged/neoforge/", loader, "neoforge-" + loader + "-universal.jar"}};
         } else if (p == Platform.FORGE) {
+            // 1.20.1 等版本的官方安装器只产出 -universal.jar（装进 libraries 下），并不产出 -client.jar。
+            // 只认 client.jar 会把「安装器已成功」误判为失败，进而回退弹出 Forge GUI。
             groups = new String[][]{
                     {"net/minecraftforge/forge/", mc + "-" + loader, "forge-" + mc + "-" + loader + "-client.jar"},
-                    {"net/neoforged/forge/", mc + "-" + loader, "forge-" + mc + "-" + loader + "-client.jar"}};
+                    {"net/minecraftforge/forge/", mc + "-" + loader, "forge-" + mc + "-" + loader + "-universal.jar"},
+                    {"net/neoforged/forge/", mc + "-" + loader, "forge-" + mc + "-" + loader + "-client.jar"},
+                    {"net/neoforged/forge/", mc + "-" + loader, "forge-" + mc + "-" + loader + "-universal.jar"}};
         } else {
             groups = new String[][]{
                     {"net/neoforged/forge/", mc + "-" + loader, "forge-" + mc + "-" + loader + "-client.jar"},
@@ -461,7 +465,7 @@ public class ForgeInstaller {
 
         // Java 路径统一防御：上游可能传入 null / 空串（无可用 Java 时 JavaChoice 为 null），
         // 直接 toString 会让 ProcessBuilder 抛 "Cannot run program \"\""（error=87）。
-        Path java = resolveJava(javaExe);
+        Path java = resolveJava(javaExe, mc, log);
 
         // 官方安装器要求目标目录存在 launcher_profiles.json（官方启动器配置），
         // 否则报 "There is no minecraft launcher profile ... you need to run the launcher first!"
@@ -526,9 +530,13 @@ public class ForgeInstaller {
         Path rtJar = runtimeJar(p, mc, loaderVersion);
         boolean installed = jsonOk && rtJar != null;
 
-        // 回退：极老安装器不认 --installClient（参数报错或照样弹窗口），此时退回官方窗口模式，
-        // 由玩家在窗口里完成；提示给出确切目录，避免装到默认游戏目录。
-        if (exit != 0 || !installed) {
+        // 回退：只有「没有任何安装产物」时才打开官方窗口。退出码不能作为唯一依据——
+        // 安装器可能已写好版本 json 与 universal jar，却因内部清理/网络提示返回非 0；
+        // 此时再弹 GUI 会让玩家误装到默认 .minecraft 目录。
+        if (!installed) {
+            if (exit != 0) {
+                log.accept("[提示] 安装器退出码 " + exit + "，但未发现完整安装产物，改为打开官方窗口。");
+            }
             if (listener != null) {
                 listener.onProgress("无头安装未完成，回退官方安装器窗口：请选择目录「"
                         + config.minecraftDir + "」并点击 Install Client", 0, 1);
@@ -542,15 +550,17 @@ public class ForgeInstaller {
             jsonOk = Files.exists(vd.resolve(versionId + ".json"));
             rtJar = runtimeJar(p, mc, loaderVersion);
             installed = jsonOk && rtJar != null;
+        } else if (exit != 0) {
+            log.accept("[提示] 安装器退出码 " + exit + "，但版本配置与加载器 jar 均已就位，按安装成功处理。");
         }
 
-        if (exit != 0 || !installed) {
+        if (!installed) {
             List<String> missing = new ArrayList<>();
             if (!jsonOk) missing.add("版本配置文件 " + versionId + ".json");
             if (rtJar == null) {
                 String hint = (p == Platform.NEOFORGE && neoforgeSupported(mc))
                         ? "neoforge-" + loaderVersion + "-client.jar 或 neoforge-" + loaderVersion + "-universal.jar"
-                        : "forge-" + mc + "-" + loaderVersion + "-client.jar";
+                        : "forge-" + mc + "-" + loaderVersion + "-client.jar 或 forge-" + mc + "-" + loaderVersion + "-universal.jar";
                 missing.add("加载器客户端 jar（" + hint + "）");
             }
             String miss = missing.isEmpty() ? "" : "；缺少：" + String.join("、", missing);
@@ -596,18 +606,47 @@ public class ForgeInstaller {
     }
 
     /**
-     * 规范化传给安装器的 Java 路径：null / 空白 / 失效路径时回退到本机扫描到的首个 Java；
-     * 仍不可用则抛出明确错误，不再把空串交给 ProcessBuilder（否则报 Cannot run program ""，error=87）。
+     * 规范化传给安装器的 Java 路径：优先使用与游戏版本匹配的 Java。
+     * 旧逻辑直接取 javaRuntimes 第一项（按主版本倒序，通常是最新的 25），
+     * 但 Forge 1.20.1 的安装器/处理器需要 Java 17；用 25 跑会在无头安装阶段失败，
+     * 随后回退弹出官方 GUI。这里按 MC 版本推荐主版本，优先精确匹配。
      */
-    private Path resolveJava(Path given) throws java.io.IOException {
+    private Path resolveJava(Path given, String mc, Consumer<String> log) throws java.io.IOException {
+        int want = JavaFinder.recommendJavaMajor(mc);
+        int givenMajor = -1;
         if (given != null) {
             String g = given.toString().trim();
             if (!g.isEmpty() && (Files.exists(given) || "java".equals(g) || "javaw".equals(g))) {
-                return given;
+                try {
+                    String v = JavaFinder.readVersion(given);
+                    givenMajor = v == null ? -1 : JavaFinder.parseMajor(v);
+                } catch (Exception ignored) {
+                }
+                if (want <= 0 || givenMajor == want || givenMajor <= 0) {
+                    return given;
+                }
+                if (log != null) {
+                    log.accept("[提示] 传入 Java " + givenMajor + "，" + mc + " 推荐 Java " + want
+                            + "；自动改用匹配的 Java 运行时。");
+                }
             }
         }
         try {
             List<JavaFinder.JavaRuntime> runtimes = JavaFinder.find();
+            JavaFinder.JavaRuntime exact = null;
+            JavaFinder.JavaRuntime higher = null;
+            for (JavaFinder.JavaRuntime r : runtimes) {
+                if (r.javaExe() == null) continue;
+                if (r.major() == want) {
+                    exact = r;
+                    break;
+                }
+                if (r.major() > want && (higher == null || r.major() < higher.major())) {
+                    higher = r;
+                }
+            }
+            if (exact != null) return exact.javaExe();
+            if (higher != null) return higher.javaExe();
             for (JavaFinder.JavaRuntime r : runtimes) {
                 if (r.javaExe() != null) return r.javaExe();
             }
@@ -642,6 +681,12 @@ public class ForgeInstaller {
                 JSONObject art = dl == null ? null : Json.optObj(dl, "artifact");
                 String path = art == null ? "" : art.optString("path", "");
                 if (path.isBlank()) path = relFromName(lib.optString("name", ""));
+                // 安装器已经把部分构件打包在自己内部（maven/ 目录），例如 1.20.1 的
+                // forge-...-universal.jar。这些构件在远程 maven 本来就不存在，预热去下只会
+                // 连续 404 / 超时并拖慢导入；安装器会自行从内嵌副本释放。
+                if (!path.isBlank() && (zf.getEntry("maven/" + path) != null || zf.getEntry(path) != null)) {
+                    continue;
+                }
                 if (!path.isBlank() && seen.add(path)) rels.add(path);
             }
         } catch (Exception ignored) {
