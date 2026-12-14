@@ -402,6 +402,21 @@ public class GameLauncher {
         List<String> cmd = new ArrayList<>();
         cmd.add(javaExe.toString());
 
+        // NeoForge/Forge 26.x 的 version.json 只带自己的 jvm 参数，原版 26.x 的
+        // -Djna.tmpdir / -Dorg.lwjgl.system.SharedLibraryExtractPath /
+        // -Dio.netty.native.workdir 不会自动继承；这里做一份 natives 根目录兜底，
+        // 让 LWJGL/JNA/Netty 优先落到基础版本已经解压好的目录。
+        Path gameDir = config.gameDirFor(versionId);
+        Path nativesRoot = resolveNativesRoot(gameDir, inherited, nativeDirs);
+
+        // 26.x 在 Java 25 上需要更大的 JVM 栈阴影页：原版 26.3 的 arguments.jvm 自带
+        // -XX:StackShadowPages=32，加载器版本覆盖 JVM 参数后这项会丢失；资源重载阶段
+        // 字体/纹理图集调用链较深，默认值会在 Windows 上触发原生层访问冲突
+        // （退出码 -1073741819 / 0xC0000005）。这里按基础版本号补回，且只在 Windows 生效。
+        if (OSUtil.currentOs() == OSUtil.OS.WINDOWS && isMc26OrNewer(inherited)) {
+            cmd.add("-XX:StackShadowPages=32");
+        }
+
         // JVM 内存
         cmd.add("-Xms" + Math.max(512, config.minMemory) + "M");
         cmd.add("-Xmx" + Math.max(1024, config.maxMemory) + "M");
@@ -436,6 +451,22 @@ public class GameLauncher {
         // 原生库
         if (!nativeDirs.isEmpty()) {
             cmd.add("-Djava.library.path=" + String.join(java.io.File.pathSeparator, nativeDirs));
+        }
+        // 26.x 原版把 natives 解压成 <natives>/lwjgl、/jna、/netty 子目录，并在
+        // arguments.jvm 里用 ${natives_directory}/xxx 指向它们。加载器版本覆盖原版 jvm
+        // 参数后，这里补一份路径兜底，避免 dll 落到默认临时目录；真正解决 26.x 启动
+        // 崩溃的是上面的 -XX:StackShadowPages。
+        Path lwjglNatives = nativesRoot.resolve("lwjgl");
+        if (Files.isDirectory(lwjglNatives)) {
+            cmd.add("-Dorg.lwjgl.system.SharedLibraryExtractPath=" + lwjglNatives);
+            Path jnaNatives = nativesRoot.resolve("jna");
+            if (Files.isDirectory(jnaNatives)) cmd.add("-Djna.tmpdir=" + jnaNatives);
+            Path nettyNatives = nativesRoot.resolve("netty");
+            if (Files.isDirectory(nettyNatives)) cmd.add("-Dio.netty.native.workdir=" + nettyNatives);
+        }
+        Path javaNatives = nativesRoot.resolve("java");
+        if (Files.isDirectory(javaNatives)) {
+            cmd.add("-Djava.library.path=" + javaNatives);
         }
         // 自定义 JVM 参数
         if (config.jvmArgs != null && !config.jvmArgs.isBlank()) {
@@ -477,7 +508,6 @@ public class GameLauncher {
         com.jwh.launcher.util.AutoLanInject.appendIfHosting(cmd, ConfigManager.configPath().getParent());
 
         // 参数模板
-        Path gameDir = config.gameDirFor(versionId);
         Files.createDirectories(gameDir);
         // 预写 fml.toml（关闭早期显示窗口兜底）：NeoForge 官方 FAQ 指定改 config/fml.toml 的
         // earlyWindowControl=true→false；若该键缺失，FML 启动时会自动补 true。
@@ -546,8 +576,7 @@ public class GameLauncher {
         // 版本模板里的 ${natives_directory}/${classpath} 必须给实值：
         // 以前不填 → 命令行里留下字面量 "${classpath}"（多出一条垃圾 -cp）和
         // "-Djava.library.path=${natives_directory}"（还会在实例目录里建出一个同名垃圾目录）。
-        vars.put("natives_directory", nativeDirs.isEmpty()
-                ? gameDir.resolve("natives").toString() : nativeDirs.iterator().next().toString());
+        vars.put("natives_directory", nativesRoot.toString());
         vars.put("classpath", String.join(java.io.File.pathSeparator, classpath));
         // quickPlayPath 是 MC 记录「这次快速游玩去哪了」的日志文件，必须是真实路径；
         // 以前传空串，命令里就是 "--quickPlayPath <空>"，既无意义也容易触发各版本不同的异常分支。
@@ -750,6 +779,48 @@ public class GameLauncher {
     }
 
     /**
+     * Minecraft 26.x 及更高版本号（如 26.3、26.3.0）。仅用于补 Java 25 的栈参数。
+     */
+    private static boolean isMc26OrNewer(String version) {
+        if (version == null) return false;
+        String v = version.trim();
+        if (v.startsWith("neoforge-")) v = v.substring("neoforge-".length());
+        if (v.startsWith("forge-")) v = v.substring("forge-".length());
+        if (v.startsWith("fabric-loader-")) {
+            int underscore = v.lastIndexOf('-');
+            if (underscore > 0) v = v.substring(underscore + 1);
+        }
+        return v.matches("2[6-9]\\.\\d+.*") || v.matches("[3-9][0-9]\\.\\d+.*");
+    }
+
+    /**
+     * 26.x 的 natives 目录解析：加载器实例通常没有自己的 natives，原版基础版本
+     * （versions/&lt;inherited&gt;/natives）里才有解压好的 lwjgl/jna/netty dll。
+     * 旧版 Forge 的 natives 仍以 libraries 下的 -natives 目录散放，优先使用。
+     */
+    private Path resolveNativesRoot(Path gameDir, String inherited, Set<String> nativeDirs) {
+        if (!nativeDirs.isEmpty()) {
+            return Path.of(nativeDirs.iterator().next());
+        }
+        Path own = gameDir.resolve("natives");
+        if (hasDirectoryEntries(own)) return own;
+        if (inherited != null && !inherited.isBlank()) {
+            Path base = config.versionsPath().resolve(inherited).resolve("natives");
+            if (hasDirectoryEntries(base)) return base;
+        }
+        return own;
+    }
+
+    private static boolean hasDirectoryEntries(Path dir) {
+        if (!Files.isDirectory(dir)) return false;
+        try (var stream = Files.list(dir)) {
+            return stream.findAny().isPresent();
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    /**
      * NeoForge 1.21+ 官方结构启动命令：
      * -p 模块路径(8 引导 jar) + --add-modules ALL-MODULE-PATH + 定向 JPMS 开放
      * + 官方 ignoreList + -DlibraryDirectory/-DlegacyClassPath(84 库)
@@ -893,6 +964,9 @@ public class GameLauncher {
         cmd.add("-Xmx" + Math.max(1024, config.maxMemory) + "M");
         // 官方 win_args 标准 JVM 参数
         cmd.add("-Djava.net.preferIPv6Addresses=system");
+        if (OSUtil.currentOs() == OSUtil.OS.WINDOWS && isMc26OrNewer(mcVersion)) {
+            cmd.add("-XX:StackShadowPages=32");
+        }
         // 模块路径（官方 8 个引导 jar）
         cmd.add("-p");
         cmd.add(String.join(java.io.File.pathSeparator, toAbsList(libs, moduleRels)));
