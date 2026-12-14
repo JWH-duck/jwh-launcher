@@ -245,6 +245,13 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
         }
         runTasks(libTasks, "修复依赖库", listener);
         stuck.addAll(downloadAssets(v, listener));
+        // 整合包实例自带清单时，把 mods/config/资源包一并按 SHA-1 复检并重下坏文件。
+        // 原生版本没有清单，这一步直接跳过。
+        if (com.jwh.launcher.download.ModpackRepair.hasManifest(vd)) {
+            com.jwh.launcher.download.ModpackRepair.repair(vd, (step, done, total) -> {
+                if (listener != null) listener.onProgress(step, done, total);
+            });
+        }
         if (!stuck.isEmpty()) {
             StringBuilder sb = new StringBuilder("有 ").append(stuck.size())
                     .append(" 个文件无法读写，磁盘文件系统可能已经损坏：\n");

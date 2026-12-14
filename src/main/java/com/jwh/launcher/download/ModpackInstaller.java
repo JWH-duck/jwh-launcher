@@ -6,6 +6,7 @@ import com.jwh.launcher.game.InstanceMeta;
 import com.jwh.launcher.loader.FabricQuiltInstaller;
 import com.jwh.launcher.loader.ForgeInstaller;
 import com.jwh.launcher.util.Http;
+import com.jwh.launcher.util.IntegrityGuard;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -257,6 +258,16 @@ public class ModpackInstaller {
         //    清单里同一个文件通常给了 2~3 条地址（CurseForge 两条 + Modrinth CDN），
         //    过去只取第一条，官方 CF 域名一慢就整批被拖住；现在全部交给下载器按本机
         //    实测速度排序、失败自动换源，早已 410 的备用地址会被淘汰掉。
+        //
+        //    清单也留在实例里：以后启动前/「修复文件」可以按 SHA-1 重新校验，
+        //    坏一个文件只重下那一个，不必整包重导。
+        try {
+            ModpackRepair.writeManifest(vd, index);
+        } catch (Exception e) {
+            // 清单写不进去不阻断安装，只是以后没法按清单自检；下载本身仍会逐个校验
+            DownloadLog.record("IO", "pack-manifest", null, "", 0,
+                    "整合包清单写入失败：" + IntegrityGuard.rootMessage(e));
+        }
         JSONArray files = index.optJSONArray("files");
         int total = files == null ? 0 : files.length();
         List<DownloadManager.Task> contentTasks = new ArrayList<>();
@@ -273,17 +284,28 @@ public class ModpackInstaller {
                 if (path.isBlank() || dl == null || dl.length() == 0) continue;
                 Path dest = vd.resolve(path).normalize();
                 if (!dest.startsWith(vd)) continue;
-                // 包内已带（overrides 里带了同名文件）：直接用，不再重复下载
-                if (Files.isRegularFile(dest) && Files.size(dest) > 0) {
-                    fromPack++;
-                    continue;
-                }
                 JSONObject hashes = fo.optJSONObject("hashes");
                 String sha1 = hashes == null ? "" : hashes.optString("sha1", "");
                 long size = fo.optLong("fileSize", -1);
-                // 本地缓存：这台机器装过同一个包（或装过用到同一份文件的包），就不必再下一遍
+                // 包内已带（overrides 里带了同名文件）：内容与清单一致才直接用；
+                // 旧逻辑只看「文件在、大小>0」，坏文件会被当成包内自带一路放行。
+                if (Files.isRegularFile(dest) && Files.size(dest) > 0) {
+                    if (contentOk(dest, sha1, size)) {
+                        fromPack++;
+                        continue;
+                    }
+                    try {
+                        Files.deleteIfExists(dest);
+                    } catch (IOException e) {
+                        throw new IOException("实例里已有同名文件但内容损坏，且无法删除：" + dest.getFileName()
+                                + "（" + IntegrityGuard.rootMessage(e) + "）", e);
+                    }
+                    DownloadLog.record("BAD", "existing:" + path, dest, "", 0, "sha1-mismatch; re-acquire");
+                }
+                // 本地缓存：这台机器装过同一个包（或装过用到同一份文件的包），就不必再下一遍。
+                // lookup/materialize 都会按 SHA-1 校验缓存内容，坏缓存不会铺进实例。
                 Path hit = cache.lookup(sha1, size);
-                if (hit != null && cache.materialize(hit, dest)) {
+                if (hit != null && cache.materialize(hit, dest, sha1)) {
                     fromCache++;
                     // 从缓存铺到实例也要真拷 1.6GB，没有进度会像卡死
                     if (listener != null && fromCache % 25 == 0) {
@@ -310,38 +332,68 @@ public class ModpackInstaller {
                 listener.onProgress(head, 0, contentTasks.size());
             }
             String prefix = allowRelay ? "下载整合包内容 " : "启动器内直连下载 ";
-            DownloadManager dm = new DownloadManager(Math.max(1, config.downloadThreads),
-                    new DownloadManager.ProgressListener() {
-                        @Override
-                        public void onProgress(int d, int t, long bytes, String label) {
-                            if (listener != null) {
-                                // 大文件下载中界面持续显示当前字节，避免「计数停在 27/47 像卡死」
-                                String extra = bytes > 0 ? " · " + fmtBytes(bytes) : "";
-                                listener.onProgress(prefix + d + "/" + t + extra, d, t);
-                            }
-                        }
+            DownloadManager.ProgressListener dlProgress = new DownloadManager.ProgressListener() {
+                @Override
+                public void onProgress(int d, int t, long bytes, String label) {
+                    if (listener != null) {
+                        // 大文件下载中界面持续显示当前字节，避免「计数停在 27/47 像卡死」
+                        String extra = bytes > 0 ? " · " + fmtBytes(bytes) : "";
+                        listener.onProgress(prefix + d + "/" + t + extra, d, t);
+                    }
+                }
 
-                        @Override
-                        public void onFinish(boolean success, int failed) {
-                        }
-                    }, 150, 5400, ctl, allowRelay);
+                @Override
+                public void onFinish(boolean success, int failed) {
+                }
+            };
+            DownloadManager dm = new DownloadManager(Math.max(1, config.downloadThreads),
+                    dlProgress, 150, 5400, ctl, allowRelay);
             List<DownloadManager.Task> failed = dm.run(contentTasks);
-            if (!failed.isEmpty() && (ctl == null || !ctl.isCancelled())) {
-                // 第一轮失败的再单独跑一遍：失败多是瞬时抖动或节点轮换，重跑会命中另一条中继
-                // （原地安装不展开中继，重跑只是给官方源一次机会）；
-                // 整批重跑要重下 400+ 个文件，代价不可接受，所以只重试失败清单
-                List<DownloadManager.Task> retry = new ArrayList<>(failed);
+            List<DownloadManager.Task> bad = verifyTasks(contentTasks, shaOfTarget);
+            for (DownloadManager.Task t : bad) {
+                DownloadLog.record("BAD", t.label(), t.target(), t.url(), 0, "sha1-mismatch; re-download");
+                try {
+                    Files.deleteIfExists(t.target());
+                } catch (IOException ignored) {
+                }
+            }
+
+            // 第一轮失败/哈希不符的再单独跑一遍：失败多是瞬时抖动或节点轮换，重跑会命中另一条中继；
+            // 整批重跑要重下 400+ 个文件，代价不可接受，所以只重试这一小批。
+            List<DownloadManager.Task> retry = union(failed, bad);
+            if (!retry.isEmpty() && (ctl == null || !ctl.isCancelled())) {
                 if (listener != null) {
-                    listener.onProgress("重试 " + retry.size() + " 个下载失败的文件", 0, retry.size());
+                    listener.onProgress("重新下载 " + retry.size() + " 个未通过校验的文件", 0, retry.size());
                 }
                 failed = dm.run(retry);
+                bad = verifyTasks(contentTasks, shaOfTarget);
+            }
+
+            // 仍有坏文件时改用单线程重下：慢速移动硬盘/机械盘上多线程并发写是
+            // 「长度正确、字节被改写」的已知诱因，单线程能把这类盘救回来。
+            if (!bad.isEmpty() || !failed.isEmpty()) {
+                List<DownloadManager.Task> stubborn = union(failed, bad);
+                if (!stubborn.isEmpty() && (ctl == null || !ctl.isCancelled())) {
+                    if (listener != null) {
+                        listener.onProgress("检测到 " + stubborn.size() + " 个文件写入后内容不符，改用单线程重下", 0, stubborn.size());
+                    }
+                    for (DownloadManager.Task t : stubborn) {
+                        try {
+                            Files.deleteIfExists(t.target());
+                        } catch (IOException ignored) {
+                        }
+                    }
+                    DownloadManager slow = new DownloadManager(1, dlProgress, 150, 5400, ctl, allowRelay);
+                    failed = slow.run(stubborn);
+                    bad = verifyTasks(contentTasks, shaOfTarget);
+                }
             }
             // 下成功的按 sha1 收进本地缓存：同一个包再导入、或删了实例重装时这部分不再下载
             if (ctl == null || !ctl.isCancelled()) {
                 int cached = 0;
                 int skipped = 0;
                 for (DownloadManager.Task t : contentTasks) {
-                    if (failed.contains(t)) continue;
+                    if (failed.contains(t) || bad.contains(t)) continue;
                     String sha1 = shaOfTarget.get(t.target());
                     if (sha1 == null) continue;
                     if (cache.store(t.target(), sha1)) {
@@ -357,24 +409,34 @@ public class ModpackInstaller {
                 // 缓存建不成不影响本次安装：文件已经铺在实例里，下次重装只是仍要下载
                 if (skipped > 0) {
                     DownloadLog.record("IO", "cache-store", null, "",
-                            0, skipped + " 个文件未能写入缓存（磁盘空间或权限）");
+                            0, skipped + " 个文件未能写入缓存（磁盘空间、权限或内容校验失败）");
                 }
             }
-            if (!failed.isEmpty()) {
+            List<DownloadManager.Task> stillBad = union(failed, bad);
+            if (!stillBad.isEmpty()) {
                 if (ctl != null && ctl.isCancelled()) throw new IOException("整合包安装已取消");
-                StringBuilder sb = new StringBuilder("整合包内容下载失败：");
+                StringBuilder sb = new StringBuilder("整合包内容校验失败：")
+                        .append(stillBad.size()).append(" 个文件下载后仍与清单 SHA-1 对不上。\n");
                 int shown = 0;
-                for (DownloadManager.Task t : failed) {
-                    if (shown++ >= 4) break;
-                    sb.append("\n· ").append(t.label());
+                for (DownloadManager.Task t : stillBad) {
+                    if (shown++ >= 6) break;
+                    sb.append("· ").append(t.label()).append('\n');
                 }
-                if (failed.size() > 4) sb.append("\n· 等 ").append(failed.size()).append(" 个文件");
-                sb.append(allowRelay
-                        ? "\n已依次尝试直连中继、Cloudflare 中继与官方 CDN，请稍后重试。"
-                        : "\n本包按原地安装处理，只连官方源（不走加速中继），官方源当前不通或过慢，请检查网络后重试。");
+                if (stillBad.size() > 6) sb.append("· …共 ").append(stillBad.size()).append(" 个\n");
+                sb.append("\n这不是 Mod 冲突：文件长度可能完全正确，但内容在写入磁盘时被改坏了。\n")
+                        .append("实例已保留，请在主页对该版本点「修复文件」重试；若反复出现，请把实例移到内置硬盘，")
+                        .append("或先对所在磁盘运行 chkdsk <盘符>: /f。");
                 throw new IOException(sb.toString());
             }
         }
+        // 6. 全部内容已逐个校验通过，把清单标记成 verified，启动前不再重复全量读盘
+        try {
+            ModpackRepair.markVerified(vd);
+        } catch (IOException e) {
+            DownloadLog.record("IO", "pack-manifest", null, "", 0,
+                    "整合包清单标记失败：" + IntegrityGuard.rootMessage(e));
+        }
+
         // 7. 清理：本次安装临时新建的基础版本（无 mods 的空壳实例）不再保留，
         //    避免主页出现「一个装了 mod、一个没装」的两个重复版本
         if (!inst.baseExisted()) {
@@ -602,6 +664,39 @@ public class ModpackInstaller {
                 }
             });
         }
+    }
+
+    /** 文件存在、大小符合且 SHA-1 与清单一致。清单没给 sha1 时只要求存在且非空。 */
+    private static boolean contentOk(Path p, String sha1, long size) {
+        try {
+            if (!Files.isRegularFile(p) || Files.size(p) == 0) return false;
+            if (size > 0 && Files.size(p) != size) return false;
+            if (sha1 == null || sha1.isBlank()) return true;
+            return IntegrityGuard.sha1Matches(p, sha1);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 按 shaOfTarget 校验本轮下载任务，返回内容不对/缺失的任务。 */
+    private static List<DownloadManager.Task> verifyTasks(List<DownloadManager.Task> tasks,
+                                                          java.util.Map<Path, String> shaOfTarget) {
+        List<DownloadManager.Task> bad = new ArrayList<>();
+        for (DownloadManager.Task t : tasks) {
+            String sha1 = shaOfTarget.get(t.target());
+            if (sha1 == null || sha1.isBlank()) continue;
+            if (!contentOk(t.target(), sha1, t.expectedSize())) bad.add(t);
+        }
+        return bad;
+    }
+
+    /** 两个任务清单取并集（Task 是 record，按字段相等去重）。 */
+    private static List<DownloadManager.Task> union(List<DownloadManager.Task> a,
+                                                    List<DownloadManager.Task> b) {
+        List<DownloadManager.Task> out = new ArrayList<>();
+        for (DownloadManager.Task t : a) if (!out.contains(t)) out.add(t);
+        for (DownloadManager.Task t : b) if (!out.contains(t)) out.add(t);
+        return out;
     }
 
     /** 字节 → 人类可读大小（下载中进度展示用）。 */

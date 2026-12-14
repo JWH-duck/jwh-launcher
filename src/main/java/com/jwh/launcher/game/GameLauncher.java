@@ -1569,6 +1569,14 @@ public class GameLauncher {
                           SkinServer skin, String quickPlay, String quickPlaySingleplayer,
                           Consumer<String> logLine, Consumer<Integer> onExit) throws IOException {
         long buildStartNs = System.nanoTime();
+        // 整合包实例启动前兜底：清单存在且尚未标记 verified 时，按 SHA-1 全量复检一次。
+        // 坏文件在「大小正确、内容被改写」时不会在下载阶段暴露，只有读 jar 条目才会炸；
+        // 这里提前拦下并引导去「修复文件」，避免游戏里抛 NoSuchFileException 让人以为是 Mod 冲突。
+        Path vdForCheck = config.versionsPath().resolve(versionId);
+        if (com.jwh.launcher.download.ModpackRepair.hasManifest(vdForCheck)) {
+            com.jwh.launcher.download.ModpackRepair.verify(vdForCheck,
+                    s -> { if (logLine != null) logLine.accept("[JWH] " + s); });
+        }
         LaunchCommand lc = buildCommand(versionId, account, javaExe, skin, quickPlay, quickPlaySingleplayer);
         long buildMs = (System.nanoTime() - buildStartNs) / 1_000_000L;
         // 首次启动准备：新版本第一次打开不弹「选择语言」「辅助功能」引导页，直接进主菜单且默认简体中文

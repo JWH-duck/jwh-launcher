@@ -1,5 +1,7 @@
 package com.jwh.launcher.download;
 
+import com.jwh.launcher.util.IntegrityGuard;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -36,7 +38,8 @@ public final class ModFileCache {
     }
 
     /**
-     * 查缓存。大小与清单不一致的缓存视为坏文件，顺手删掉，返回 null 让调用方重新下载。
+     * 查缓存。大小不一致，或内容 SHA-1 与清单对不上，都视为坏文件并顺手删掉，
+     * 返回 null 让调用方重新下载。只比大小会放过「长度正确、字节被写坏」的文件。
      *
      * @param sha1     清单里的 sha1，为 null 或过短时直接不命中
      * @param expected 清单声明的大小，&lt;0 表示未知（此时不做大小校验）
@@ -51,6 +54,10 @@ public final class ModFileCache {
                 Files.deleteIfExists(p);
                 return null;
             }
+            if (!IntegrityGuard.sha1Matches(p, sha1)) {
+                Files.deleteIfExists(p);
+                return null;
+            }
             return p;
         } catch (Exception e) {
             return null;
@@ -59,38 +66,54 @@ public final class ModFileCache {
 
     /**
      * 把刚下载完的文件收进缓存：真实复制一份，与实例文件互不影响。
+     * 收之前先按清单 SHA-1 校验源文件；缓存里已有同名文件时也校验内容，
+     * 坏缓存会被删掉重写，不能因为「文件名对」就一直留着。
      *
-     * @return 缓存里确实有这个文件时返回 true
+     * @return 缓存里确实有这个正确文件时返回 true
      */
     public boolean store(Path downloaded, String sha1) {
         if (root == null || sha1 == null || sha1.length() < MIN_KEY_LEN) return false;
         if (downloaded == null || !Files.isRegularFile(downloaded)) return false;
         Path dst = pathOf(sha1);
         try {
-            if (Files.isRegularFile(dst)) return true;
+            if (Files.isRegularFile(dst)) {
+                if (IntegrityGuard.sha1Matches(dst, sha1)) return true;
+                Files.deleteIfExists(dst);
+            }
+            if (!IntegrityGuard.sha1Matches(downloaded, sha1)) return false;
             Files.createDirectories(dst.getParent());
             Files.copy(downloaded, dst, StandardCopyOption.REPLACE_EXISTING);
-            return Files.isRegularFile(dst);
+            return IntegrityGuard.sha1Matches(dst, sha1);
         } catch (Exception e) {
             return false;
         }
     }
 
     /**
-     * 把缓存文件铺到实例目标路径。目标已存在时不动它（保留实例里已有的内容）。
+     * 把缓存文件铺到实例目标路径。目标已存在且内容正确时不动它；
+     * 目标存在但 SHA-1 不对时删掉重铺。复制完成后再校验一次落盘内容。
      *
-     * @return 铺成功返回 true
+     * @return 铺成功且内容正确时返回 true
      */
-    public boolean materialize(Path cached, Path dest) {
+    public boolean materialize(Path cached, Path dest, String sha1) {
         if (cached == null || dest == null) return false;
         try {
-            if (Files.isRegularFile(dest) && Files.size(dest) > 0) return true;
+            if (Files.isRegularFile(dest) && Files.size(dest) > 0) {
+                if (sha1 == null || sha1.isBlank() || IntegrityGuard.sha1Matches(dest, sha1)) return true;
+                Files.deleteIfExists(dest);
+            }
             if (dest.getParent() != null) Files.createDirectories(dest.getParent());
             Files.copy(cached, dest, StandardCopyOption.REPLACE_EXISTING);
-            return Files.isRegularFile(dest);
+            if (!Files.isRegularFile(dest) || Files.size(dest) == 0) return false;
+            return sha1 == null || sha1.isBlank() || IntegrityGuard.sha1Matches(dest, sha1);
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** 兼容旧调用：没有期望 SHA-1 时只校验文件存在且非空。 */
+    public boolean materialize(Path cached, Path dest) {
+        return materialize(cached, dest, null);
     }
 
     /** 缓存根目录（首次写入前可能不存在）。 */

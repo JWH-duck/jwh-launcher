@@ -2870,8 +2870,17 @@ public class HomeView {
                 // 别把一串 Mod 清单怼在用户脸上（截图里就是这种误导）。
                 boolean envFail = em.contains("原生库") || em.contains("jwh-natives")
                         || em.contains("正在使用") || em.contains("being used by another process");
+                boolean packFail = em.contains("整合包内容校验失败")
+                        || em.contains("整合包文件内容损坏");
                 StringBuilder sb = new StringBuilder("游戏启动失败：" + em + "\n\n");
-                if (envFail) {
+                if (packFail) {
+                    sb.append("这不是 Mod 冲突，也不是前置缺失：整合包里至少有一个 jar 的 SHA-1 与清单对不上，")
+                            .append("文件长度可能完全正确，但内容在写入磁盘时被改坏了。\n\n")
+                            .append("· 点本页该版本的「修复文件」，启动器会按清单只重下坏掉的那几个文件；\n")
+                            .append("· 若修复后反复出现，把实例移到内置硬盘（C 盘）再试，")
+                            .append("并先对原磁盘运行 chkdsk <盘符>: /f；\n")
+                            .append("· 换盘后仍坏，说明上游文件本身有问题，请把实例目录下的 .jwh-modpack.json 发给我们核对。");
+                } else if (envFail) {
                     sb.append("这不是 Mod 的问题，是文件被另一个进程占着、或没有写权限：\n\n")
                             .append("· 打开任务管理器，结束仍在运行的「Java(TM) Platform SE binary」/ javaw / 游戏进程，等 10 秒再点启动；\n")
                             .append("· 还不行就删掉实例目录下的 libraries\\jwh-natives 文件夹，启动器会重新解压原生库；\n")
@@ -2959,7 +2968,7 @@ public class HomeView {
         }, s -> app.setStatus(s), ok -> {
             app.setStatus("修复完成，可以重新启动");
             refresh();
-            Ui.info("修复完成", "损坏的依赖库与资源文件已重新下载，请重新启动游戏。");
+            Ui.info("修复完成", "损坏的依赖库、资源文件与整合包内容已重新下载，请重新启动游戏。");
         }, err -> Ui.error("修复失败", err));
     }
 
