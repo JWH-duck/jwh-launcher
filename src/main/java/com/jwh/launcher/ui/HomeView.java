@@ -2087,6 +2087,15 @@ public class HomeView {
                 list.getChildren().add(line);
             }
             txt.getChildren().add(list);
+            if (index == 0) {
+                String note = changelogNoteForCurrentVersion();
+                if (note != null) {
+                    Label noteLabel = new Label(note);
+                    noteLabel.setStyle("-fx-text-fill:rgba(255,255,255,0.62); -fx-font-size:11px;");
+                    VBox.setMargin(noteLabel, new Insets(9, 0, 0, 0));
+                    txt.getChildren().add(noteLabel);
+                }
+            }
         } else if (p.sub() != null) {
             Label subLabel = new Label(p.sub());
             subLabel.setWrapText(true);
@@ -2142,6 +2151,11 @@ public class HomeView {
      * 每次发版在这里加一条，卡片自动取当前版本；查不到就显示最新一条，不再定格旧内容。
      */
     private static final String[][] GUIDE_CHANGELOG = {
+            {"1.1.4",
+                    "NeoForge 补丁层修复：装完不再报错",
+                    "下载引擎提速：4MB 起 32 段并行",
+                    "并发扩到 64，坏包落盘即校验",
+                    "本机实测：NeoForge 安装 18.2 s"},
             {"1.1.3",
                     "主页更新卡随版本自动刷新，不再定格旧内容",
                     "卡面文字改为矢量直绘，小字清晰不发糊",
@@ -2160,6 +2174,17 @@ public class HomeView {
         }
         String[] newest = GUIDE_CHANGELOG[0];
         return new String[]{newest[1], newest[2], newest[3]};
+    }
+
+    /** 条目可选的第四行小字备注（如实测数据），没有就返回 null。 */
+    private static String changelogNoteForCurrentVersion() {
+        for (String[] e : GUIDE_CHANGELOG) {
+            if (e[0].equals(LauncherApp.APP_VERSION)) {
+                return e.length > 4 ? e[4] : null;
+            }
+        }
+        String[] newest = GUIDE_CHANGELOG[0];
+        return newest.length > 4 ? newest[4] : null;
     }
 
     /** 用 Canvas 画 5 个线条图标（对应设计稿里的 5 个 SVG），纯矢量描线，不依赖位图素材。 */
