@@ -33,6 +33,13 @@ public final class SourceRouter {
                     + "objects.githubusercontent.com minecraftforge.net neoforged.net fabricmc.net";
     private static final String MIRROR_MARK = "bangbang93";
 
+    /** 国内基本连不上的官方域：这些域不能按"官方"基线排到镜像前面。
+     *  实测 maven.neoforged.net 连续 60 秒超时、forgecdn 同类；把它们排在 BMCLAPI 之前，
+     *  等于每次都先白等两轮读超时再换镜像。 */
+    private static final String CN_HOSTILE_OFFICIAL =
+            "maven.neoforged.net maven.minecraftforge.net edge.forgecdn.net mediafilez.forgecdn.net "
+                    + "cdn.modrinth.com api.modrinth.com github.com objects.githubusercontent.com";
+
     private record Stat(int success, int failStreak, long avgMs, long lastFailMs) {
     }
 
@@ -54,20 +61,27 @@ public final class SourceRouter {
         ensureLoaded();
         if (cands.size() <= 1) return cands;
         Map<String, Integer> score = new LinkedHashMap<>();
-        Map<String, Integer> tier = new LinkedHashMap<>();
         for (String u : cands) {
             score.put(u, score(u));
-            tier.put(u, tier(u));
         }
         List<String> out = new ArrayList<>(cands);
-        // 先按层级（自有中继 → 官方 → 其他镜像），再按同层历史表现。
-        // 不能让历史失败记录把自有中继整层压到官方源后面：中继是我们能修的，
-        // 官方 CDN 单连接在国内只有 15KB/s，排在前面才是失败根源。
+        // 自有中继整层固定在前（这是我们能修的），其余候选一律按「源头 + 本机历史表现」打分排序。
+        // 旧实现先按 tier 比（官方=2 < 其他镜像=3），导致官方域永远排在 BMCLAPI 前面，
+        // failStreak 再高也翻不过来——国内 maven.neoforged.net 直接超时的场景下，
+        // 每个加载器 jar 都要先白等 1~2 轮 60 秒读超时。
         out.sort((a, b) -> {
-            int t = Integer.compare(tier.get(a), tier.get(b));
-            return t != 0 ? t : Integer.compare(score.get(b), score.get(a));
+            int ta = relayTier(a);
+            int tb = relayTier(b);
+            if (ta != tb) return Integer.compare(ta, tb);
+            return Integer.compare(score.get(b), score.get(a));
         });
         return out;
+    }
+
+    /** 0 自有直连中继、1 自有 CF 中继、9 其它（非自有源不参与"层级"比较）。 */
+    private static int relayTier(String url) {
+        int t = tier(url);
+        return t <= 1 ? t : 9;
     }
 
     private record Live(double bps, long at) {
@@ -148,15 +162,25 @@ public final class SourceRouter {
     private static int score(String url) {
         String host = hostOf(url);
         Stat s = STATS.get(host);
-        int base = isOfficial(host) ? 60 : 45;
-        // BMCLAPI 的 302 回源节点经常"连得上却不吐字节"，一个文件能白挂满整轮读超时；
-        // Maven Central 镜像（aliyun / huaweicloud）稳定且极快，给更高基线让它先试
-        if (host.contains("aliyun") || host.contains("huaweicloud")) base += 20;
+        int base;
+        if (isCnHostileOfficial(host)) base = 25;
+        else if (isOfficial(host)) base = 60;
+        else if (host.contains(MIRROR_MARK)) base = 58;
+        else if (host.contains("aliyun") || host.contains("huaweicloud")) base = 65;
+        else base = 45;
+        // aliyun / huaweicloud 的 Maven 镜像稳定且极快，给更高基线让它先试
         if (s == null) return base;
-        int v = base + Math.min(9, s.success() * 3) - s.failStreak() * 15;
+        int v = base + Math.min(9, s.success() * 3) - s.failStreak() * 25;
         if (s.avgMs() > 3000) v -= 10;
         else if (s.avgMs() > 0 && s.avgMs() < 900) v += 6;
         return v;
+    }
+
+    private static boolean isCnHostileOfficial(String host) {
+        for (String h : CN_HOSTILE_OFFICIAL.split(" ")) {
+            if (host.equals(h) || host.endsWith("." + h)) return true;
+        }
+        return false;
     }
 
     /** 记录一次成功：更新平均耗时、清零连续失败。 */
@@ -177,6 +201,20 @@ public final class SourceRouter {
         Stat old = STATS.getOrDefault(host, new Stat(0, 0, 0, 0));
         long avg = old.avgMs() <= 0 ? ms : (old.avgMs() * 3 + ms) / 4;
         STATS.put(host, new Stat(old.success(), Math.min(9, old.failStreak() + 1), avg, System.currentTimeMillis()));
+        dirty = true;
+        flushIfDue();
+    }
+
+    /** 记录一次「这个源没有这个文件」（404/403/410）：不降权、不记失败。
+     *  Maven 仓库按坐标分库存：aliyun 上没有 neoforged 的包是正常现象，不是源坏了。
+     *  旧实现把它记成失败，结果是「一批 NeoForge 库下完，aliyun 在 asm/guava 这类
+     *  它其实很快的包上也被人为压到后面」。 */
+    public static void missing(String url, long ms) {
+        ensureLoaded();
+        String host = hostOf(url);
+        Stat old = STATS.getOrDefault(host, new Stat(0, 0, 0, 0));
+        long avg = old.avgMs() <= 0 ? ms : (old.avgMs() * 3 + ms) / 4;
+        STATS.put(host, new Stat(old.success(), old.failStreak(), avg, old.lastFailMs()));
         dirty = true;
         flushIfDue();
     }

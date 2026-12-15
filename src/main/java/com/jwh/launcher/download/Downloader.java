@@ -5,6 +5,7 @@ import com.jwh.launcher.util.Http;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 唯一的单文件下载入口。所有下载都必须经过这里，调用点不再自行决定源顺序与完成判定。
@@ -15,9 +16,10 @@ import java.util.List;
  */
 public final class Downloader {
 
-    /** 单文件下载策略。readTimeoutSec<=0 表示按产物大小自动分级；budgetSec 为该文件的总时间预算。 */
+    /** 单文件下载策略。readTimeoutSec<=0 表示按产物大小自动分级；
+     *  budgetSec<=0 表示不设单文件总预算（下完为止，靠读超时与轮次上限兜底）。 */
     public record Policy(int readTimeoutSec, int budgetSec) {
-        public static final Policy DEFAULT = new Policy(0, 300);
+        public static final Policy DEFAULT = new Policy(0, 0);
 
         public static Policy of(int readTimeoutSec, int budgetSec) {
             return new Policy(readTimeoutSec, budgetSec);
@@ -93,25 +95,32 @@ public final class Downloader {
         }
         if (ordered.isEmpty()) return false;
         int sources = ordered.size();
-        long budgetMs = Math.max(10_000L, (long) (policy.budgetSec() > 0 ? policy.budgetSec() : 300) * 1000L);
+        // budgetSec<=0 表示「不设单文件总预算」：与主流启动器一致，下完为止。
+        // 旧行为是整批共享 40s，慢源上的大包到点就判失败，表现就是卡在 99% 后回退重来。
+        long budgetMs = policy.budgetSec() > 0 ? (long) policy.budgetSec() * 1000L : 0L;
         // 每源预算按「最多两份」切分：候选源变多（官方 + 两级中继）时不要把 30MB 大文件的
-        // 单源时间切成三份，否则慢速但可用的源永远下不完就被换掉
-        long perSource = Math.max(20_000L, sources <= 1 ? budgetMs : budgetMs / Math.min(sources, 2));
+        // 单源时间切成三份，否则慢速但可用的源永远下不完就被换掉。
+        // 无总预算时给单源 3 分钟上限：慢源不能无限霸占，但也不必像 40s 那样一刀切死。
+        long perSource = budgetMs > 0
+                ? Math.max(20_000L, sources <= 1 ? budgetMs : budgetMs / Math.min(sources, 2))
+                : 180_000L;
         // 大文件靠多轮断点续传累计字节：慢速源单轮跑不完不算失败，只要还在推进就继续
-        int attempts = expectedSize >= 24L * 1024 * 1024 ? 8
-                : expectedSize >= 8L * 1024 * 1024 ? 6 : 2;
-        long deadline = System.currentTimeMillis() + budgetMs;
+        int attempts = expectedSize >= 24L * 1024 * 1024 ? 24
+                : expectedSize >= 8L * 1024 * 1024 ? 12 : 3;
+        long deadline = budgetMs > 0 ? System.currentTimeMillis() + budgetMs : Long.MAX_VALUE;
 
         boolean hasMirror = false;
         for (String u : ordered) {
             if (u.contains("bangbang93.com")) hasMirror = true;
         }
-        // BMCLAPI 的 302 后端节点是轮换的（实测同一个文件一次 404、一次 200），
-        // 所以所有源都失败后再整轮重试一次，命中可用节点的概率明显提高
-        int rounds = hasMirror ? 2 : 1;
+        // 轮次不再固定 2 次：每一轮结束后只要还有字节推进就继续（上限 8 轮兜底防死循环）。
+        // 主流启动器没有单文件时间预算，是靠「失败后换源/重试直到完成」收敛的；
+        // 固定 2 轮在 100KB/s 的中继上下不完 500MB 的包。
+        int maxRounds = hasMirror ? 8 : 6;
         StringBuilder failureSummary = new StringBuilder();
-        for (int round = 0; round < rounds; round++) {
+        for (int round = 0; round < maxRounds; round++) {
         boolean roundAllHard = true;
+        long sweepBefore = partialBytes(target);
         for (int i = 0; i < sources; i++) {
             if (isCancelled(ctl)) {
                 ArtifactProbe.purge(target);
@@ -122,7 +131,17 @@ public final class Downloader {
             // 换源不再清残片：同一 Modrinth 版本的文件在各源上是同一份字节，单连接遇到 200 会
             // 从头重写（不会拼接错位），遇到 206 才追加；分段残片按段独立续传。清掉残片的后果是
             // 每换一次源就把已下的几十 MB 归零，慢速中继上大包永远下不完。
+            //
+            // 无总预算时，一个还能推进的源不该被固定窗口切走：慢速但可用的源每 3 分钟被换一次，
+            // 只会反复付出握手 + 断点续传的代价。这里改成「窗口到期看增益」——增益够就继续用它，
+            // 增益不够（真推不动）才换下一个源。
+            int windows = 0;
+            int rateLimitRetries = 0;
+            while (true) {
+            windows++;
+            long winStart = partialBytes(target);
             long sourceDeadline = Math.min(deadline, System.currentTimeMillis() + perSource);
+            boolean sourceDone = false;
             for (int attempt = 0; attempt < attempts; attempt++) {
                 if (isCancelled(ctl)) {
                     ArtifactProbe.purge(target);
@@ -131,8 +150,34 @@ public final class Downloader {
                 if (System.currentTimeMillis() > sourceDeadline) break;
                 long t0 = System.currentTimeMillis();
                 long before = partialBytes(target);
-                boolean transferred = Http.download(url, target, ctl,
-                        readTimeout(kind, expectedSize, policy), expectedSize);
+                String host = SourceRouter.hostOf(url);
+                java.util.concurrent.Semaphore slot = hostSlot(host);
+                boolean transferred;
+                try {
+                    try {
+                        slot.acquire();
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        ArtifactProbe.purge(target);
+                        return false;
+                    }
+                    try {
+                        long cool = cooldownLeft(host);
+                        if (cool > 0) {
+                            DownloadLog.io(tag, url, 0, "host-cooldown:" + (cool / 1000) + "s");
+                            sleepQuietly(cool);
+                        }
+                        transferred = Http.download(url, target, ctl,
+                                readTimeout(kind, expectedSize, policy), expectedSize);
+                    } finally {
+                        slot.release();
+                    }
+                } catch (Throwable e) {
+                    // Http.download 内部已把网络异常转成 Failure；这里只兜住意外运行时异常
+                    DownloadLog.io(tag, url, System.currentTimeMillis() - t0,
+                            "exception:" + e.getClass().getSimpleName());
+                    transferred = false;
+                }
                 long ms = System.currentTimeMillis() - t0;
                 long after = partialBytes(target);
                 if (isCancelled(ctl)) {
@@ -154,6 +199,7 @@ public final class Downloader {
                     ArtifactProbe.purge(target);
                     failureSummary.append(SourceRouter.hostOf(url)).append("=bad-body;");
                     roundAllHard = false;
+                    sourceDone = true;
                     break;
                 }
                 // 「没下完」和「这个源坏了」是两件事：慢速源单轮超时但字节在推进，
@@ -164,7 +210,31 @@ public final class Downloader {
                     roundAllHard = false;
                 } else {
                     String reason = f.none() ? "io/no-bytes" : f.describe();
-                    SourceRouter.fail(url, ms, reason);
+                    // 429/408/425：镜像限流不是"这个仓库没有这个坐标"，也不是源坏了。
+                    // 旧实现把它归进 hardClient → 记成 missing 并立刻换源，实测后果是
+                    // BMCLAPI 一限流，加载器 jar 就整批失败、回退到内置旧版本。
+                    if (f.retryableStatus()) {
+                        rateLimitRetries++;
+                        // 429 不是单个文件的问题：同一个 host 上的其它 worker 继续打只会
+                        // 把限流窗口一直续期。给这个 host 挂 6 秒冷却，全局一起让一让。
+                        cooldown(host, 6_000L);
+                        DownloadLog.io(tag, url, ms, "rate-limit(" + f.status() + ")/" + rateLimitRetries);
+                        if (rateLimitRetries <= 6) {
+                            sleepQuietly(1500L * rateLimitRetries);
+                            attempt--; // 限流等待不计入本源的失败次数
+                            continue;
+                        }
+                        failureSummary.append(SourceRouter.hostOf(url)).append("=rate-limit;");
+                        break;
+                    }
+                    // 404/403 只代表「这个仓库没有这个坐标」，不代表源坏了：Maven 库按组分布在不同仓库，
+                    // aliyun 缺 neoforged 的包是常态。这类结果不降权，否则一批库下完，
+                    // 本来最快的镜像会在其它包上被人为排序压后。
+                    if (f.hardClient()) {
+                        SourceRouter.missing(url, ms);
+                    } else {
+                        SourceRouter.fail(url, ms, reason);
+                    }
                     DownloadLog.io(tag, url, ms, reason);
                     failureSummary.append(SourceRouter.hostOf(url)).append('=').append(reason).append(';');
                     if (f.hardClient() || f.kind() == Http.FailureKind.EMPTY) {
@@ -190,10 +260,24 @@ public final class Downloader {
                 // 同一源再试一次只是白等，直接换源
                 if (ms < 12000L && after <= before) break;
             }
+            // —— 本窗口结算：还能推进就继续用这个源，推不动才换 ——
+            if (sourceDone) break;
+            if (budgetMs > 0) break;
+            if (windows >= 12) break;
+            long gain = partialBytes(target) - winStart;
+            if (gain < 512 * 1024) break;
+            if (isCancelled(ctl)) {
+                ArtifactProbe.purge(target);
+                return false;
+            }
+            DownloadLog.io(tag, url, 0, "keep-src:" + windows);
+            }
         }
-        // 第一轮所有候选源都是 404/403 这类确定性缺失时，镜像轮换也救不回来；
-        // 直接结束并留下明确原因，别让整批在“每个源都 404”上空转到预算耗尽。
-        if (round == 0 && roundAllHard) break;
+        // 所有候选源都是 404/403 这类确定性缺失时，镜像轮换也救不回来；
+        // 直接结束并留下明确原因，别让整批在“每个源都 404”上空转。
+        if (roundAllHard) break;
+        // 一整轮跑完字节没有推进 → 再换源也是同一结果；有推进则继续下一轮，直到完成或轮次用尽。
+        if (partialBytes(target) <= sweepBefore) break;
         }
         ArtifactProbe.purge(target);
         DownloadLog.fail(tag, ordered,
@@ -235,6 +319,42 @@ public final class Downloader {
 
     private static boolean isCancelled(Http.DownloadControl ctl) {
         return ctl != null && ctl.isCancelled();
+    }
+
+    /** 限流退避用：最长 5 秒，被打断就交还线程（外层下一轮会看到取消标志）。 */
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(Math.min(5000L, Math.max(0L, ms)));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * 单 host 并发闸门。BMCLAPI 的短时限流是 10 次/60 秒（响应头
+     * X-RateLimit-Limit-short），依赖库阶段一次 64 路并发就会整批 429；
+     * 实测一个加载器 jar 因此反复失败并回退到内置旧版本。
+     * 别的源不限流，闸门给 64（等于不分段场景下 64 条在飞，够用）。
+     */
+    private static final Map<String, java.util.concurrent.Semaphore> HOST_SLOTS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** 429 之后该 host 的全局冷却截止时间（毫秒时间戳）。 */
+    private static final Map<String, Long> HOST_COOLDOWN = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static java.util.concurrent.Semaphore hostSlot(String host) {
+        return HOST_SLOTS.computeIfAbsent(host, h -> new java.util.concurrent.Semaphore(
+                h.contains("bangbang93") ? 6 : 64, true));
+    }
+
+    private static void cooldown(String host, long ms) {
+        HOST_COOLDOWN.merge(host, System.currentTimeMillis() + ms, Math::max);
+    }
+
+    private static long cooldownLeft(String host) {
+        Long until = HOST_COOLDOWN.get(host);
+        if (until == null) return 0L;
+        long left = until - System.currentTimeMillis();
+        return left <= 0 ? 0L : Math.min(10_000L, left);
     }
 
     /** 目标文件及断点残片（.part / 全部 .segN）当前总字节，用来判断这轮是否真的推进了。 */

@@ -77,7 +77,7 @@ public final class ArtifactProbe {
             return switch (kind) {
                 case JAR, INSTALLER, ZIP -> checkZip(target, size, kind == Kind.INSTALLER);
                 case JSON -> checkJson(target);
-                case ASSET, BINARY -> Verdict.pass();
+                case ASSET, BINARY -> checkContentAddressed(target, expectedSize);
             };
         } catch (IOException e) {
             return Verdict.fail("io:" + e.getClass().getSimpleName());
@@ -113,8 +113,29 @@ public final class ArtifactProbe {
         return Verdict.pass();
     }
 
-    /** JSON 校验：必须能被解析（截断的 json 会在下载后立刻失败，而不是等到启动游戏）。 */
-    private static Verdict checkJson(Path target) throws IOException {
+    /**
+     * 内容寻址资源（Minecraft assets 的对象名就是内容 SHA-1）在下完后必须按哈希复核。
+     * 旧实现只比大小：同大小的坏内容（拼接错位、镜像返回的错误字节）会被当成好文件复用，
+     * 表现就是「下载成功、进游戏材质缺失或崩溃」。这里只对 40 位十六进制的文件名生效，
+     * 其它二进制文件（图片、音频）不受影响。
+     */
+    private static Verdict checkContentAddressed(Path target, long expectedSize) throws IOException {
+        String name = target.getFileName() == null ? "" : target.getFileName().toString();
+        if (name.length() != 40) return Verdict.pass();
+        for (int i = 0; i < 40; i++) {
+            char c = name.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!hex) return Verdict.pass();
+        }
+        try {
+            if (com.jwh.launcher.util.IntegrityGuard.sha1Matches(target, name)) return Verdict.pass();
+            return Verdict.fail("sha1-mismatch");
+        } catch (java.io.IOException io) {
+            return Verdict.fail("io:" + io.getClass().getSimpleName());
+        }
+    }
+
+    /** JSON 校验：必须能被解析（截断的 json 会在下载后立刻失败，而不是等到启动游戏）。 */    private static Verdict checkJson(Path target) throws IOException {
         String text = Files.readString(target, StandardCharsets.UTF_8);
         String t = text.strip();
         if (t.isEmpty()) return Verdict.fail("json-empty");

@@ -386,7 +386,7 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
             activeByteStep = "下载 NeoForge 主库";
             boolean dl = com.jwh.launcher.download.Downloader.fetch(nfUniversalFile, -1,
                     com.jwh.launcher.download.ArtifactProbe.Kind.JAR, "neoforge-universal", this,
-                    com.jwh.launcher.download.Downloader.Policy.of(8, 60),
+                    com.jwh.launcher.download.Downloader.Policy.of(20, 0),
                     "https://bmclapi2.bangbang93.com/maven/" + nfUniversal,
                     "https://maven.neoforged.net/releases/" + nfUniversal);
             activeByteStep = "";
@@ -397,26 +397,53 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
         Path nfClientFile = config.librariesPath().resolve(
                 nfClient.replace('/', java.io.File.separatorChar));
         boolean mc214 = mcVersion != null && mcVersion.trim().equals("1.21.4");
-        if (mc214) {
-            // 1.21.4 的 client 补丁层公开 maven 不发布（含受版权 MC 类），BMCL/官方均 404 或不可达，
-            // 直接用内置专属产物；老实例可能残留 21.1 错配兜底（有效 zip 但版本不符，isZipValid 仍通过），
-            // 必须强制覆盖，不能因文件体积有效而跳过。
-            releaseNeoForgeFallback(nfClientFile, true, mcVersion, loaderVersion);
-        } else if (!isZipValid(nfClientFile)) {
+        // 1.21.4 也强制重来：老实例残留的 21.1 错配兜底虽能通过 zip 校验，但版本对不上，
+        // 装出来会直接崩，必须在本次安装里重新生成。
+        if (mc214 || !isZipValid(nfClientFile)) {
             deleteQuietly(nfClientFile);
-            // 这个文件在 bmclapi 镜像上是 404、官方 maven 在国内常连不上，所以预算收到 90 秒：
-            // 拿不到就立刻用内置兜底（就是现在实际在跑的那份），不把界面挂住 5 分钟
-            if (listener != null) listener.onProgress("下载 NeoForge 客户端库（镜像缺失时自动切官方源）", 0, 0);
-            activeListener = listener;
-            activeByteStep = "下载 NeoForge 客户端库";
-            boolean dlc = com.jwh.launcher.download.Downloader.fetch(nfClientFile, -1,
-                    com.jwh.launcher.download.ArtifactProbe.Kind.JAR, "neoforge-client", this,
-                    com.jwh.launcher.download.Downloader.Policy.of(8, 45),
-                    "https://bmclapi2.bangbang93.com/maven/" + nfClient,
-                    "https://maven.neoforged.net/releases/" + nfClient);
-            activeByteStep = "";
-            if (!dlc || !isZipValid(nfClientFile)) {
-                releaseNeoForgeFallback(nfClientFile, true, mcVersion, loaderVersion);
+            // 公开 maven 从来不发 -client.jar（内含受版权 MC 类），镜像 404、官方域国内不可达，
+            // 这条下载路径注定白等。官方安装器的真实做法是在本机跑处理器把补丁层打出来
+            // （MCP_DATA → MERGE_MAPPING → jarsplitter → AutoRenamingTool → binarypatcher），
+            // 版本与请求的加载器严格一致，也不用再拿别的版本顶替。
+            String patchErr = null;
+            boolean patched = false;
+            Path mcJar = baseDir.resolve(mcVersion + ".jar");
+            if (haveInstaller && Files.isRegularFile(mcJar)) {
+                try {
+                    if (listener != null) listener.onProgress("生成 NeoForge 客户端补丁层", 0, 0);
+                    NeoForgePatcher patcher = new NeoForgePatcher(config, this, listener);
+                    Path built = patcher.patch(inst, mcVersion, mcJar);
+                    if (!built.equals(nfClientFile)) {
+                        Files.createDirectories(nfClientFile.getParent());
+                        Files.copy(built, nfClientFile, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    patched = isZipValid(nfClientFile);
+                    if (patched) {
+                        com.jwh.launcher.download.DownloadLog.io("neoforge-client", nfClientFile.toString(),
+                                0, patcher.sourceLabel() + ":" + loaderVersion);
+                    }
+                } catch (Exception e) {
+                    patchErr = e.getMessage() == null ? e.toString() : e.getMessage();
+                }
+            }
+            // 处理器路径不可用时才退回 maven（海外网络下这里仍可能取到真文件）
+            if (!patched) {
+                if (listener != null) listener.onProgress("下载 NeoForge 客户端库（镜像缺失时自动切官方源）", 0, 0);
+                activeListener = listener;
+                activeByteStep = "下载 NeoForge 客户端库";
+                boolean dlc = com.jwh.launcher.download.Downloader.fetch(nfClientFile, -1,
+                        com.jwh.launcher.download.ArtifactProbe.Kind.JAR, "neoforge-client", this,
+                        com.jwh.launcher.download.Downloader.Policy.of(8, 25),
+                        "https://bmclapi2.bangbang93.com/maven/" + nfClient,
+                        "https://maven.neoforged.net/releases/" + nfClient);
+                activeByteStep = "";
+                if (!dlc || !isZipValid(nfClientFile)) {
+                    if (patchErr != null) {
+                        com.jwh.launcher.download.DownloadLog.io("neoforge-client",
+                                nfClientFile.toString(), 0, "patch-failed:" + patchErr);
+                    }
+                    releaseNeoForgeFallback(nfClientFile, true, mcVersion, loaderVersion);
+                }
             }
         }
 
@@ -461,8 +488,9 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
             if (!platformNeeded(rel)) continue;
             if (seen.add(rel)) libTasks.add(mavenTask(rel));
         }
-        // NeoForge 库镜像回源节点带宽有限，用低并发下载避免把镜像打爆
-        runTasks(libTasks, "下载 NeoForge 依赖库（国内镜像）", listener, 4);
+        // NeoForge 库镜像回源节点带宽有限，但这批库里绝大多数是 KB 级小文件，
+        // 单文件延迟固定，并发给不上去就是纯排队等：按 16 条起步（队列内部还会按任务数扩到 64）。
+        runTasks(libTasks, "下载 NeoForge 依赖库（国内镜像）", listener, 16);
 
         // === 4.5 固化客户端启动目标 ===
         // 从已下载的本地 loader jar 解析客户端 handler 注册名，写入实例缓存；
@@ -836,7 +864,7 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
     }
 
     /** 安装期使用的 Java：优先 21+（installertools 需要），否则取本机最高版本。 */
-    private static Path resolveInstallJava() {
+    static Path resolveInstallJava() {
         try {
             List<JavaFinder.JavaRuntime> all = JavaFinder.find();
             for (JavaFinder.JavaRuntime r : all) {
@@ -1104,6 +1132,9 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
         try { Files.deleteIfExists(p); } catch (Exception ignored) {}
     }
 
+    /** 内置兜底加载器 jar 的版本：只发布这一份通用产物。 */
+    private static final String FALLBACK_LOADER_VERSION = "21.1.264";
+
     /** 释放内置 NeoForge 兜底库。universal 用 21.1.264 通用产物；client 按 MC 版本选专属产物：
      *  1.21.4 → 本机处理器链生成的 21.4.161 补丁层（公开 maven 不发布含受版权 MC 类的 client 产物），
      *  其余 21.1.x → 21.1.264 产物。版本专属 client 强制覆盖现有错配文件。 */
@@ -1112,10 +1143,33 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
         boolean versionSpecificClient = isClient && mcVersion != null
                 && mcVersion.trim().equals("1.21.4");
         String res;
+        String builtinVersion;
         if (versionSpecificClient) {
             res = "/neoforge-21.4.161-client.jar";
+            builtinVersion = "21.4.161";
         } else {
             res = isClient ? "/neoforge-fallback-client.jar" : "/neoforge-fallback-universal.jar";
+            builtinVersion = FALLBACK_LOADER_VERSION;
+        }
+        // universal 是加载器本体（FML / EventHooks / 补丁层都在里面），拿 264 顶 250 会装出
+        // 一个"清单写 250、jar 是 264"的错代实例，进游戏才 NoSuchMethodError 崩——宁可当场报错。
+        if (!isClient && loaderVersion != null && !loaderVersion.equals(builtinVersion)) {
+            throw new IOException("NeoForge " + loaderVersion + " 的加载器文件下载失败"
+                    + "（镜像限流 429 或官方源不可达），内置兜底只有 " + builtinVersion
+                    + "，不能用它顶替安装——强装会因加载器版本错配导致进游戏崩溃。\n"
+                    + "请稍后重试安装；若反复失败，可先切换下载源再装。");
+        }
+        // client 补丁层是"原版 MC 类的二进制补丁"，公开 maven 在国内不可达、BMCLAPI 又不镜像，
+        // 同代（21.1.x）加载器共用这一份补丁层是可用的（v1.0.96 起一直如此）；跨代则必须报错。
+        if (isClient && !versionSpecificClient && loaderVersion != null
+                && !sameGeneration(loaderVersion, builtinVersion)) {
+            throw new IOException("NeoForge " + loaderVersion + " 的客户端补丁层下载失败，内置补丁层是 "
+                    + builtinVersion + "（不同代），不能跨代顶替。请稍后重试或切换下载源。");
+        }
+        if (isClient && !versionSpecificClient && loaderVersion != null
+                && !loaderVersion.equals(builtinVersion)) {
+            com.jwh.launcher.download.DownloadLog.io("neoforge-client", target.toString(), 0,
+                    "fallback-client:" + builtinVersion + "for:" + loaderVersion);
         }
         // 通用兜底：已有有效文件则保留；版本专属 client：以内置本版本产物强制覆盖错配旧文件
         if (!versionSpecificClient && Files.exists(target) && Files.size(target) > 100_000) return;
@@ -1124,6 +1178,22 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
             if (in == null) throw new IOException("内置 NeoForge 兜底库缺失（资源 " + res + "），请使用完整版启动器压缩包，或等待资源层更新补齐");
             Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
         }
+        if (!isClient && !isNeoForgeUniversalValid(target, loaderVersion)) {
+            throw new IOException("内置 NeoForge 加载器产物与本实例版本（" + loaderVersion
+                    + "）不匹配，已中止安装，避免装出一个启动即崩的实例。请检查网络后重试。");
+        }
+    }
+
+    /** 两版加载器是否同代（21.1.x / 21.4.x）：同代的 client 补丁层可复用，跨代不行。 */
+    private static boolean sameGeneration(String a, String b) {
+        if (a == null || b == null) return false;
+        int ia = a.indexOf('.');
+        int ib = b.indexOf('.');
+        if (ia < 0 || ib < 0) return a.equals(b);
+        int ja = a.indexOf('.', ia + 1);
+        int jb = b.indexOf('.', ib + 1);
+        if (ja < 0 || jb < 0) return false;
+        return a.substring(0, ja).equals(b.substring(0, jb));
     }
 
     /** 该库是否当前平台需要（按文件名平台标记过滤：netty epoll=linux 专用、kqueue=mac 专用）。 */
@@ -1155,6 +1225,15 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
         // 第四兜底：NeoForged 官方 CDN（forgecdn）。events/JarJarFileSystems/loader/neoforgespi
         // 等仅发布在官方 maven、国内镜像未收录的旧版依赖，在此可按 maven 相对路径取到官方构建；
         // 非 neoforged 组在此 404，同样由结构校验识破后跳过。
+        // NeoForge / Forge 自家组件的坐标只在 BMCLAPI 与官方 forgecdn 上有，
+        // 通用 Maven 镜像（aliyun / Central）对它们一律 404。把它们排前面就是每个库
+        // 先白跑一次 404 再换源，几十个库叠加起来就是一段可以避免的等待。
+        if (rel.startsWith("net/neoforged/") || rel.startsWith("net/minecraftforge/")) {
+            return new DownloadManager.Task("https://bmclapi2.bangbang93.com/maven/" + rel,
+                    target, 0, name, "https://neoforged.forgecdn.net/releases/" + rel,
+                    List.of("https://maven.aliyun.com/repository/public/" + rel,
+                            "https://repo1.maven.org/maven2/" + rel));
+        }
         return new DownloadManager.Task("https://maven.aliyun.com/repository/public/" + rel,
                 target, 0, name, "https://bmclapi2.bangbang93.com/maven/" + rel,
                 List.of("https://repo1.maven.org/maven2/" + rel,
@@ -1184,6 +1263,12 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
         runTasks(tasks, step, listener, Math.max(16, Math.min(32, this.threads * 4)));
     }
 
+    /** 供 NeoForgePatcher 复用同一套下载队列（并发、源轮换、429 退避都在这里）。 */
+    void downloadAll(List<DownloadManager.Task> tasks, String step, InstallListener listener,
+                     int threads) throws Exception {
+        runTasks(tasks, step, listener, threads);
+    }
+
     private void runTasks(List<DownloadManager.Task> tasks, String step, InstallListener listener,
                           int threads) throws Exception {
         if (tasks.isEmpty()) {
@@ -1208,8 +1293,9 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
             public void onFinish(boolean success, int failed) {
             }
         };
-        // 库阶段同样用「短读超时 + 短预算」：坏源 20 秒内被踢出，整批不会等某个库文件等满 90 秒以上
-        DownloadManager dm = new DownloadManager(Math.max(1, threads), pl, 8, 40);
+        // 库阶段不再设 40s 单文件总预算：慢源上的大库到点被判失败是本机「装到一半反复重来」的主因。
+        // 现在只保留 20s 读超时踢坏节点，文件本身跑到达成为止（轮次有上限，不会死循环）。
+        DownloadManager dm = new DownloadManager(Math.max(1, threads), pl, 20, 0);
         // 挂当前下载管理器供取消按钮调用；下载结束清空
         activeDm = dm;
         try {
@@ -1263,7 +1349,7 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
             if (seen.add(rel)) tasks.add(mavenTask(rel));
         }
         if (tasks.isEmpty()) return List.of();
-        DownloadManager dm = new DownloadManager(Math.min(8, tasks.size()), new DownloadManager.ProgressListener() {
+        DownloadManager dm = new DownloadManager(Math.min(16, tasks.size()), new DownloadManager.ProgressListener() {
             @Override
             public void onProgress(int done, int total, long bytes, String label) {
                 if (listener != null) listener.onProgress(step + "（" + label + "）", done, total);
@@ -1272,7 +1358,7 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
             @Override
             public void onFinish(boolean success, int failed) {
             }
-        }, 8, 40);
+        }, 16, 120);
         activeDm = dm;
         List<DownloadManager.Task> failed;
         try {
@@ -1511,7 +1597,7 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
             @Override
             public void onFinish(boolean success, int failed) {
             }
-        }, 20, 40);
+        }, 20, 0);
         activeDm = dm; // 挂当前下载管理器：取消按钮在资源阶段也生效
         try {
             List<DownloadManager.Task> failed = dm.run(tasks);

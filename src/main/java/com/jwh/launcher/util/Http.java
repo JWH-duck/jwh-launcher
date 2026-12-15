@@ -545,6 +545,8 @@ public final class Http {
     public enum FailureKind {
         NONE, CANCELLED,
         HTTP_404, HTTP_403, HTTP_410, HTTP_CLIENT, HTTP_SERVER,
+        /** 429/408/425：限流或瞬时不可用。同源等一会儿重试有救，不能当成"仓库没有这个文件"。 */
+        HTTP_RETRY,
         TIMEOUT, CONNECT, EMPTY, IO
     }
 
@@ -559,6 +561,11 @@ public final class Http {
         public boolean hardClient() {
             return kind == FailureKind.HTTP_404 || kind == FailureKind.HTTP_403
                     || kind == FailureKind.HTTP_410 || kind == FailureKind.HTTP_CLIENT;
+        }
+
+        /** 限流/瞬时不可用（429/408/425）：等一会儿同源重试有救，不能当"文件不存在"。 */
+        public boolean retryableStatus() {
+            return kind == FailureKind.HTTP_RETRY;
         }
 
         public String describe() {
@@ -584,15 +591,20 @@ public final class Http {
         setFailure(new Failure(kind, 0, detail));
     }
 
+    private static FailureKind kindForStatus(int status) {
+        if (status == 404) return FailureKind.HTTP_404;
+        if (status == 403) return FailureKind.HTTP_403;
+        if (status == 410) return FailureKind.HTTP_410;
+        // 429 是 BMCLAPI / CDN 的限流，408/425 是瞬时不可用：都属于"等会儿再来"，
+        // 归到 HTTP_CLIENT 会让下载器把它当成"仓库没有这个文件"，直接换源并把镜像降权。
+        if (status == 429 || status == 408 || status == 425) return FailureKind.HTTP_RETRY;
+        if (status >= 400 && status < 500) return FailureKind.HTTP_CLIENT;
+        if (status >= 500 && status < 600) return FailureKind.HTTP_SERVER;
+        return FailureKind.IO;
+    }
+
     private static void setHttpFailure(int status, String detail) {
-        FailureKind kind;
-        if (status == 404) kind = FailureKind.HTTP_404;
-        else if (status == 403) kind = FailureKind.HTTP_403;
-        else if (status == 410) kind = FailureKind.HTTP_410;
-        else if (status >= 400 && status < 500) kind = FailureKind.HTTP_CLIENT;
-        else if (status >= 500 && status < 600) kind = FailureKind.HTTP_SERVER;
-        else kind = FailureKind.IO;
-        setFailure(new Failure(kind, status, detail == null ? "" : detail));
+        setFailure(new Failure(kindForStatus(status), status, detail == null ? "" : detail));
     }
 
     /** 把异常映射成可判定的失败类型；ExecutionException 先拆出真正的 cause。 */
@@ -602,14 +614,7 @@ public final class Http {
             e = e.getCause();
         }
         if (e instanceof HttpStatusException h) {
-            FailureKind kind;
-            if (h.status == 404) kind = FailureKind.HTTP_404;
-            else if (h.status == 403) kind = FailureKind.HTTP_403;
-            else if (h.status == 410) kind = FailureKind.HTTP_410;
-            else if (h.status >= 400 && h.status < 500) kind = FailureKind.HTTP_CLIENT;
-            else if (h.status >= 500 && h.status < 600) kind = FailureKind.HTTP_SERVER;
-            else kind = FailureKind.IO;
-            return new Failure(kind, h.status, "HTTP " + h.status);
+            return new Failure(kindForStatus(h.status), h.status, "HTTP " + h.status);
         }
         String msg = e.getMessage() == null ? "" : e.getMessage().toLowerCase(java.util.Locale.ROOT);
         if (e instanceof java.util.concurrent.TimeoutException
@@ -711,8 +716,9 @@ public final class Http {
         // 小文件/已知短任务直接单连接。旧实现会对每个 <1MB 的文件先 HEAD、
         // 再发现 Content-Length 不足而回退，336 个文件的整合包等于白跑 336 次 HEAD。
         // 只有 >=4MB 的文件才值得测速/分段；未知大小且短超时的任务也按小文件处理。
-        boolean directOnly = (expectedSize > 0 && expectedSize < SEGMENT_MIN)
-                || (expectedSize <= 0 && readTimeoutSec <= 30);
+        // 只有「明确小于 1MB」的文件直接单连接；大小未知的一律先 HEAD 拿真实长度再决定，
+        // 否则像依赖库这种调用方不给 size 的文件会被永久钉在单连接上（1MB 的库也只能一条线跑）。
+        boolean directOnly = expectedSize > 0 && expectedSize < SEGMENT_MIN;
         if (directOnly) {
             for (int attempt = 0; attempt < 3; attempt++) {
                 if (System.currentTimeMillis() > deadline) return false;
@@ -816,20 +822,35 @@ public final class Http {
         }
     }
 
-    /** 同时在飞的块数：单连接被运营商/CF 限在 600~700KB/s，多连接才能把链路吃满。 */
-    private static final int SEG_THREADS = 8;
-    /** 每块最小 4MB：2MB 块在千兆/多文件同时下载时请求数过多，握手和调度开销会吃掉收益。 */
-    private static final long SEG_BLOCK_MIN = 4L << 20;
-    /** 大文件按「目标块数」切：500MB 包切成 32 块（约 16MB/块），避免生成上百个分片文件。 */
-    private static final int SEG_BLOCK_TARGET = 32;
-    /** 4MB 以下不再走 HEAD+分段：336 个文件里大量小 mod/配置文件，逐个 HEAD 纯属浪费。 */
-    private static final long SEGMENT_MIN = 4L << 20;
     /**
-     * 全局分段连接上限。千兆宽带下 16 条连接在跨境 CDN 上容易只跑到一两百 Mbps；
-     * 放到 32 条，同时仍用 8 条/文件的 worker 控制单文件不把连接数打爆。
+     * 单文件同时在飞的块数上限。旧值 8 把单文件吞吐焊死在 8 条连接上：
+     * 一个 588MB 包在 150KB/s 的中继上要跑一小时以上，而同一时刻其余 56 条连接额度是空的。
+     * 对齐业界主流启动器（全局 64 条下载线程、单文件不额外限流）后，
+     * 大文件可以吃满全局连接额度，小文件仍按块数自然收敛（不会为 1MB 文件开 64 条）。
+     */
+    private static final int SEG_THREADS = 64;
+    /**
+     * 每块最小 256KB。旧值 4MB 意味着 1~4MB 的库/资源文件永远走单连接串行——
+     * 而安装阶段真正耗时最长的恰恰是几百个这种小文件，不是客户端 jar。
+     * 256KB 与主流启动器的最小分片一致：再小只会让请求数暴涨、握手开销吃掉收益。
+     */
+    private static final long SEG_BLOCK_MIN = 256L << 10;
+    /**
+     * 大文件按「目标块数」切：块数上限 64 与全局连接额度一致
+     * （500MB 包 ≈ 8MB/块，2MB 包 = 256KB/块），避免生成上千个分片文件。
+     */
+    private static final int SEG_BLOCK_TARGET = 64;
+    /**
+     * 1MB 以下不再走 HEAD+分段。旧值 4MB 让 1~4MB 的文件全部单连接；
+     * 对齐主流启动器的 1MB 分片门槛后，这批文件也能多路并行。
+     */
+    private static final long SEGMENT_MIN = 1L << 20;
+    /**
+     * 全局分段连接上限，与单文件块数上限一起抬到 64。
+     * 旧值 32 叠加「每文件 8 路」，实际有效并发只有 8~32 条，链路闲时也吃不满。
      */
     private static final java.util.concurrent.Semaphore SEG_SLOTS =
-            new java.util.concurrent.Semaphore(32);
+            new java.util.concurrent.Semaphore(64);
 
     /**
      * 单连接「够快」的判定线（字节/秒）。实测同一时段同一个 30MB 包经 Cloudflare 中继：
@@ -945,8 +966,31 @@ public final class Http {
     private static final ThreadLocal<Boolean> LAST_SEGMENTED = ThreadLocal.withInitial(() -> false);
 
     /** 4 段并行分段下载；返回值见 SEG_*。 */
+    /**
+     * 这些源禁止分段。规则与 PCL 源码一致（IsNoSplit）。
+     *
+     * <p>BMCLAPI 的响应头写着 {@code X-RateLimit-Limit-short: 10}（60 秒窗口），
+     * 一个 3.5MB 的加载器 jar 若切 64 段就是 64 个请求打同一个窗口，必然 429；
+     * 真机实测就是这么把 neoforge universal 打成 rate-limit、最后回退到内置旧版本的。
+     * 单连接下 3.5MB 在国内 1~2MB/s 只要两三秒，分段反而更慢也更危险。
+     */
+    private static boolean noSplit(String url) {
+        String rest = url;
+        int i = rest.indexOf("://");
+        if (i >= 0) rest = rest.substring(i + 3);
+        int slash = rest.indexOf('/');
+        String host = (slash >= 0 ? rest.substring(0, slash) : rest).toLowerCase(java.util.Locale.ROOT);
+        int colon = host.indexOf(':');
+        if (colon >= 0) host = host.substring(0, colon);
+        return host.contains("bangbang93")          // BMCLAPI（含 bmclapi2）
+                || host.contains("github")           // github / objects.githubusercontent
+                || host.contains("optifine")
+                || host.contains("momot");
+    }
+
     private static int trySegmented(String url, Path target, DownloadControl ctl, int readTimeoutSec, long deadline) {
         LAST_SEGMENTED.set(false);
+        if (noSplit(url)) return SEG_USABLE; // 交给单连接，别用并发把限流源打成 429
         try {
             HttpRequest head = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(25))

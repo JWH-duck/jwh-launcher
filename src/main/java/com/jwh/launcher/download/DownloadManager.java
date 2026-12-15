@@ -58,8 +58,8 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
     }
 
     /** @param readTimeoutSec 单次读超时（秒），小文件用短值快速踢出坏节点
-     *  @param budgetSec      单文件总时间预算（秒）：超过即放弃该文件继续下一个，
-     *                        避免个别坏文件（节点挂起/镜像 404）占死全部下载线程、整批卡死 */
+     *  @param budgetSec      单文件总时间预算（秒）。<=0 表示不设总预算（下完为止），
+     *                        与主流启动器一致；轮次与读超时仍能保证不会无限挂住。 */
     public DownloadManager(int threads, ProgressListener listener, int readTimeoutSec, int budgetSec) {
         this(threads, listener, readTimeoutSec, budgetSec, null);
     }
@@ -79,7 +79,7 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
         this.threads = Math.max(1, threads);
         this.listener = listener;
         this.readTimeoutSec = Math.max(5, readTimeoutSec);
-        this.budgetSec = Math.max(10, budgetSec);
+        this.budgetSec = budgetSec <= 0 ? 0 : Math.max(10, budgetSec);
         this.externalCtl = externalCtl;
         this.allowRelay = allowRelay;
     }
@@ -195,12 +195,11 @@ public class DownloadManager implements com.jwh.launcher.util.Http.DownloadContr
         }
 
         // 海量小文件（assets 等动辄上千）时固定 8 线程每文件串行太慢：
-        // 文件数远超线程数则自动扩容并发。这里不再按 threads*2 封顶——336 个文件的
-        // 整合包在 threads=8 时只会扩到 16，千兆宽带上仍有大量空闲；直接按任务数
-        // 扩到 32，线程池本身由 DownloadExecutors 共享，不会每批重建线程。
+        // 文件数远超线程数则自动扩容并发。上限由 32 提到 64——依赖库/素材这类
+        // 「KB 级文件 × 几百个」的批量，单请求延迟是固定成本，并发不够就是干等。
         int poolSize = Math.min(threads, total);
         if (total > threads) {
-            poolSize = Math.min(32, Math.min(total, Math.max(threads, threads * 4)));
+            poolSize = Math.min(64, Math.min(total, Math.max(threads, threads * 4)));
         }
         // 共享线程池 + 每批固定数量的 worker 循环：worker 数量仍由 poolSize 控制，
         // 不会因为共享池有 32 条线程就让单文件下载或低并发场景也跑 32 路。

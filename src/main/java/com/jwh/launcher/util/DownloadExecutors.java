@@ -15,7 +15,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class DownloadExecutors {
 
-    private static final int FILE_THREADS = 32;
+    // 文件级并发对齐主流启动器的全局连接上限：依赖库这种「几百个 KB 级小文件」的批量，
+    // 吞吐完全由并发数×单请求延迟决定，32 条线程只能跑出 64 条的一半。
+    // 分段级仍是 64 条，且由 Http 的全局配额统一收口，不会出现 128 条同时打同一个源。
+    private static final int FILE_THREADS = 64;
     private static final int SEGMENT_THREADS = 64;
 
     private static final ExecutorService FILES =
