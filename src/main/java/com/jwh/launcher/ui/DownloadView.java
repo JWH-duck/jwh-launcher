@@ -97,7 +97,6 @@ public class DownloadView {
         Tab modpackTabT = modpackTab.asTab();
 
         tabs.getTabs().addAll(versionTab, modTabT, loaderTabT, shaderPackTabT, rpTabT, modpackTabT);
-        tabs.getSelectionModel().select(modpackTabT); // TEMP-SHADER-SELECT
 
         // Tab 切换动效：被选中的 Tab 内容从右侧滑入 + 淡入，与整页切换手感一致
         tabs.getSelectionModel().selectedItemProperty().addListener((obs, oldT, newT) -> {

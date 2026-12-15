@@ -176,10 +176,19 @@ public class ModpackInstaller {
      * 安装核心：解析本地 .mrpack → 装依赖加载器 → 建独立实例 → 下载内容 → 释放 overrides。
      */
     private String installFromLocalFile(Path mrpack, String packId, Listener listener) throws Exception {
-        Path vd = config.versionsPath().resolve(packId);
-        if (Files.exists(vd.resolve(packId + ".json"))) {
-            throw new IllegalStateException("整合包「" + packId + "」已安装（主页已有版本 " + packId + "）。");
+        // 同名实例已存在时自动加 -2 / -3 后缀，而不是直接报「已安装」：
+        // 两次导入不同整合包、只是清洗后的实例名撞车（中文名会清洗成 _____）时，
+        // 旧实现会把玩家拦下并提示一个他根本没装过的名字。
+        {
+            String base = packId;
+            int n = 2;
+            Path p = config.versionsPath().resolve(packId);
+            while (n < 100 && Files.exists(p.resolve(packId + ".json"))) {
+                packId = base + "-" + n++;
+                p = config.versionsPath().resolve(packId);
+            }
         }
+        Path vd = config.versionsPath().resolve(packId);
 
         // 2. 解析 mrpack（zip）：读 modrinth.index.json；overrides（地图/配置/资源包）暂存内存，
         //    在基础版本复制完成后才释放（此前版本先释放再被清空目录，导致整合包地图与配置丢失）

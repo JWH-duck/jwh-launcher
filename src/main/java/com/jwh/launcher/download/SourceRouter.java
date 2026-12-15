@@ -37,7 +37,8 @@ public final class SourceRouter {
      *  实测 maven.neoforged.net 连续 60 秒超时、forgecdn 同类；把它们排在 BMCLAPI 之前，
      *  等于每次都先白等两轮读超时再换镜像。 */
     private static final String CN_HOSTILE_OFFICIAL =
-            "maven.neoforged.net maven.minecraftforge.net edge.forgecdn.net mediafilez.forgecdn.net "
+            "maven.neoforged.net maven.minecraftforge.net maven.fabricmc.net "
+                    + "edge.forgecdn.net mediafilez.forgecdn.net "
                     + "cdn.modrinth.com api.modrinth.com github.com objects.githubusercontent.com";
 
     private record Stat(int success, int failStreak, long avgMs, long lastFailMs) {

@@ -148,8 +148,12 @@ public final class ModpackImporter {
             }
         }
         // 兜底：定位 .minecraft 根（versions 优先，其次唯一的包裹层）
+        // 注意 compressBase 用 null 表示「没找到」，空串表示「根目录就是 .minecraft 根」；
+        // 旧实现两种都返回空串，导致「整包只有 versions/…」时被 wrapPrefix 误判成
+        // 包内还有一层 versions/ 包裹目录，basePrefix 变成 versions/，拖入已解压的目录必失败。
         String cbase = compressBase(names);
-        if (cbase.isEmpty() && !wrap.isEmpty()) cbase = wrap;
+        if (cbase == null && !wrap.isEmpty()) cbase = wrap;
+        if (cbase == null) cbase = "";
         boolean mcLike = false;
         for (String n : names) {
             if (!n.startsWith(cbase)) continue;
@@ -219,7 +223,7 @@ public final class ModpackImporter {
         return prefix == null ? "" : prefix;
     }
 
-    /** 用 versions/&lt;v&gt;/&lt;v&gt;.json 定位 .minecraft 根，返回根前缀（含结尾 /）；找不到返回空串。 */
+    /** 用 versions/&lt;v&gt;/&lt;v&gt;.json 定位 .minecraft 根，返回根前缀（含结尾 /）；找不到返回 null。 */
     private static String compressBase(List<String> names) {
         java.util.regex.Pattern p =
                 java.util.regex.Pattern.compile("^(.*?)(versions/([^/]+)/\\3\\.json)$");
@@ -240,7 +244,7 @@ public final class ModpackImporter {
             String base = m.group(1);
             if (best == null || base.length() < best.length()) best = base;
         }
-        return best == null ? "" : best;
+        return best;
     }
 
     private static org.json.JSONObject readJsonEntry(Path file, String name) {

@@ -1227,10 +1227,19 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
         // 第四兜底：NeoForged 官方 CDN（forgecdn）。events/JarJarFileSystems/loader/neoforgespi
         // 等仅发布在官方 maven、国内镜像未收录的旧版依赖，在此可按 maven 相对路径取到官方构建；
         // 非 neoforged 组在此 404，同样由结构校验识破后跳过。
-        // NeoForge / Forge 自家组件的坐标只在 BMCLAPI 与官方 forgecdn 上有，
-        // 通用 Maven 镜像（aliyun / Central）对它们一律 404。把它们排前面就是每个库
-        // 先白跑一次 404 再换源，几十个库叠加起来就是一段可以避免的等待。
-        if (rel.startsWith("net/neoforged/") || rel.startsWith("net/minecraftforge/")) {
+        // Forge 自家组件（net/minecraftforge/*）：官方 maven 才是权威源。
+        // 本机实测 maven.minecraftforge.net 对该组 200 / 1.1~1.4 秒且不跳转；
+        // 而 BMCLAPI 的 /maven 是 302 轮换节点，节点抽风时每个文件要等满两轮读超时
+        // （实测 31s→63s→95s 逐批累积，srgutils-0.5.6 等旧构件还会在 aliyun/Central/forgecdn 全 404）。
+        // 所以官方 maven 排第一，BMCLAPI 降为镜像兜底。
+        if (rel.startsWith("net/minecraftforge/")) {
+            return new DownloadManager.Task("https://maven.minecraftforge.net/" + rel,
+                    target, 0, name, "https://bmclapi2.bangbang93.com/maven/" + rel,
+                    List.of("https://neoforged.forgecdn.net/releases/" + rel,
+                            "https://maven.aliyun.com/repository/public/" + rel));
+        }
+        // NeoForge 自家组件：maven.neoforged.net 国内直连超时，BMCLAPI 有镜像，保持镜像优先。
+        if (rel.startsWith("net/neoforged/")) {
             return new DownloadManager.Task("https://bmclapi2.bangbang93.com/maven/" + rel,
                     target, 0, name, "https://neoforged.forgecdn.net/releases/" + rel,
                     List.of("https://maven.aliyun.com/repository/public/" + rel,
