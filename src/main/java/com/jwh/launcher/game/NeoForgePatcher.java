@@ -48,6 +48,10 @@ final class NeoForgePatcher {
     private final GameInstaller.InstallListener listener;
     /** 本次补丁层的来源：patched-local（本机现打）/ patched-cache（命中跨实例缓存）。 */
     private String lastSource = "patched-local";
+    /** 从当前安装器解压出来的 data/*.lzma 等辅助文件的文件名前辍（按安装器哈希区分，避免跨版本污染）。 */
+    private String profilePrefix = "neoforge-profile-";
+    /** 重试时置真：忽略磁盘上已有的解压产物，强制重新解压。 */
+    private boolean forceExtract = false;
 
     NeoForgePatcher(LauncherConfig config, GameInstaller owner, GameInstaller.InstallListener listener) {
         this.config = config;
@@ -69,6 +73,8 @@ final class NeoForgePatcher {
         }
         JSONObject profile = new JSONObject(readText(installer, "install_profile.json"));
         Files.createDirectories(cache);
+        // 解压产物按安装器自身哈希命名：不同加载器版本的 client.lzma/mappings 不会被互相复用。
+        profilePrefix = "neoforge-profile-" + sha1Hex(installer).substring(0, 12) + "-";
 
         // 跨实例补丁层缓存：同一 (加载器, MC, NeoForm 构建) 的产物只算一次。
         // 装第二份同版本实例时直接复制，省掉处理器流水线（约 11.5s）与补丁依赖预取（约 3.4s）。
@@ -87,7 +93,24 @@ final class NeoForgePatcher {
         ensureParents(data);
 
         prefetchLibraries(profile);
-        runProcessors(profile, data, installer);
+        try {
+            runProcessors(profile, data, installer);
+        } catch (Exception first) {
+            // 处理器挂在读安装器数据（LZMA/CRC/EOF）上，几乎都是 jwh-cache 里那份解压出来的
+            // data/*.lzma 是残次品（上次安装被中断留下的半个文件，旧实现只要文件非空就一直复用）。
+            // 这里清掉解压产物、重新解压并强制校验，再完整跑一次；仍失败才把原始错误抛出去。
+            if (listener != null) {
+                listener.onProgress("补丁处理器失败，重新解压安装器数据后重试", 0, 0);
+            }
+            forceReextract(profile, installer, mcJar, data, mojMaps);
+            try {
+                runProcessors(profile, data, installer);
+            } catch (Exception second) {
+                throw new IOException("补丁处理器失败（重试后仍失败）："
+                        + (second.getMessage() == null ? second.toString() : second.getMessage())
+                        + "；首次错误：" + (first.getMessage() == null ? first.toString() : first.getMessage()));
+            }
+        }
 
         String patched = data.get("PATCHED");
         if (patched == null || patched.isBlank()) {
@@ -96,6 +119,10 @@ final class NeoForgePatcher {
         Path out = Path.of(patched);
         if (!Files.isRegularFile(out) || Files.size(out) < 1_000_000L) {
             throw new IOException("补丁流水线结束但未生成客户端补丁层：" + out);
+        }
+        // 处理器 exit=0 也可能写出半个 jar（磁盘满/被中断），落盘前按 ZIP 结构复核
+        if (!isClientJar(out)) {
+            throw new IOException("补丁流水线生成的客户端补丁层结构校验失败：" + out);
         }
         storeCache(out, cached, cachedSha, mcVersion);
         return out;
@@ -203,8 +230,16 @@ final class NeoForgePatcher {
         }
     }
 
-    private static String sha1Hex(Path f) throws Exception {
-        MessageDigest md = MessageDigest.getInstance("SHA-1");
+    /** 客户端补丁层结构校验：能作为 ZIP 打开，且条目数达到正常量级（21.1 约 1600 条）。 */
+    private static boolean isClientJar(Path jar) {
+        try (ZipFile zf = new ZipFile(jar.toFile())) {
+            return zf.size() > 1000;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String sha1Hex(Path f) throws Exception {        MessageDigest md = MessageDigest.getInstance("SHA-1");
         try (InputStream in = Files.newInputStream(f)) {
             byte[] buf = new byte[8192];
             int n;
@@ -262,15 +297,28 @@ final class NeoForgePatcher {
                 .replace("{SIDE}", SIDE);
         if (s.startsWith("/")) {
             String entry = s.substring(1);
-            Path target = cache.resolve("neoforge-profile-" + entry.replace('/', '_'));
+            Path target = profileEntryPath(entry);
             extractEntry(installer, entry, target);
             return target.toString();
         }
         return s;
     }
 
+    /** 解压产物路径：文件名带安装器哈希前缀，避免不同版本互相复用。 */
+    private Path profileEntryPath(String entry) {
+        return cache.resolve(profilePrefix + entry.replace('/', '_'));
+    }
+
+    /**
+     * 从安装器里解压一个 data 文件。
+     *
+     * <p>旧实现只要目标"存在且非空"就复用，被中断的上一次安装留下的半个 client.lzma
+     * 会一直沿用到后续所有安装，最终在 binarypatcher 里炸成 coder.repeat / EOF。
+     * 现在按 ZipEntry 声明的大小与 CRC32 校验：写 .part、验大小与 CRC、再原子改名；
+     * 已存在的目标只有同样通过校验才跳过，否则重解压。
+     */
     private void extractEntry(Path jar, String entry, Path target) throws IOException {
-        if (Files.isRegularFile(target) && Files.size(target) > 0) return;
+        if (!forceExtract && entryMatchesZip(jar, entry, target)) return;
         try (ZipFile zf = new ZipFile(jar.toFile())) {
             ZipEntry e = zf.getEntry(entry);
             if (e == null) {
@@ -285,9 +333,74 @@ final class NeoForgePatcher {
             }
             if (e == null) throw new IOException("安装器内缺少 " + entry);
             Files.createDirectories(target.getParent());
-            try (InputStream in = zf.getInputStream(e)) {
-                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+            Path part = target.resolveSibling(target.getFileName() + ".part");
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            long written;
+            try (InputStream in = zf.getInputStream(e);
+                 java.io.OutputStream out = Files.newOutputStream(part,
+                         java.nio.file.StandardOpenOption.CREATE,
+                         java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+                byte[] buf = new byte[8192];
+                int n;
+                written = 0;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    crc.update(buf, 0, n);
+                    written += n;
+                }
             }
+            if (written != e.getSize() || crc.getValue() != e.getCrc()) {
+                Files.deleteIfExists(part);
+                throw new IOException("安装器数据校验失败 " + entry
+                        + "（size=" + written + "/" + e.getSize() + "）");
+            }
+            Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /** 目标文件是否与安装器里同名条目字节一致（大小 + CRC32 都过）。 */
+    private boolean entryMatchesZip(Path jar, String entry, Path target) throws IOException {
+        if (!Files.isRegularFile(target)) return false;
+        long size = Files.size(target);
+        if (size <= 0) return false;
+        try (ZipFile zf = new ZipFile(jar.toFile())) {
+            ZipEntry e = zf.getEntry(entry);
+            if (e == null) return false;
+            if (e.getSize() >= 0 && size != e.getSize()) return false;
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            try (InputStream in = Files.newInputStream(target)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) crc.update(buf, 0, n);
+            }
+            return e.getCrc() >= 0 && crc.getValue() == e.getCrc();
+        }
+    }
+
+    /** 重试前把解压产物与上一次处理器写到一半的输出全部清掉，再重新解压。 */
+    private void forceReextract(JSONObject profile, Path installer, Path mcJar,
+                                Map<String, String> data, Path mojMaps) throws IOException {
+        forceExtract = true;
+        try {
+                for (String v : new String[]{data.get("PATCHED"), data.get("MC_SLIM"), data.get("MC_SRG"),
+                        data.get("MC_EXTRA"), data.get("MC_UNPACKED"),
+                        data.get("MERGED_MAPPINGS"), data.get("MAPPINGS")}) {
+                    if (v == null || v.isBlank()) continue;
+                    Path p = Path.of(v.trim());
+                    if (!p.isAbsolute()) continue;
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (Exception ignored) {
+                    }
+                }
+            JSONObject raw = new JSONObject(readText(installer, "install_profile.json"));
+            Map<String, String> fresh = buildData(raw, installer, mcJar);
+            fresh.put("MOJMAPS", mojMaps.toString());
+            data.clear();
+            data.putAll(fresh);
+            ensureParents(data);
+        } finally {
+            forceExtract = false;
         }
     }
 
@@ -497,7 +610,7 @@ final class NeoForgePatcher {
             s = s.replace("{" + e.getKey() + "}", e.getValue());
         }
         if (s.startsWith("/")) {
-            return cache.resolve("neoforge-profile-" + s.substring(1).replace('/', '_')).toString();
+            return profileEntryPath(s.substring(1)).toString();
         }
         return s;
     }

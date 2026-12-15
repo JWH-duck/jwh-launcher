@@ -426,8 +426,14 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
                     patchErr = e.getMessage() == null ? e.toString() : e.getMessage();
                 }
             }
-            // 处理器路径不可用时才退回 maven（海外网络下这里仍可能取到真文件）
-            if (!patched) {
+            // 处理器路径不可用时才退回 maven（海外网络下这里仍可能取到真文件）。
+            // 公开 maven 对 21.1 的 -client.jar 本来就是 404/超时，补丁失败后再去试只会
+            // 白等 20~25 秒才弹错误框；处理器已经跑过（patchErr 非空）就直接走兜底。
+            if (!patched && patchErr != null) {
+                com.jwh.launcher.download.DownloadLog.io("neoforge-client",
+                        nfClientFile.toString(), 0, "patch-failed:" + patchErr);
+                releaseNeoForgeFallback(nfClientFile, true, mcVersion, loaderVersion);
+            } else if (!patched) {
                 if (listener != null) listener.onProgress("下载 NeoForge 客户端库（镜像缺失时自动切官方源）", 0, 0);
                 activeListener = listener;
                 activeByteStep = "下载 NeoForge 客户端库";
@@ -438,10 +444,6 @@ public class GameInstaller implements com.jwh.launcher.util.Http.DownloadControl
                         "https://maven.neoforged.net/releases/" + nfClient);
                 activeByteStep = "";
                 if (!dlc || !isZipValid(nfClientFile)) {
-                    if (patchErr != null) {
-                        com.jwh.launcher.download.DownloadLog.io("neoforge-client",
-                                nfClientFile.toString(), 0, "patch-failed:" + patchErr);
-                    }
                     releaseNeoForgeFallback(nfClientFile, true, mcVersion, loaderVersion);
                 }
             }
