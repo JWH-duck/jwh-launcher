@@ -2026,7 +2026,7 @@ public class HomeView {
     private StackPane buildGuideSlide(int index) {
         GuidePage p = switch (index) {
             case 0 -> new GuidePage("v" + LauncherApp.APP_VERSION + " · 最新", "这版改了什么", null,
-                    new String[]{"小文件直接 GET，不再先发 HEAD", "大文件 4MB 分段并行拉满带宽", "并发队列最多 32 个文件"},
+                    changelogForCurrentVersion(),
                     "看完整更新 →",
                     () -> app.openUrl("https://gitee.com/JWH-Minecraft/jwh-launcher/releases"));
             case 1 -> new GuidePage("资源获取", "拖进窗口就能装",
@@ -2079,11 +2079,11 @@ public class HomeView {
         txt.setMinWidth(0);
         VBox.setMargin(titleLabel, new Insets(8, 0, 0, 0));
         if (p.bullets() != null) {
-            VBox list = new VBox(2);
-            VBox.setMargin(list, new Insets(9, 0, 0, 0));
+            VBox list = new VBox(7);
+            VBox.setMargin(list, new Insets(12, 0, 0, 0));
             for (String b : p.bullets()) {
                 Label line = new Label("· " + b);
-                line.setStyle("-fx-text-fill:rgba(255,255,255,0.68); -fx-font-size:11px;");
+                line.setStyle("-fx-text-fill:rgba(255,255,255,0.86); -fx-font-size:12px;");
                 list.getChildren().add(line);
             }
             txt.getChildren().add(list);
@@ -2102,10 +2102,10 @@ public class HomeView {
         content.setMinWidth(0);
 
         Label pageno = new Label(String.format("%02d / 05", index + 1));
-        pageno.setStyle("-fx-text-fill:rgba(255,255,255,0.34); -fx-font-size:9.5px;");
+        pageno.setStyle("-fx-text-fill:rgba(255,255,255,0.40); -fx-font-size:10px;");
 
         Label goLabel = new Label(p.go());
-        goLabel.setStyle("-fx-text-fill:#ffffff; -fx-font-size:10.5px;"
+        goLabel.setStyle("-fx-text-fill:#ffffff; -fx-font-size:11px;"
                 + "-fx-background-color:rgba(115,62,111,0.92); -fx-border-color:rgba(217,130,194,0.42);"
                 + "-fx-border-width:1; -fx-border-radius:99; -fx-background-radius:99;"
                 + "-fx-padding:4 10 4 10; -fx-cursor:hand;");
@@ -2135,6 +2135,31 @@ public class HomeView {
             e.consume();
         });
         return slide;
+    }
+
+    /**
+     * 「这版改了什么」的更新条目表：key 是版本号，后面三条是卡片要显示的本版改动。
+     * 每次发版在这里加一条，卡片自动取当前版本；查不到就显示最新一条，不再定格旧内容。
+     */
+    private static final String[][] GUIDE_CHANGELOG = {
+            {"1.1.3",
+                    "主页更新卡随版本自动刷新，不再定格旧内容",
+                    "卡面文字改为矢量直绘，小字清晰不发糊",
+                    "更新条目集中维护，发版自动跟进"},
+            {"1.1.2",
+                    "NeoForge 补丁层修复：装完不再报错",
+                    "下载引擎提速：4MB 起 32 段并行",
+                    "并发扩到 64，坏包落盘即校验"},
+    };
+
+    private static String[] changelogForCurrentVersion() {
+        for (String[] e : GUIDE_CHANGELOG) {
+            if (e[0].equals(LauncherApp.APP_VERSION)) {
+                return new String[]{e[1], e[2], e[3]};
+            }
+        }
+        String[] newest = GUIDE_CHANGELOG[0];
+        return new String[]{newest[1], newest[2], newest[3]};
     }
 
     /** 用 Canvas 画 5 个线条图标（对应设计稿里的 5 个 SVG），纯矢量描线，不依赖位图素材。 */
