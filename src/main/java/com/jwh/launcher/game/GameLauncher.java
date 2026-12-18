@@ -125,10 +125,12 @@ public class GameLauncher {
      * 缺失时用推荐表兜底。
      */
     public int requiredJavaMajor(String versionId) {
-        // 加载器实例（Forge/Fabric/Quilt…）自己的 json 往往没有 javaVersion，
-        // 语义写在 inheritsFrom 指向的原版版本里，所以沿继承链往上找，最多三层。
+        // 先沿 inheritsFrom 链读官方 javaVersion.majorVersion（1.21.1 的 json 自带 21）。
+        // 深度放宽到 8 层并防环：整合包实例 → 加载器 → 原版已经有 3 层，
+        // 有些包的 json 中间还夹一层，写死 3 层会读不到而掉进下面的猜测逻辑。
         String cur = versionId;
-        for (int depth = 0; depth < 3 && cur != null && !cur.isBlank(); depth++) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int depth = 0; depth < 8 && cur != null && !cur.isBlank() && seen.add(cur); depth++) {
             try {
                 Path p = config.versionsPath().resolve(cur).resolve(cur + ".json");
                 if (!Files.exists(p)) break;
@@ -143,17 +145,88 @@ public class GameLauncher {
                 break;
             }
         }
-        // 还没读到就用实例的基础版本号兜底（1.21.1-forge-52.1.21 → 1.21.1）
-        try {
-            for (LocalVersions.LocalVersion x : new LocalVersions(config).scan()) {
-                if (x.id().equals(versionId)) {
-                    int m = JavaFinder.recommendJavaMajor(x.mcBase());
-                    if (m > 0) return m;
+        // json 里没写 javaVersion（老版本、或被裁剪过的镜像 json）：直接读这个实例真正要跑的
+        // 主程序 class 文件版本 —— 65 → Java 21、61 → Java 17、52 → Java 8，是最硬的证据。
+        int byClass = javaMajorFromGameJar(versionId);
+        if (byClass > 0) return byClass;
+        // 最后才看版本号，而且只认「1.x」这种真的像 MC 版本的 id。
+        // 整合包实例名可能是「zombie-invade-100-days」这种，按数字段解析会得到 Java 25 的天大误判，
+        // 后果是让玩家装一个完全用不上的 Java。
+        String mc = gameBaseVersion(versionId);
+        if (mc != null && mc.matches("1\\.[0-9]+(\\.[0-9]+)?")) {
+            int m = JavaFinder.recommendJavaMajor(mc);
+            if (m > 0) return m;
+        }
+        return 17;
+    }
+
+    /** 沿继承链找到真正的基础 MC 版本号（1.21.1 / 1.20.1）；找不到返回 null。 */
+    private String gameBaseVersion(String versionId) {
+        String cur = versionId;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int depth = 0; depth < 8 && cur != null && !cur.isBlank() && seen.add(cur); depth++) {
+            if (cur.matches("1\\.[0-9]+(\\.[0-9]+)?")) return cur;
+            try {
+                Path p = config.versionsPath().resolve(cur).resolve(cur + ".json");
+                if (!Files.exists(p)) break;
+                JSONObject v = new JSONObject(Files.readString(p, StandardCharsets.UTF_8));
+                cur = v.optString("inheritsFrom", "");
+            } catch (Exception ignored) {
+                break;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 读游戏主程序 jar 里 Main.class 的 class 文件版本，换算成 Java 主版本（65 → 21）。
+     * 读不到返回 -1。
+     */
+    private int javaMajorFromGameJar(String versionId) {
+        String cur = versionId;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int depth = 0; depth < 8 && cur != null && !cur.isBlank() && seen.add(cur); depth++) {
+            Path dir = config.versionsPath().resolve(cur);
+            Path jar = dir.resolve(cur + ".jar");
+            if (Files.isRegularFile(jar)) {
+                int major = classFileMajor(jar);
+                if (major >= 45) {
+                    int java = major - 44;
+                    if (java >= 8 && java <= 30) return java;
+                }
+            }
+            try {
+                Path p = dir.resolve(cur + ".json");
+                if (!Files.exists(p)) break;
+                JSONObject v = new JSONObject(Files.readString(p, StandardCharsets.UTF_8));
+                cur = v.optString("inheritsFrom", "");
+            } catch (Exception ignored) {
+                break;
+            }
+        }
+        return -1;
+    }
+
+    /** 取 jar 里游戏主类的 class 文件主版本号（0xCAFEBABE 后第 6、7 字节）；读不到返回 -1。 */
+    private static int classFileMajor(Path jar) {
+        String[] candidates = {
+                "net/minecraft/client/main/Main.class",
+                "net/minecraft/client/Minecraft.class"
+        };
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(jar.toFile())) {
+            for (String name : candidates) {
+                var e = zf.getEntry(name);
+                if (e == null) continue;
+                try (var in = zf.getInputStream(e)) {
+                    byte[] head = in.readNBytes(8);
+                    if (head.length < 8) continue;
+                    if ((head[0] & 0xFF) != 0xCA || (head[1] & 0xFF) != 0xFE) continue;
+                    return ((head[6] & 0xFF) << 8) | (head[7] & 0xFF);
                 }
             }
         } catch (Exception ignored) {
         }
-        return JavaFinder.recommendJavaMajor(versionId);
+        return -1;
     }
 
     /** 是否 1.21+ NeoForge：按继承的基础 MC 版本判定（1.21.0 起走内置清单 JPMS 分支）；解析失败保守返回 false。 */

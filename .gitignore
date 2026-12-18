@@ -52,3 +52,4 @@ config.json
 
 # ---- 回归检查用的本地沙箱（假库/假清单，可重建） ----
 /verify/sandbox-mc/
+/verify/javagate-mc/

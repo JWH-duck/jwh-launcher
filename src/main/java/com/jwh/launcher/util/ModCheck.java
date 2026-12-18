@@ -97,11 +97,18 @@ public final class ModCheck {
                     continue;
                 }
                 if ("java".equals(d.modId())) {
-                    // Java 是运行时环境，不是 mod；用启动该版本的实际 Java 主版本判断
-                    if (javaFeature > 0 && !inRange(String.valueOf(javaFeature), d.range())) {
-                        issues.add(new Issue(m.fileName(), "缺少前置",
-                                "需要 Java " + displayRange(d.range()) + "，当前 JVM 为 Java " + javaFeature,
-                                "请在「设置」页把 Java 切换到 " + displayRange(d.range()) + " 或更高版本后重启。"));
+                    // Java 是运行时环境，不是 mod；用启动该版本的实际 Java 主版本判断。
+                    //
+                    // 关键：mod 元数据里的 java 依赖一律按「最低版本」理解。
+                    // mods.toml 写 "17" / "17.0.0"、fabric.mod.json 写 ">=17"、"[17,)" 都是一个意思：
+                    // 不低于 17 就行。以前拿 Maven 精确匹配去比，跑在 Java 21 上会被判成
+                    // 「需要 Java 17，当前 JVM 为 Java 21」—— 玩家看到的就是日志说 17 不够、
+                    // 换好 21 又提示要 17 的自相矛盾结论（21 完全满足 17 的最低要求）。
+                    int needJava = minJavaMajor(d.range());
+                    if (javaFeature > 0 && needJava > 0 && javaFeature < needJava) {
+                        issues.add(new Issue(m.fileName(), "Java 版本过低",
+                                "要求最低 Java " + needJava + "，当前启动用的是 Java " + javaFeature,
+                                "请在「设置」页把 Java 换成 " + needJava + " 或更高版本后再启动。"));
                     }
                     continue;
                 }
@@ -573,5 +580,22 @@ public final class ModCheck {
     private static String displayRange(String r) {
         if (r == null || r.isBlank() || r.equals("*")) return "任意版本";
         return r.replace("||", "或");
+    }
+
+    /**
+     * java 依赖声明的「最低 Java 主版本」：从 "17"、">=17"、"17.0.0"、"[17,)"、"17 || 21" 里取第一个数字。
+     *
+     * <p>mod 元数据里的 java 依赖不会写上限（没有「这个 mod 只能在 17 上跑」这种语义），
+     * 所以只要拿到下限就够判断「当前 Java 够不够」，绝不能按精确匹配去比。</p>
+     */
+    static int minJavaMajor(String range) {
+        if (range == null) return -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d+").matcher(range);
+        if (!m.find()) return -1;
+        try {
+            return Integer.parseInt(m.group());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 }

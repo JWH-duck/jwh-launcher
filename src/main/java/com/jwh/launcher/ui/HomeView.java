@@ -2665,6 +2665,29 @@ public class HomeView {
         return sb.toString();
     }
 
+    /**
+     * Mod 版本校验要用的真实 MC 版本：沿 inheritsFrom 找到「1.x」形式的基础版本。
+     *
+     * <p>有的整合包实例 json 继承的是加载器目录（neoforge-21.1.268），直接拿 mcBase 去和
+     * mod 声明的 "1.21.1" 比较，会把整包所有 mod 都误报成「版本不对」。</p>
+     */
+    private String modsCheckMcVersion(LocalVersions.LocalVersion v) {
+        String cur = v.id();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int depth = 0; depth < 8 && cur != null && !cur.isBlank() && seen.add(cur); depth++) {
+            if (cur.matches("1\\.[0-9]+(\\.[0-9]+)?")) return cur;
+            try {
+                Path p = app.config.versionsPath().resolve(cur).resolve(cur + ".json");
+                if (!Files.exists(p)) break;
+                var o = new org.json.JSONObject(Files.readString(p, StandardCharsets.UTF_8));
+                cur = o.optString("inheritsFrom", "");
+            } catch (Exception ignored) {
+                break;
+            }
+        }
+        return v.mcBase();
+    }
+
     private void launch() {
         LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
         if (v == null) {
@@ -2711,8 +2734,13 @@ public class HomeView {
                 return;
             }
         }
-        // 版本过高：新版本 MC 在远高于推荐的 Java 上可能出现兼容问题（典型：语言列表加载失败、调不了语言）
-        if (jc.actualMajor() - jc.needMajor() >= 2) {
+        // 版本过高：新版本 MC 在远高于推荐的 Java 上可能出现兼容问题（典型：语言列表加载失败、调不了语言）。
+        // 但 1.17~1.20 这一档用 Java 21 是普遍正常的，不能拿「推荐 17、你用了 21」去拦人 ——
+        // 这就是玩家反馈的「装好 Java 21 能进游戏了，启动器又提示要用 17」。
+        boolean javaTooHigh = (jc.needMajor() < 17 && jc.actualMajor() >= 17)
+                || (jc.needMajor() >= 21 && jc.actualMajor() - jc.needMajor() >= 2)
+                || (jc.actualMajor() - jc.needMajor() >= 8);
+        if (javaTooHigh) {
             boolean go = Ui.confirm("Java 版本过高",
                     "该版本官方推荐 Java " + jc.needMajor() + "，当前配置的是 Java " + jc.actualMajor()
                             + "（高出较多），可能出现兼容问题（例如游戏内语言列表加载失败、调不了语言）。\n\n"
@@ -2824,7 +2852,7 @@ public class HomeView {
             // Mod 预检放后台（几百个 jar 开 zip 读元数据），结果留给退出回调复用，退出时不再重跑
             java.util.List<ModCheck.Issue> pre = java.util.List.of();
             try {
-                pre = ModCheck.check(modsDir, v.mcBase(), v.loaderVer(), Runtime.version().feature());
+                pre = ModCheck.check(modsDir, modsCheckMcVersion(v), v.loaderVer(), jc.actualMajor());
             } catch (Exception ignored) {
             }
             modIssuesRef.set(pre);
@@ -2866,11 +2894,31 @@ public class HomeView {
                     app.gameLogSink.append("\n===== 游戏已退出（代码 " + code + "）=====\n");
                     if (code != 0) {
                         // 只要 Mod 检查没报问题，就一定是文件/运行环境层面的：把日志里真正的那行错误拿出来。
-                        String hint = issues.isEmpty() ? lastLogHint(v.id()) : null;
+                        // Java 是运行环境，不是 mod。日志里出现 class 文件版本 / 要求 Java 的报错时，
+                        // 说明这个实例的 Java 选错了（整合包最常见）：必须直说「换 Java」，
+                        // 不能塞进「Mod 兼容性问题」让玩家去删 mod，更不能引导去「修复文件」——文件本来是好的。
+                        String hint = lastLogHint(v.id());
+                        int javaFromLog = javaNeedFromLog(hint);
+                        java.util.List<ModCheck.Issue> modIssuesNow = new java.util.ArrayList<>();
+                        java.util.List<ModCheck.Issue> javaIssues = new java.util.ArrayList<>();
+                        for (ModCheck.Issue it : issues) {
+                            if ("Java 版本过低".equals(it.type())) javaIssues.add(it);
+                            else modIssuesNow.add(it);
+                        }
+                        boolean javaProblem = javaFromLog > 0 || !javaIssues.isEmpty();
+                        int needJava = javaFromLog > 0 ? javaFromLog : jc.needMajor();
                         StringBuilder sb = new StringBuilder("游戏异常退出（代码 " + code + "）。\n\n");
-                        if (!issues.isEmpty()) {
+                        if (javaProblem) {
+                            sb.append("这是 Java 版本不对，不是 Mod 问题，文件也没有坏。\n\n")
+                                    .append("· 这个实例需要 Java ").append(needJava).append(" 或更高；\n")
+                                    .append("· 刚才启动用的是 Java ")
+                                    .append(jc.actualMajor() > 0 ? String.valueOf(jc.actualMajor()) : "未知").append("。\n\n");
+                            if (hint != null) sb.append("日志里的关键错误：\n\n").append(hint).append("\n\n");
+                            sb.append("到「设置 → Java」把 Java 换成 ").append(needJava)
+                                    .append("（没装就先点下面的按钮下载安装），换好后直接启动，不用修复文件。");
+                        } else if (!modIssuesNow.isEmpty()) {
                             sb.append("可能由以下 Mod 兼容性问题导致：\n\n");
-                            for (ModCheck.Issue it : issues) {
+                            for (ModCheck.Issue it : modIssuesNow) {
                                 sb.append("【").append(it.type()).append("】").append(it.modFile()).append("\n")
                                         .append("  ").append(it.message()).append("\n")
                                         .append("  解决办法：").append(it.solution()).append("\n\n");
@@ -2878,12 +2926,13 @@ public class HomeView {
                         } else {
                             if (hint != null) {
                                 sb.append("游戏日志里的关键错误：\n\n").append(hint).append("\n\n")
-                                        .append("这类报错基本都是文件内容损坏或 Java 版本不符，不是 Mod 问题。\n");
+                                        .append("这类报错基本都是文件内容损坏，不是 Mod 问题。\n");
                                 if (looksLikeFileDamage(hint)) {
                                     sb.append("点下面的「自动修复」，启动器会按内容（CRC / SHA-1）重新校验并下载")
                                             .append("这个版本的全部依赖库与资源文件。");
                                 } else {
-                                    sb.append("请先在主页点「修复文件」，补齐后再启动。");
+                                    sb.append("可在「实例管理 → Mod 模组」中逐个禁用 Mod 排查，")
+                                            .append("或查看「设置 → 日志」中的游戏输出日志定位原因。");
                                 }
                             } else {
                                 sb.append("未检测到明显的 Mod 依赖问题。可在「实例管理 → Mod 模组」中逐个禁用 Mod 排查，")
@@ -2892,7 +2941,20 @@ public class HomeView {
                         }
                         String sig = hint == null ? "" : v.id() + "|" + hint;
                         boolean repairedOnce = !sig.isEmpty() && sig.equals(lastAutoRepairSig);
-                        if (issues.isEmpty() && looksLikeFileDamage(hint) && !repairedOnce) {
+                        if (javaProblem) {
+                            javafx.scene.control.Label body = new javafx.scene.control.Label(sb.toString());
+                            body.setWrapText(true);
+                            body.setMaxWidth(460);
+                            body.setStyle("-fx-font-size:13px;");
+                            boolean canInstall = needJava > 0 && needJava > jc.actualMajor();
+                            var btns = canInstall
+                                    ? java.util.List.of(
+                                            new JwhDialog.ButtonDef<>("安装 Java " + needJava, Boolean.TRUE, false),
+                                            new JwhDialog.ButtonDef<>("关闭", Boolean.FALSE, true))
+                                    : java.util.List.of(new JwhDialog.ButtonDef<>("关闭", Boolean.FALSE, true));
+                            Boolean go = new JwhDialog<Boolean>("游戏异常退出（代码 " + code + "）", body, btns).showAndWait();
+                            if (canInstall && Boolean.TRUE.equals(go)) app.installJava(needJava);
+                        } else if (modIssuesNow.isEmpty() && looksLikeFileDamage(hint) && !repairedOnce) {
                             javafx.scene.control.Label body = new javafx.scene.control.Label(sb.toString());
                             body.setWrapText(true);
                             body.setMaxWidth(460);
@@ -2906,7 +2968,7 @@ public class HomeView {
                                 repairVersionById(v.id());
                             }
                         } else {
-                            if (issues.isEmpty() && looksLikeFileDamage(hint)) {
+                            if (modIssuesNow.isEmpty() && looksLikeFileDamage(hint)) {
                                 sb.append("\n已经按内容自动修复过一次，同样的报错又出现了，说明问题不在文件损坏：\n\n")
                                         .append("· 别再重复点修复，修多少遍结果都一样；\n")
                                         .append("· 请把上面这行日志连同实例名发给我们，按启动命令/运行环境排查。");
@@ -3000,8 +3062,10 @@ public class HomeView {
             if (latest == null) return null;
             List<String> lines = Files.readAllLines(latest, StandardCharsets.UTF_8);
             String[] keys = {
+                    "UnsupportedClassVersionError", "Unsupported class file major version",
+                    "requires Java", "Requires Java", "需要 Java",
                     "NoClassDefFoundError", "ClassNotFoundException", "ClassFormatError",
-                    "UnsupportedClassVersionError", "OutOfMemoryError", "NoSuchMethodError",
+                    "OutOfMemoryError", "NoSuchMethodError",
                     "NoSuchFieldError", "ExceptionInInitializerError",
                     "Error: Could not find or load main class",
                     "Invalid pc in LineNumberTable", "ZipException", "Corrupt PNG",
@@ -3022,14 +3086,42 @@ public class HomeView {
     }
 
     /** 日志里的错误是否属于「文件内容坏了」这一类 —— 这类都能靠重新下载修好。 */
-    private static boolean looksLikeFileDamage(String hint) {
-        if (hint == null || hint.isBlank()) return false;
+    private static boolean looksLikeFileDamage(String hint) {        if (hint == null || hint.isBlank()) return false;
         String h = hint.toLowerCase();
         return h.contains("noclassdeffounderror") || h.contains("classnotfoundexception")
                 || h.contains("classformaterror") || h.contains("invalid pc in linenumbertable")
                 || h.contains("zipexception") || h.contains("corrupt png")
                 || h.contains("could not load image") || h.contains("could not find or load main class")
                 || h.contains("exceptionininitializererror");
+    }
+
+    /**
+     * 从日志关键错误里读出「这个实例到底需要哪一代 Java」：
+     * 「Unsupported class file major version 65」/「class file version 65.0」→ 21（65 − 44），
+     * 「Requires Java 21」/「需要 Java 21」→ 21。读不到返回 -1。
+     */
+    private static int javaNeedFromLog(String hint) {
+        if (hint == null || hint.isBlank()) return -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:class file (?:major )?version\\s*|major version\\s*)(\\d+)",
+                        java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(hint);
+        if (m.find()) {
+            try {
+                int java = Integer.parseInt(m.group(1)) - 44;
+                if (java >= 8 && java <= 30) return java;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        m = java.util.regex.Pattern.compile("(?:requires|需要)\\s*Java\\s*(\\d+)",
+                java.util.regex.Pattern.CASE_INSENSITIVE).matcher(hint);
+        if (m.find()) {
+            try {
+                return Integer.parseInt(m.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return -1;
     }
 
     /** 退出弹窗里的「自动修复」：按内容校验并重下该版本的依赖库与资源文件。 */
