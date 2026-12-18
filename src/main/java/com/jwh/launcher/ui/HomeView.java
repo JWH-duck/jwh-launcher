@@ -2907,6 +2907,10 @@ public class HomeView {
                         }
                         boolean javaProblem = javaFromLog > 0 || !javaIssues.isEmpty();
                         int needJava = javaFromLog > 0 ? javaFromLog : jc.needMajor();
+                        for (ModCheck.Issue it : javaIssues) {
+                            int n = javaNeedFromLog(it.message());
+                            if (n > needJava) needJava = n;
+                        }
                         StringBuilder sb = new StringBuilder("游戏异常退出（代码 " + code + "）。\n\n");
                         if (javaProblem) {
                             sb.append("这是 Java 版本不对，不是 Mod 问题，文件也没有坏。\n\n")
@@ -3113,7 +3117,7 @@ public class HomeView {
             } catch (NumberFormatException ignored) {
             }
         }
-        m = java.util.regex.Pattern.compile("(?:requires|需要)\\s*Java\\s*(\\d+)",
+        m = java.util.regex.Pattern.compile("(?:requires|需要|要求(?:最低)?)\\s*Java\\s*(\\d+)",
                 java.util.regex.Pattern.CASE_INSENSITIVE).matcher(hint);
         if (m.find()) {
             try {
