@@ -209,8 +209,16 @@ public final class RelayService {
 
     // ---------------------------------------------------------------- 节点
 
-    /** 中继节点：优先线上列表（换节点不用重新发版），拉不到用兜底。 */
+    /** 节点按延迟排序后的缓存（同一进程 5 分钟内复用，避免每次建房都探测一遍）。 */
+    private static volatile List<String> nodesCache;
+    private static volatile long nodesCacheAt;
+
+    /** 中继节点：优先线上列表（换节点不用重新发版），拉不到用兜底，最后按实测延迟排序。 */
     private static List<String> nodes() {
+        List<String> cached = nodesCache;
+        if (cached != null && System.currentTimeMillis() - nodesCacheAt < 5 * 60 * 1000L) {
+            return cached;
+        }
         List<String> list = new ArrayList<>();
         // 发号子域优先，拉空再退回裸域反代（同一份列表），最后才用内置兜底。
         for (String url : new String[]{"https://room.jwhl.top/api/nodes", "https://jwhl.top/api/nodes"}) {
@@ -230,7 +238,76 @@ public final class RelayService {
         if (list.isEmpty()) {
             for (String s : FALLBACK_NODES) list.add(s);
         }
+        list = byLatency(list);
+        nodesCache = list;
+        nodesCacheAt = System.currentTimeMillis();
         return list;
+    }
+
+    /**
+     * 按实测 TCP 延迟给节点排序，连不上的排到最后。
+     *
+     * <p>EasyTier 会跟列表里每个 peer 建链，P2P 打不通的房客就由这些节点转发游戏流量。
+     * 一旦转发落到跨国节点或正被别的用户打满的公共节点上，表现就是延迟一路涨、
+     * 然后全房房客同时超时。所以把就近的排前面，让中继优先落到低延迟节点。</p>
+     */
+    private static List<String> byLatency(List<String> in) {
+        if (in.size() < 2) return in;
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(
+                Math.min(5, in.size()), r -> {
+                    Thread t = new Thread(r, "jwh-node-probe");
+                    t.setDaemon(true);
+                    return t;
+                });
+        List<long[]> rows = new ArrayList<>();
+        try {
+            List<java.util.concurrent.Future<Long>> fs = new ArrayList<>();
+            for (String u : in) {
+                fs.add(pool.submit(() -> probeNode(u)));
+            }
+            for (int i = 0; i < fs.size(); i++) {
+                long v;
+                try {
+                    v = fs.get(i).get();
+                } catch (Exception e) {
+                    v = -1L;
+                }
+                rows.add(new long[]{v < 0 ? Long.MAX_VALUE : v, i});
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        rows.sort((x, y) -> {
+            int c = Long.compare(x[0], y[0]);
+            return c != 0 ? c : Long.compare(x[1], y[1]);
+        });
+        List<String> out = new ArrayList<>();
+        for (long[] r : rows) out.add(in.get((int) r[1]));
+        return out;
+    }
+
+    /** 探一个节点的 TCP 延迟（毫秒）；连不上返回 -1。 */
+    private static long probeNode(String uri) {
+        try {
+            String s = uri;
+            int i = s.indexOf("://");
+            if (i >= 0) s = s.substring(i + 3);
+            while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+            String host = s;
+            int port = 11010;
+            int c = s.lastIndexOf(':');
+            if (c > 0) {
+                host = s.substring(0, c);
+                port = Integer.parseInt(s.substring(c + 1));
+            }
+            long t0 = System.nanoTime();
+            try (java.net.Socket sk = new java.net.Socket()) {
+                sk.connect(new java.net.InetSocketAddress(host, port), 1500);
+                return (System.nanoTime() - t0) / 1_000_000L;
+            }
+        } catch (Exception e) {
+            return -1L;
+        }
     }
 
     // ---------------------------------------------------------------- 启动 / 停止
@@ -249,6 +326,11 @@ public final class RelayService {
         Path dir = dataDir();
         Path exe = ensureKernel();
         Path ps1 = dir.resolve("start-relay.ps1");
+        Path etLogs = dir.resolve("etlogs");
+        try {
+            Files.createDirectories(etLogs);
+        } catch (IOException ignored) {
+        }
 
         StringBuilder a = new StringBuilder();
         a.append("'--network-name','").append(network).append("',");
@@ -257,6 +339,11 @@ public final class RelayService {
         a.append("'--hostname','").append(hostname).append("',");
         a.append("'--instance-name','jwh-relay',");
         a.append("'--enable-kcp-proxy',");
+        // 内核默认只把启动段打到 stdout，会话中途的断链/重连一条都不留，掉线后根本没法复盘。
+        // 这里让它自己落文件日志（按 8MB × 3 个滚动），出问题时能直接看是哪条 peer 掉的。
+        a.append("'--file-log-level','info',");
+        a.append("'--file-log-dir','").append(etLogs.toAbsolutePath().toString().replace("'", "''")).append("',");
+        a.append("'--file-log-size','8','--file-log-count','3',");
         a.append("'-l','tcp://0.0.0.0:0','-l','udp://0.0.0.0:0'");
         for (String n : nodes()) {
             a.append(",'-p','").append(n).append("'");
@@ -425,6 +512,10 @@ public final class RelayService {
         long deadline = System.currentTimeMillis() + 15 * 60 * 1000L;
         long lastLog = 0L;
         while (!cancel && System.currentTimeMillis() < deadline) {
+            if (!processAlive()) {
+                markKernelLost(code, shortCode);
+                return;
+            }
             // 游戏内 agent 明确报了端口就直接用：它自己 publishServer 的就是这个端口，
             // 不用再靠「新出现的监听端口」去猜（整合包大、mod 自开端口时那套差分经常猜错）。
             int ap = agentPort;
@@ -488,6 +579,12 @@ public final class RelayService {
                 return;
             }
             if (cancel) return;
+            // 内核被安全软件结束/崩溃时，房间其实已经废了：必须马上告知并交还房号，
+            // 否则大厅里会挂着一个永远连不进去的幽灵房，房客点了只会一直超时。
+            if (!processAlive()) {
+                markKernelLost(code, shortCode);
+                return;
+            }
             // agent 报的端口最权威：它自己重新 publish 过就直接跟。
             int ap = agentPort;
             if (ap > 0 && ap != hostPort) {
@@ -525,9 +622,38 @@ public final class RelayService {
                 "房间已就绪。朋友填房间号就能进，他那边会自动连到 " + url + "。"));
     }
 
+    /**
+     * 内核中途消失：记档、交还房号、把界面切到错误态。
+     *
+     * <p>不定时清场的话，大厅里会挂着一个连不进去的房间，房客拿到的还是旧端口，
+     * 点了只会一直超时——看起来就像「联机又掉了」。</p>
+     */
+    private static void markKernelLost(String code, String shortCode) {
+        try {
+            Files.writeString(dataDir().resolve("kernel-lost.log"),
+                    java.time.LocalDateTime.now() + " pid=" + pid + " network=" + activeNetwork
+                            + " code=" + code + " port=" + hostPort + "\r\n",
+                    StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (Exception ignored) {
+        }
+        System.err.println("[RELAY] 联机内核已退出 pid=" + pid);
+        try {
+            RoomCodeService.stopHeartbeat();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (shortCode != null && !shortCode.isBlank()) RoomCodeService.releaseAsync(shortCode);
+        } catch (Exception ignored) {
+        }
+        roomOwned = false;
+        hostPort = 0;
+        pid = -1;
+        setState(State.error("联机内核意外退出了（常见于安全软件结束进程或内核崩溃），房间已失效，请重新建房。"));
+    }
+
     /** 记录「点创建房间时已存在的 java 监听端口」，之后新出现的才可能是游戏端口。 */
     private static volatile Set<Integer> baseline = new LinkedHashSet<>();
-
     /** 最近一次端口扫描的异常信息，写进 port-scan.log 便于排障。 */
     private static volatile String lastScanError = "";
 
@@ -583,6 +709,9 @@ public final class RelayService {
 
         long deadline = System.currentTimeMillis() + 60_000L;
         while (!cancel && System.currentTimeMillis() < deadline) {
+            if (!processAlive()) {
+                throw new IOException("联机内核在连接过程中退出了（常见于安全软件结束进程），请重试一次。");
+            }
             if (tcpReachable(HOST_IP, hostPort, 2_500)) {
                 setState(State.of("guest-ready", code, url,
                         "已连上房主的游戏。点「启动游戏」会直接进入房主的世界（不用再点多人游戏）。"));

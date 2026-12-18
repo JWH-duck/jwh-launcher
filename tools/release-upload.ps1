@@ -37,6 +37,11 @@
 .PARAMETER SkipUpload
   只在本地生成 manifest.json 并校验产物，不调用 Gitee 上传接口。
 
+.PARAMETER LimitRate
+  上传限速（curl --limit-rate 语法，如 1.5M / 800K），缺省 1.5M，传 0 表示不限速。
+  发版要往 Gitee 推约 320 MB（jar + 六层 + 分卷），不限速会把本机上行打满；
+  如果这台机器同时是联机房主，房客会先卡顿、随后全部连接超时（玩家反馈的「发版时丢联机」）。
+
 .EXAMPLE
   # 仅本地生成 manifest 并校验
   .\tools\release-upload.ps1 -Version 1.0.0 -SkipUpload
@@ -55,6 +60,7 @@ param(
     [string]$GiteeToken = $env:GITEE_TOKEN,
     [string]$PrimaryBase = '',
     [string]$Notes,
+    [string]$LimitRate = '1.5M',
     [switch]$SkipUpload
 )
 
@@ -239,7 +245,10 @@ try {
 }
 
 function Upload-Attachment([string]$file) {
-    $resp = & curl.exe -s --max-time 600 -X POST "$apiBase/releases/$releaseId/attach_files" `
+    # 限速参数：默认 1.5M。上传 320 MB 时若打满本机上行，同机联机的房客会先卡后超时。
+    $rateArgs = @()
+    if ($LimitRate -and $LimitRate -ne '0') { $rateArgs = @('--limit-rate', $LimitRate) }
+    $resp = & curl.exe -s --max-time 1800 @rateArgs -X POST "$apiBase/releases/$releaseId/attach_files" `
         -F "access_token=$GiteeToken" -F "release_id=$releaseId" -F "file=@$file"
     $obj = $resp | ConvertFrom-Json
     if (-not $obj.browser_download_url) { throw "上传失败：$file -> $resp" }
@@ -262,6 +271,9 @@ try {
 }
 
 Write-Output "==> 上传附件到 Release latest"
+if ($LimitRate -and $LimitRate -ne '0') {
+    Write-Output "    上传限速 $LimitRate（避免打满本机上行；本机正在当联机房主时请先断开联机再发版）"
+}
 $uploaded = @()
 
 # 先传更新包、最后传 manifest：manifest 一旦可读就指向本版全部文件，

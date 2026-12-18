@@ -356,6 +356,9 @@ public class LauncherApp extends Application {
     /** 下载并应用更新：完成后自动重启启动器（供「关于」页手动检查与启动自动检查共用）。 */
     public void startUpdate(com.jwh.launcher.update.Updater.UpdateInfo info) {
         if (updating) return;
+        // 联机中更新 = 房客先卡顿、随后全部超时：更新要重启启动器并收掉联机内核。
+        // 玩家侧的「发版后丢失联机」就是房主在房间里直接更新造成的，这里必须先确认。
+        if (inMultiplayerRoom() && !confirmUpdateBreaksRoom()) return;
         updating = true;
         Ui.ProgressHandle progress = Ui.progressDialog("正在更新", "准备下载更新…");
         // 落地覆盖外置音乐前先松开播放器句柄，避免正在播放的 mp3 被占用导致覆盖失败。
@@ -388,6 +391,57 @@ public class LauncherApp extends Application {
                     progress.close();
                     Ui.error("更新失败", e);
                 });
+    }
+
+    /** 当前是否还挂在联机房间里：房主、房客，以及「房号还在、状态没回到 offline」的空档都算。 */
+    private boolean inMultiplayerRoom() {
+        try {
+            if (com.jwh.launcher.net.RelayService.isHostingRoom()) return true;
+            String code = MultiplayerView.activeShortCode();
+            if (code != null && !code.isBlank()) return true;
+            com.jwh.launcher.net.RelayService.State s = com.jwh.launcher.net.RelayService.state();
+            return s != null && (s.isHost() || s.isGuest());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * 联机中要更新时的确认框。
+     *
+     * <p>更新会重启启动器并收掉联机内核：房客先卡顿、随后全部掉线超时，房号还会在大厅里
+     * 挂成一间点不进去的幽灵房。玩家反馈的「发版后丢失联机」就是房主在房间里直接更新造成的，
+     * 所以这里必须先问清楚，并且选择继续时先把房号释放干净。</p>
+     */
+    private boolean confirmUpdateBreaksRoom() {
+        Label title = new Label("正在联机，确定现在更新？");
+        title.setStyle("-fx-text-fill:#ffffff; -fx-font-size:20px; -fx-font-weight:bold;");
+        Label body = new Label("更新会重启启动器并断开当前联机：房客会先卡顿，随后全部连接超时。\n"
+                + "建议先在房间里点「断开联机」，等朋友退出后再更新。");
+        body.setWrapText(true);
+        body.setMaxWidth(460);
+        body.setStyle("-fx-text-fill:#cdbfd8; -fx-font-size:12.5px; -fx-line-spacing:3;");
+        VBox box = new VBox(12, title, body);
+        box.setMaxWidth(470);
+        java.util.List<com.jwh.launcher.ui.JwhDialog.ButtonDef<Boolean>> btns = new java.util.ArrayList<>();
+        btns.add(new com.jwh.launcher.ui.JwhDialog.ButtonDef<>("先断开联机再更新", true, false));
+        btns.add(new com.jwh.launcher.ui.JwhDialog.ButtonDef<>("取消", false, true));
+        Boolean go = new com.jwh.launcher.ui.JwhDialog<Boolean>("联机中更新提醒", box, btns).showAndWait();
+        if (!Boolean.TRUE.equals(go)) return false;
+        // 先把房号在服务端释放掉，再收联机状态：否则重启后大厅里会留一间连不上的幽灵房。
+        try {
+            com.jwh.launcher.net.RelayService.State rs = com.jwh.launcher.net.RelayService.state();
+            String code = MultiplayerView.activeShortCode();
+            if (rs != null && rs.isHost() && code != null && !code.isBlank()) {
+                com.jwh.launcher.net.RoomCodeService.releaseOnExit(code, 1200);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            com.jwh.launcher.net.RelayService.idle();
+        } catch (Exception ignored) {
+        }
+        return true;
     }
 
     /** 标题栏高度（px）：导航与动画背景均从此高度之下开始。 */
@@ -787,6 +841,12 @@ public class LauncherApp extends Application {
                     if (layers != null && !layers.isEmpty()) {
                         // 主更新正在进行时跳过本轮补层，避免两条流程并发写同一临时目录与 layers.json。
                         if (updating) return;
+                        // 联机中不补层：补层要下载上百 MB，房主的上行被占满时房客会先卡顿、
+                        // 随后大面积超时（玩家反馈的「发版后丢联机」）。推迟到下次启动再补。
+                        if (inMultiplayerRoom()) {
+                            setStatus("联机中，资源补齐推迟到下次启动");
+                            return;
+                        }
                         Ui.asyncProgress(progress -> {
                                     try {
                                         new com.jwh.launcher.update.Updater(appDir(), APP_VERSION)
