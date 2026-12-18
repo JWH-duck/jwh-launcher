@@ -106,7 +106,18 @@ public final class RelayService {
     private static volatile State current = State.of("offline");
     private static volatile Consumer<State> listener;
     private static volatile Thread worker;
-    private static volatile boolean cancel;
+    /**
+     * 房号代次。每次建房 / 进房 / 断开都自增一次，工作线程把启动时拿到的代次带在身上，
+     * 只有代次仍是当前值才允许改状态、写 pid、判内核死活。
+     *
+     * <p>之前这里是一个 {@code cancel} 布尔：连续建房时新线程把它置 true 再立刻置回 false，
+     * 旧线程只要正在 sleep / 正在等提权就会完全看不到这次取消，醒过来继续按自己那张旧网跑。
+     * 两条线程随后互相把对方的 EasyTier 内核 {@code Stop-Process} 掉，界面就报
+     * 「联机内核意外退出」——这也是「重进几次房间，上一个房间明明还在就被判死」的根因。</p>
+     */
+    private static final java.util.concurrent.atomic.AtomicLong SERIAL =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static volatile long epoch;
     private static volatile int pid = -1;
     private static volatile String activeNetwork = "";
     private static volatile int hostPort;
@@ -137,6 +148,20 @@ public final class RelayService {
                 e.printStackTrace();
             }
         }
+    }
+
+    // ---------------------------------------------------------------- 代次
+
+    /** 开一代新的房号/进房任务：旧的线程从这一刻起就失去写权限。 */
+    private static long newEpoch() {
+        long v = SERIAL.incrementAndGet();
+        epoch = v;
+        return v;
+    }
+
+    /** 当前线程是否还是这一代的主人。所有会动全局状态的地方都先问它。 */
+    private static boolean current(long gen) {
+        return gen == epoch;
     }
 
     // ---------------------------------------------------------------- 房间码 → 网络参数
@@ -321,8 +346,9 @@ public final class RelayService {
      * {@code Failed to create adapter}）。这里生成一个自提权的 PowerShell 脚本，
      * 由它再用 {@code Start-Process -PassThru} 拿到真实 pid 写文件。
      */
-    private static synchronized void launchKernel(String network, String secret, String ip, String hostname)
+    private static synchronized void launchKernel(long gen, String network, String secret, String ip, String hostname)
             throws IOException, InterruptedException {
+        if (!current(gen)) return; // 排队时已经被新房间取代：连 UAC 都不该弹
         Path dir = dataDir();
         Path exe = ensureKernel();
         Path ps1 = dir.resolve("start-relay.ps1");
@@ -411,14 +437,43 @@ public final class RelayService {
             throw new IOException("没有拿到联机内核的管理员权限。请在弹窗里点「是」；"
                     + "如果没看到弹窗，检查是不是被安全软件拦了。");
         }
-        pid = v;
-        activeNetwork = network;
+        // 只把内核 pid 记在自己名下：如果等 UAC 的这 30 秒里用户又建了房，
+        // 这一代已经作废，绝不能把别人的 pid 覆盖掉。
+        synchronized (RelayService.class) {
+            if (!current(gen)) return;
+            pid = v;
+            activeNetwork = network;
+        }
     }
 
-    private static boolean processAlive() {
-        int p = pid;
+    /** 指定 pid 的内核是否还活着。 */
+    private static boolean kernelAlive(int p) {
         if (p <= 0) return false;
-        return ProcessHandle.of(p).map(ProcessHandle::isAlive).orElse(false);
+        try {
+            return ProcessHandle.of(p).map(ProcessHandle::isAlive).orElse(false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 当前记录的那个内核是否还活着。 */
+    private static boolean processAlive() {
+        return kernelAlive(pid);
+    }
+
+    /**
+     * 判死要判两次：单次 {@code ProcessHandle.of} 拿到空（权限切换、进程刚被重启、
+     * pid 文件还没刷新）就掀掉整间房，代价太大——玩家看到的就是「突然掉联机」。
+     * 隔 700ms 再确认一次，仍然不在了才算真没了。
+     */
+    private static boolean kernelGone(int p) {
+        if (kernelAlive(p)) return false;
+        try {
+            Thread.sleep(700L);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return !kernelAlive(p);
     }
 
     /**
@@ -461,7 +516,9 @@ public final class RelayService {
      * @param shortCode 6 位短号（可为空）
      */
     public static void host(String code, String shortCode) {
-        cancel = true;
+        // 开新的一代：上一条建房/进房线程从这一刻起再也改不动任何状态，
+        // 不会再有「两条线程抢同一个内核、互相 Stop-Process」的连锁掉线。
+        long gen = newEpoch();
         Thread old = worker;
         if (old != null && old.isAlive()) {
             try {
@@ -470,7 +527,6 @@ public final class RelayService {
                 Thread.currentThread().interrupt();
             }
         }
-        cancel = false;
         // 上一局遗留下来的端口 / 进程号必须清掉，否则新房间会直接沿用旧端口。
         agentPort = 0;
         gamePid = 0;
@@ -480,9 +536,9 @@ public final class RelayService {
         roomOwned = true;
         Thread t = new Thread(() -> {
             try {
-                runHost(code, shortCode);
+                runHost(gen, code, shortCode);
             } catch (Exception e) {
-                setState(State.error("建立联机通道失败：" + describe(e)));
+                if (current(gen)) setState(State.error("建立联机通道失败：" + describe(e)));
             }
         }, "jwh-relay-host");
         t.setDaemon(true);
@@ -490,18 +546,22 @@ public final class RelayService {
         t.start();
     }
 
-    private static void runHost(String code, String shortCode) throws Exception {
-        if (!networkName(code).isEmpty()) {
-            if (!processAlive() || !activeNetwork.equals(networkName(code)) || !hasVirtualIp(HOST_IP)) {
-                setState(State.of("host-starting", code, HOST_IP, "正在申请管理员权限并启动联机内核…"));
-                launchKernel(networkName(code), networkSecret(code), HOST_IP, "jwh-host");
-            }
-        } else {
+    private static void runHost(long gen, String code, String shortCode) throws Exception {
+        if (networkName(code).isEmpty()) {
             throw new IOException("房间码不完整，无法派生联机网络。");
         }
+        if (!processAlive() || !activeNetwork.equals(networkName(code)) || !hasVirtualIp(HOST_IP)) {
+            if (!current(gen)) return;
+            setState(State.of("host-starting", code, HOST_IP, "正在申请管理员权限并启动联机内核…"));
+            launchKernel(gen, networkName(code), networkSecret(code), HOST_IP, "jwh-host");
+        }
+        if (!current(gen)) return;
+        // 内核 pid 归这一代所有：后面所有判活都只认它，不会被别的房间改写的全局值带偏。
+        int myPid = pid;
 
         setState(State.of("host-starting", code, HOST_IP, "正在建立虚拟网（大约 5–15 秒，可能需要点一次 UAC）…"));
-        if (!waitVirtualIp(HOST_IP, 25)) {
+        if (!waitVirtualIp(gen, HOST_IP, 25)) {
+            if (!current(gen)) return;
             throw new IOException("虚拟网卡没有起来。可能是 UAC 被拒绝，或者在弹窗里没点「是」。");
         }
 
@@ -511,9 +571,9 @@ public final class RelayService {
         int port = 0;
         long deadline = System.currentTimeMillis() + 15 * 60 * 1000L;
         long lastLog = 0L;
-        while (!cancel && System.currentTimeMillis() < deadline) {
-            if (!processAlive()) {
-                markKernelLost(code, shortCode);
+        while (current(gen) && System.currentTimeMillis() < deadline) {
+            if (!kernelAlive(myPid)) {
+                if (kernelGone(myPid) && current(gen)) markKernelLost(gen, code, shortCode, myPid);
                 return;
             }
             // 游戏内 agent 明确报了端口就直接用：它自己 publishServer 的就是这个端口，
@@ -557,7 +617,7 @@ public final class RelayService {
             }
             Thread.sleep(700L);
         }
-        if (cancel) return;
+        if (!current(gen)) return;
         if (port <= 0) {
             // 15 分钟没等到端口就回退成「等端口」，由 UI 提示用户重新开局域网
             setState(State.of("host-waiting-port", code, HOST_IP,
@@ -565,30 +625,30 @@ public final class RelayService {
             return;
         }
 
-        applyHostPort(code, shortCode, port);
+        applyHostPort(gen, code, shortCode, port);
 
         // 端口不是一锤子买卖：房主在游戏里又点一次「对局域网开放」（或者退存档再进世界）
         // 会让局域网换到另一个端口，旧端口随即关闭。这里跟着换并刷新心跳，
         // 否则房客拿到的永远是第一个端口，进游戏必然连不上。
         long watchUntil = System.currentTimeMillis() + 6 * 60 * 60 * 1000L;
-        while (!cancel && System.currentTimeMillis() < watchUntil) {
+        while (current(gen) && System.currentTimeMillis() < watchUntil) {
             try {
                 Thread.sleep(2000L);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
             }
-            if (cancel) return;
+            if (!current(gen)) return;
             // 内核被安全软件结束/崩溃时，房间其实已经废了：必须马上告知并交还房号，
             // 否则大厅里会挂着一个永远连不进去的幽灵房，房客点了只会一直超时。
-            if (!processAlive()) {
-                markKernelLost(code, shortCode);
+            if (!kernelAlive(myPid)) {
+                if (kernelGone(myPid) && current(gen)) markKernelLost(gen, code, shortCode, myPid);
                 return;
             }
             // agent 报的端口最权威：它自己重新 publish 过就直接跟。
             int ap = agentPort;
             if (ap > 0 && ap != hostPort) {
-                applyHostPort(code, shortCode, ap);
+                applyHostPort(gen, code, shortCode, ap);
                 continue;
             }
             Set<Integer> now = javaListenPorts();
@@ -604,12 +664,13 @@ public final class RelayService {
                     if (v >= 1024 && v <= 65535 && v != 8080) best = Math.max(best, v);
                 }
             }
-            if (best > 0) applyHostPort(code, shortCode, best);
+            if (best > 0) applyHostPort(gen, code, shortCode, best);
         }
     }
 
     /** 记下当前局域网端口，并把它写进房号心跳，房客解析短号时才能拿到这个端口。 */
-    private static void applyHostPort(String code, String shortCode, int port) {
+    private static void applyHostPort(long gen, String code, String shortCode, int port) {
+        if (!current(gen)) return; // 旧房间的线程不许把新房间的端口改掉
         hostPort = port;
         String url = HOST_IP + ":" + port;
         if (shortCode != null && !shortCode.isBlank()) {
@@ -628,27 +689,32 @@ public final class RelayService {
      * <p>不定时清场的话，大厅里会挂着一个连不进去的房间，房客拿到的还是旧端口，
      * 点了只会一直超时——看起来就像「联机又掉了」。</p>
      */
-    private static void markKernelLost(String code, String shortCode) {
-        try {
-            Files.writeString(dataDir().resolve("kernel-lost.log"),
-                    java.time.LocalDateTime.now() + " pid=" + pid + " network=" + activeNetwork
-                            + " code=" + code + " port=" + hostPort + "\r\n",
-                    StandardCharsets.UTF_8,
-                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
-        } catch (Exception ignored) {
+    private static void markKernelLost(long gen, String code, String shortCode, int deadPid) {
+        // 只有「当前这一代」才有资格宣布房间失效并交还房号：
+        // 旧房间的线程晚醒过来时，新房间可能已经建好，绝不能把新房间的房号给释放了。
+        synchronized (RelayService.class) {
+            if (!current(gen) || (pid > 0 && pid != deadPid)) return;
+            try {
+                Files.writeString(dataDir().resolve("kernel-lost.log"),
+                        java.time.LocalDateTime.now() + " pid=" + deadPid + " network=" + activeNetwork
+                                + " code=" + code + " port=" + hostPort + "\r\n",
+                        StandardCharsets.UTF_8,
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (Exception ignored) {
+            }
+            System.err.println("[RELAY] 联机内核已退出 pid=" + deadPid);
+            try {
+                RoomCodeService.stopHeartbeat();
+            } catch (Exception ignored) {
+            }
+            try {
+                if (shortCode != null && !shortCode.isBlank()) RoomCodeService.releaseAsync(shortCode);
+            } catch (Exception ignored) {
+            }
+            roomOwned = false;
+            hostPort = 0;
+            pid = -1;
         }
-        System.err.println("[RELAY] 联机内核已退出 pid=" + pid);
-        try {
-            RoomCodeService.stopHeartbeat();
-        } catch (Exception ignored) {
-        }
-        try {
-            if (shortCode != null && !shortCode.isBlank()) RoomCodeService.releaseAsync(shortCode);
-        } catch (Exception ignored) {
-        }
-        roomOwned = false;
-        hostPort = 0;
-        pid = -1;
         setState(State.error("联机内核意外退出了（常见于安全软件结束进程或内核崩溃），房间已失效，请重新建房。"));
     }
 
@@ -663,7 +729,7 @@ public final class RelayService {
      * 以房客身份建立通道：起 EasyTier（10.144.144.2），再轮询是否已经能连到房主的端口。
      */
     public static void join(String code, int hostPort, String shortCode) {
-        cancel = true;
+        long gen = newEpoch();
         Thread old = worker;
         if (old != null && old.isAlive()) {
             try {
@@ -672,12 +738,11 @@ public final class RelayService {
                 Thread.currentThread().interrupt();
             }
         }
-        cancel = false;
         Thread t = new Thread(() -> {
             try {
-                runGuest(code, hostPort);
+                runGuest(gen, code, hostPort);
             } catch (Exception e) {
-                setState(State.error("加入房间失败：" + describe(e)));
+                if (current(gen)) setState(State.error("加入房间失败：" + describe(e)));
             }
         }, "jwh-relay-guest");
         t.setDaemon(true);
@@ -685,7 +750,7 @@ public final class RelayService {
         t.start();
     }
 
-    private static void runGuest(String code, int hostPort) throws Exception {
+    private static void runGuest(long gen, String code, int hostPort) throws Exception {
         if (hostPort <= 0) {
             throw new IOException("房主的游戏还没进存档（服务器上还没有端口信息）。房主进入世界后会自动开局域网，"
                     + "启动器会把端口自动登记上来，稍等几秒再试一次。");
@@ -695,12 +760,16 @@ public final class RelayService {
         }
 
         if (!processAlive() || !activeNetwork.equals(networkName(code)) || !hasVirtualIp(GUEST_IP)) {
+            if (!current(gen)) return;
             setState(State.of("guest-starting", code, "", "正在申请管理员权限并启动联机内核…"));
-            launchKernel(networkName(code), networkSecret(code), GUEST_IP, "jwh-guest");
+            launchKernel(gen, networkName(code), networkSecret(code), GUEST_IP, "jwh-guest");
         }
+        if (!current(gen)) return;
+        int myPid = pid;
 
         setState(State.of("guest-starting", code, "", "正在建立虚拟网（大约 5–15 秒，可能需要点一次 UAC）…"));
-        if (!waitVirtualIp(GUEST_IP, 25)) {
+        if (!waitVirtualIp(gen, GUEST_IP, 25)) {
+            if (!current(gen)) return;
             throw new IOException("虚拟网卡没有起来。可能是 UAC 被拒绝，或者在弹窗里没点「是」。");
         }
 
@@ -708,9 +777,12 @@ public final class RelayService {
         setState(State.of("guest-connecting", code, url, "虚拟网已就绪，正在连接房主 " + url + "…"));
 
         long deadline = System.currentTimeMillis() + 60_000L;
-        while (!cancel && System.currentTimeMillis() < deadline) {
-            if (!processAlive()) {
-                throw new IOException("联机内核在连接过程中退出了（常见于安全软件结束进程），请重试一次。");
+        while (current(gen) && System.currentTimeMillis() < deadline) {
+            if (!kernelAlive(myPid)) {
+                if (kernelGone(myPid) && current(gen)) {
+                    throw new IOException("联机内核在连接过程中退出了（常见于安全软件结束进程），请重试一次。");
+                }
+                continue;
             }
             if (tcpReachable(HOST_IP, hostPort, 2_500)) {
                 setState(State.of("guest-ready", code, url,
@@ -719,14 +791,14 @@ public final class RelayService {
             }
             Thread.sleep(1_200L);
         }
-        if (cancel) return;
+        if (!current(gen)) return;
         throw new IOException("60 秒内没连上房主（" + url + "）。确认房主还在房间里、游戏没退存档、"
                 + "并且他那边的「对局域网开放」还开着。");
     }
 
-    private static boolean waitVirtualIp(String ip, int seconds) throws InterruptedException {
+    private static boolean waitVirtualIp(long gen, String ip, int seconds) throws InterruptedException {
         long deadline = System.currentTimeMillis() + seconds * 1000L;
-        while (!cancel && System.currentTimeMillis() < deadline) {
+        while (current(gen) && System.currentTimeMillis() < deadline) {
             if (hasVirtualIp(ip)) return true;
             Thread.sleep(600L);
         }
@@ -849,7 +921,7 @@ public final class RelayService {
 
     /** 断开：回待机（内核进程保留，下次同网络可复用，少一次 UAC）。 */
     public static void idle() {
-        cancel = true;
+        newEpoch(); // 停掉在跑的建房/进房线程：它们之后不许再改状态
         // 离开房间先把本机从在线名单里注销，房主那边的人数立刻就少一个。
         RoomCodeService.stopPresence();
         agentPort = 0;
@@ -861,7 +933,7 @@ public final class RelayService {
 
     /** 彻底停止内核进程（需要管理员，会弹一次 UAC）。 */
     public static void shutdown() {
-        cancel = true;
+        newEpoch();
         RoomCodeService.stopPresence();
         int p = pid;
         if (p > 0) {
