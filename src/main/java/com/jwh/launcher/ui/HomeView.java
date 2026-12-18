@@ -215,6 +215,13 @@ public class HomeView {
      * 再修只会变成玩家反馈的「修完点启动又让修复」死循环。
      */
     private String lastAutoRepairSig = "";
+    /**
+     * 「Mod jar 在启动瞬间读不出来」是否已经自动重试过一次。
+     * 这类崩溃（UnionFileSystem$NoSuchFileException / zip 结构错误）多数是瞬时状态：
+     * 文件正被写入、被别的进程占着、或磁盘瞬时读错。自动再起一次通常就能进去，
+     * 比让玩家去换 Java、删 Mod 靠谱得多。
+     */
+    private boolean autoRetriedJarRead = false;
 
     public Region root() {
         if (cachedRoot != null) {
@@ -2157,6 +2164,10 @@ public class HomeView {
      * 每次发版在这里加一条，卡片自动取当前版本；查不到就显示最新一条，不再定格旧内容。
      */
     private static final String[][] GUIDE_CHANGELOG = {
+            {"1.2.1",
+                    "启动前先逐个校验 Mod 文件，读不出来的当场点名",
+                    "Mod 文件读取失败不再误报成「Java 版本不对」",
+                    "这类崩溃自动重试一次，不用反复点修复"},
             {"1.2.0",
                     "建房不再一开就报「内核退出」",
                     "提权内核也能正确判活，进房同样修好",
@@ -2915,6 +2926,20 @@ public class HomeView {
                         // 说明这个实例的 Java 选错了（整合包最常见）：必须直说「换 Java」，
                         // 不能塞进「Mod 兼容性问题」让玩家去删 mod，更不能引导去「修复文件」——文件本来是好的。
                         String hint = lastLogHint(v.id());
+                        // Mod jar 在启动那一瞬间读不出来：Forge 会在 ModDirTransformerDiscoverer
+                        // 阶段遍历每个 jar 的包目录，读不完整就直接抛 UnionFileSystem$NoSuchFileException
+                        // 退出。绝大多数是瞬时状态（正被写入 / 被占用 / 盘抖动），先自动重试一次，
+                        // 别让玩家误以为是 Java 版本或 Mod 冲突。
+                        boolean jarReadCrash = isJarReadCrash(hint);
+                        if (jarReadCrash && !autoRetriedJarRead) {
+                            autoRetriedJarRead = true;
+                            app.gameLogSink.appendBlock("[JWH] 检测到 Mod jar 读取失败：\n  " + hint
+                                    + "\n[JWH] 这是启动瞬间文件没读完整（被占用 / 写入未完成 / 磁盘瞬时报错），"
+                                    + "不是 Java 版本问题；正在自动重试一次…");
+                            launchBtn.setDisable(false);
+                            launch();
+                            return;
+                        }
                         int javaFromLog = javaNeedFromLog(hint);
                         java.util.List<ModCheck.Issue> modIssuesNow = new java.util.ArrayList<>();
                         java.util.List<ModCheck.Issue> javaIssues = new java.util.ArrayList<>();
@@ -2929,7 +2954,15 @@ public class HomeView {
                             if (n > needJava) needJava = n;
                         }
                         StringBuilder sb = new StringBuilder("游戏异常退出（代码 " + code + "）。\n\n");
-                        if (javaProblem) {
+                        if (jarReadCrash) {
+                            sb.append("这是 Mod 的 jar 在启动那一瞬间没读完，不是 Java 版本不对，也不是 Mod 冲突。\n\n")
+                                    .append("· 启动器已经自动重试过一次，仍然失败，说明这次不是一闪而过的抖动；\n")
+                                    .append("· 先关掉可能占用游戏盘的进程（杀毒扫描、网盘同步、另一个还在退出的游戏），等几秒再点启动；\n")
+                                    .append("· 仍然不行就点下面的「修复文件」，按内容重下该实例的 Mod；")
+                                    .append("若实例放在移动硬盘/移动固态上，建议整个搬到内置硬盘后再启动。\n\n");
+                            if (hint != null) sb.append("日志里的关键错误：\n\n").append(hint).append("\n\n");
+                            sb.append("（这条报错只说明某个 jar 在那一刻读不出来，文件本身未必坏。）");
+                        } else if (javaProblem) {
                             sb.append("这是 Java 版本不对，不是 Mod 问题，文件也没有坏。\n\n")
                                     .append("· 这个实例需要 Java ").append(needJava).append(" 或更高；\n")
                                     .append("· 刚才启动用的是 Java ")
@@ -2962,7 +2995,23 @@ public class HomeView {
                         }
                         String sig = hint == null ? "" : v.id() + "|" + hint;
                         boolean repairedOnce = !sig.isEmpty() && sig.equals(lastAutoRepairSig);
-                        if (javaProblem) {
+                        if (jarReadCrash) {
+                            javafx.scene.control.Label body = new javafx.scene.control.Label(sb.toString());
+                            body.setWrapText(true);
+                            body.setMaxWidth(460);
+                            body.setStyle("-fx-font-size:13px;");
+                            String act = new JwhDialog<String>("Mod jar 读取失败", body,
+                                    java.util.List.of(
+                                            new JwhDialog.ButtonDef<>("重试启动", "retry", false),
+                                            new JwhDialog.ButtonDef<>("修复文件", "repair", false),
+                                            new JwhDialog.ButtonDef<>("关闭", "close", true))).showAndWait();
+                            if ("retry".equals(act)) {
+                                launch();
+                            } else if ("repair".equals(act)) {
+                                lastAutoRepairSig = sig;
+                                repairVersionById(v.id());
+                            }
+                        } else if (javaProblem) {
                             javafx.scene.control.Label body = new javafx.scene.control.Label(sb.toString());
                             body.setWrapText(true);
                             body.setMaxWidth(460);
@@ -3010,6 +3059,7 @@ public class HomeView {
             launchBtn.setDisable(false);
             // 游戏能正常起来说明上次那类失败已经解决：给下次真出现文件损坏时保留「自动修复」入口
             lastAutoRepairSig = "";
+            autoRetriedJarRead = false;
             app.setStatus("游戏进程已启动");
             app.gameLogSink.append("===== 游戏已启动（关闭启动器不影响游戏运行）=====");
             // 游戏进程真正跑起来后，小人自动欢呼一次（不是点启动按钮那一下）
@@ -3020,6 +3070,7 @@ public class HomeView {
                 app.setGameRunning(false);
                 if (ss != null) ss.stop();
                 launchBtn.setDisable(false);
+                autoRetriedJarRead = false;
                 // 启动失败也把音乐恢复，别让播放器一直哑着
                 if (musicBar() != null) musicBar().resumeAfterGame();
                 app.setStatus("启动失败");
@@ -3090,7 +3141,12 @@ public class HomeView {
                     "NoSuchFieldError", "ExceptionInInitializerError",
                     "Error: Could not find or load main class",
                     "Invalid pc in LineNumberTable", "ZipException", "Corrupt PNG",
-                    "Could not load image"
+                    "Could not load image",
+                    // Forge 在 ModDirTransformerDiscoverer 阶段挂载 jar 失败的两类特征：
+                    // union 文件系统找不到包目录 / zip 结构读不出来。它们说明「jar 那一刻没读完」，
+                    // 而不是 Java 版本或 Mod 冲突，必须能被抽出来单独提示。
+                    "UnionFileSystem", "NoSuchFileException", "cpw.mods.niofs",
+                    "zip END header not found", "Invalid CEN header", "invalid LOC header"
             };
             for (String k : keys) {
                 for (String ln : lines) {
@@ -3107,13 +3163,30 @@ public class HomeView {
     }
 
     /** 日志里的错误是否属于「文件内容坏了」这一类 —— 这类都能靠重新下载修好。 */
-    private static boolean looksLikeFileDamage(String hint) {        if (hint == null || hint.isBlank()) return false;
-        String h = hint.toLowerCase();
+    private static boolean looksLikeFileDamage(String hint) {        if (hint == null || hint.isBlank()) return false;        String h = hint.toLowerCase();
         return h.contains("noclassdeffounderror") || h.contains("classnotfoundexception")
                 || h.contains("classformaterror") || h.contains("invalid pc in linenumbertable")
                 || h.contains("zipexception") || h.contains("corrupt png")
                 || h.contains("could not load image") || h.contains("could not find or load main class")
                 || h.contains("exceptionininitializererror");
+    }
+
+    /**
+     * 日志里的错误是否属于「Mod jar 在启动那一瞬间读不出来」。
+     *
+     * <p>特征是 Forge 的 union 文件系统在遍历包目录时找不到路径
+     * （{@code UnionFileSystem$NoSuchFileException: xaero/hud/minimap/world/connection}），
+     * 或者 zip 结构直接读不出来。它的真实含义是「这个 jar 当时没读完」——
+     * 下载/修复还没写完、被别的进程占着、或磁盘瞬时读错，<b>不是</b> Java 版本不对，
+     * 也<b>不是</b> Mod 冲突。这类失败重试一次往往就过去了。</p>
+     */
+    private static boolean isJarReadCrash(String hint) {
+        if (hint == null || hint.isBlank()) return false;
+        String h = hint.toLowerCase(java.util.Locale.ROOT);
+        return h.contains("unionfilesystem") || h.contains("nosuchfileexception")
+                || h.contains("cpw.mods.niofs")
+                || h.contains("zip end header not found") || h.contains("invalid cen header")
+                || h.contains("invalid loc header");
     }
 
     /**

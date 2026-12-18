@@ -1767,6 +1767,30 @@ public class GameLauncher {
             com.jwh.launcher.download.ModpackRepair.verify(vdForCheck,
                     s -> { if (logLine != null) logLine.accept("[JWH] " + s); });
         }
+        // Mod jar 体检：Forge 在最早期的 ModDirTransformerDiscoverer 阶段就会把 mods 下每个 jar
+        // 挂成 union 文件系统并遍历包目录。任何一个 jar 在那一瞬间读不完整（写到一半、被占用、
+        // 磁盘/安全软件瞬时读错），游戏就直接抛 UnionFileSystem$NoSuchFileException 退出码 1，
+        // 玩家看到的却是「Java 版本不对 / Mod 冲突」，点修复后又时好时坏。
+        // 这里先把每个 jar 完整读一遍（顺带校验 CRC），读不出来的当场点名，不让游戏去撞。
+        com.jwh.launcher.util.ModJarAudit.Report jarAudit =
+                com.jwh.launcher.util.ModJarAudit.audit(config.gameDirFor(versionId).resolve("mods"),
+                        s -> { if (logLine != null) logLine.accept(s); });
+        if (!jarAudit.ok()) {
+            StringBuilder sb = new StringBuilder("Mod jar 读取失败（不是 Java 版本问题，也不是 Mod 冲突）：\n");
+            int shown = 0;
+            for (String b : jarAudit.bad()) {
+                if (shown++ >= 6) {
+                    sb.append("· …共 ").append(jarAudit.bad().size()).append(" 个\n");
+                    break;
+                }
+                sb.append("· ").append(b).append('\n');
+            }
+            sb.append("\n这些文件现在从磁盘上读不出来：可能是下载/修复还没写完、被别的进程占用，")
+                    .append("或磁盘（尤其是移动硬盘）瞬时读错。\n")
+                    .append("点主页该版本的「修复文件」会按内容重新下载；反复出现请把实例移到内置硬盘，")
+                    .append("并对原盘运行 chkdsk <盘符>: /f。");
+            throw new IOException(sb.toString());
+        }
         LaunchCommand lc = buildCommand(versionId, account, javaExe, skin, quickPlay, quickPlaySingleplayer);
         long buildMs = (System.nanoTime() - buildStartNs) / 1_000_000L;
         // 首次启动准备：新版本第一次打开不弹「选择语言」「辅助功能」引导页，直接进主菜单且默认简体中文
