@@ -9,6 +9,7 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 
 /**
@@ -50,7 +51,7 @@ public final class AutoLanAgent {
     }
 
     private static void parseArgs(String args) {
-        if (args == null || args.isBlank()) {
+        if (args == null || args.trim().isEmpty()) {
             return;
         }
         for (String kv : args.split(";")) {
@@ -62,8 +63,8 @@ public final class AutoLanAgent {
             String v = kv.substring(eq + 1).trim();
             if ("allow".equalsIgnoreCase(k)) {
                 allowCommands = Boolean.parseBoolean(v);
-            } else if ("out".equalsIgnoreCase(k) && !v.isBlank()) {
-                outFile = Path.of(v);
+            } else if ("out".equalsIgnoreCase(k) && !v.trim().isEmpty()) {
+                outFile = Paths.get(v);
             }
         }
     }
@@ -166,7 +167,7 @@ public final class AutoLanAgent {
     private static Path roleFile() {
         if (outFile == null) return null;
         Path dir = outFile.getParent();
-        return dir == null ? Path.of("roles.txt") : dir.resolve("roles.txt");
+        return dir == null ? Paths.get("roles.txt") : dir.resolve("roles.txt");
     }
 
     /**
@@ -182,7 +183,7 @@ public final class AutoLanAgent {
         if (f == null || !Files.exists(f)) return;
         String text;
         try {
-            text = Files.readString(f, StandardCharsets.UTF_8);
+            text = new String(Files.readAllBytes(f), StandardCharsets.UTF_8);
         } catch (Throwable e) {
             return;
         }
@@ -325,7 +326,7 @@ public final class AutoLanAgent {
             if (p.getParent() != null) {
                 Files.createDirectories(p.getParent());
             }
-            Files.writeString(p, text, StandardCharsets.UTF_8,
+            Files.write(p, text.getBytes(StandardCharsets.UTF_8),
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (Throwable ignored) {
         }

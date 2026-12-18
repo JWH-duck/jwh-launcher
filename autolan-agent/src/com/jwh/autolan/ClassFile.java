@@ -69,34 +69,52 @@ final class ClassFile {
         while (k < n) {
             int tag = b[i++] & 0xff;
             switch (tag) {
-                case 1 -> {
+                case 1: {
                     int len = u2(b, i);
                     i += 2;
                     String s = new String(b, i, len, StandardCharsets.UTF_8);
                     cp[k] = s;
                     cf.strings.add(s);
                     i += len;
+                    break;
                 }
-                case 7, 8, 16, 19, 20 -> {
+                case 7:
+                case 8:
+                case 16:
+                case 19:
+                case 20: {
                     int idx = u2(b, i);
                     i += 2;
                     cp[k] = new int[]{tag, idx};
+                    break;
                 }
-                case 15 -> i += 3;
-                case 3, 4 -> i += 4;
-                case 5, 6 -> {
+                case 15:
+                    i += 3;
+                    break;
+                case 3:
+                case 4:
+                    i += 4;
+                    break;
+                case 5:
+                case 6: {
                     i += 8;
                     k++;
+                    break;
                 }
-                case 9, 10, 11, 12, 17, 18 -> {
+                case 9:
+                case 10:
+                case 11:
+                case 12:
+                case 17:
+                case 18: {
                     int a = u2(b, i);
                     int c = u2(b, i + 2);
                     i += 4;
                     cp[k] = new int[]{tag, a, c};
+                    break;
                 }
-                default -> {
+                default:
                     return null;
-                }
             }
             k++;
         }
@@ -118,16 +136,18 @@ final class ClassFile {
         i = members(b, i, cp, cf.methods);
         for (int q = 1; q < n; q++) {
             Object e = cp[q];
-            if (!(e instanceof int[] arr)) {
+            if (!(e instanceof int[])) {
                 continue;
             }
+            int[] arr = (int[]) e;
             if (arr[0] != 10 && arr[0] != 11) {
                 continue;
             }
             Object nte = cp[arr[2]];
-            if (!(nte instanceof int[] nt) || nt[0] != 12) {
+            if (!(nte instanceof int[]) || ((int[]) nte)[0] != 12) {
                 continue;
             }
+            int[] nt = (int[]) nte;
             cf.methodRefs.add(new Ref(className(cp, arr[1]), str(cp, nt[1]), str(cp, nt[2])));
         }
         return cf;
@@ -156,7 +176,11 @@ final class ClassFile {
             return null;
         }
         Object e = cp[idx];
-        if (!(e instanceof int[] arr) || arr[0] != 7) {
+        if (!(e instanceof int[])) {
+            return null;
+        }
+        int[] arr = (int[]) e;
+        if (arr[0] != 7) {
             return null;
         }
         return str(cp, arr[1]);
@@ -167,7 +191,7 @@ final class ClassFile {
             return null;
         }
         Object e = cp[idx];
-        return e instanceof String s ? s : null;
+        return e instanceof String ? (String) e : null;
     }
 
     private static int u2(byte[] b, int i) {

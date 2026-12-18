@@ -44,7 +44,7 @@ final class InstSource implements ClassSource {
         if (c != null) {
             try (InputStream in = c.getResourceAsStream("/" + internalName + ".class")) {
                 if (in != null) {
-                    b = in.readAllBytes();
+                    b = Io.readAll(in);
                 }
             } catch (Throwable ignored) {
             }

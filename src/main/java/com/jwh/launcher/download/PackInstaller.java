@@ -589,7 +589,7 @@ public class PackInstaller {
             Path mfFile = root.resolve(manifestName);
             if (!Files.exists(mfFile)) throw new IllegalStateException("整合包缺少 " + manifestName + "。");
             JSONObject mf = new JSONObject(Files.readString(mfFile, StandardCharsets.UTF_8));
-            if (mf.has("addons")) return finishMcbbs(tmp, root, basePrefix, mf, l);
+            if (mf.optJSONObject("addons") != null) return finishMcbbs(tmp, root, basePrefix, mf, l);
             String mc = mf.optString("gameVersion", mf.optString("game_version", ""));
             if (mc.isBlank()) throw new IllegalStateException("整合包未声明游戏版本，无法安装。");
             String name = mf.optString("name", "");
@@ -659,7 +659,7 @@ public class PackInstaller {
         Path b = root.resolve("manifest.json");
         if (Files.exists(b)) {
             JSONObject o = new JSONObject(Files.readString(b, StandardCharsets.UTF_8));
-            if (o.has("addons")) return o;
+            if (o.optJSONObject("addons") != null) return o;
         }
         return null;
     }
@@ -667,9 +667,19 @@ public class PackInstaller {
     private String finishMcbbs(Path tmp, Path root, String basePrefix,
                                JSONObject meta, ModpackInstaller.Listener l) throws Exception {
         JSONObject addons = meta.optJSONObject("addons");
-        if (addons == null) throw new IllegalStateException("整合包未声明要安装的游戏与加载器（缺少 addons）。");
-        String mc = addons.optString("game", "");
-        if (mc.isBlank()) throw new IllegalStateException("整合包未声明游戏版本，无法安装。");
+        if (addons == null) addons = new JSONObject();
+        JSONObject mcObj = meta.optJSONObject("minecraft");
+        // 有些包把版本写在 minecraft.version / gameVersion 里，addons 整个是空的。
+        // 少一个可选字段不该把整包拒掉：能问出版本就照装。
+        String mc = addons.optString("game", "").trim();
+        if (mc.isBlank()) mc = meta.optString("gameVersion", "").trim();
+        if (mc.isBlank()) mc = meta.optString("game_version", "").trim();
+        if (mc.isBlank()) mc = meta.optString("mcVersion", "").trim();
+        if (mc.isBlank() && mcObj != null) mc = mcObj.optString("version", "").trim();
+        if (mc.isBlank()) {
+            throw new IllegalStateException("整合包里没有写游戏版本（addons.game、minecraft.version 都是空的），"
+                    + "没法判断该装哪个版本。请先在「下载中心」装好对应版本，再把整合包的 mods / config 拷进实例。");
+        }
         if (!addons.optString("quilt", "").isBlank()) {
             throw new IllegalStateException("整合包使用了 Quilt 加载器，当前暂不支持。");
         }
@@ -684,6 +694,31 @@ public class PackInstaller {
         } else if (!addons.optString("fabric", "").isBlank()) {
             kind = ModpackInstaller.LoaderKind.FABRIC;
             lv = addons.optString("fabric");
+        } else if (mcObj != null) {
+            // addons 没写加载器时，退回 CurseForge 那套 minecraft.modLoaders[].id
+            String lid = pickLoaderId(mcObj);
+            int dash = lid.indexOf('-');
+            String prefix = dash > 0 ? lid.substring(0, dash) : "";
+            String ver = dash > 0 ? lid.substring(dash + 1) : "";
+            if (!ver.isBlank() && !ver.contains("recommended") && !ver.contains("latest")) {
+                switch (prefix) {
+                    case "forge" -> {
+                        kind = ModpackInstaller.LoaderKind.FORGE;
+                        lv = ver;
+                    }
+                    case "neoforge" -> {
+                        kind = ModpackInstaller.LoaderKind.NEOFORGE;
+                        lv = ver;
+                    }
+                    case "fabric" -> {
+                        kind = ModpackInstaller.LoaderKind.FABRIC;
+                        lv = ver;
+                    }
+                    case "quilt" -> throw new IllegalStateException("整合包使用了 Quilt 加载器，当前暂不支持。");
+                    default -> {
+                    }
+                }
+            }
         }
         String packName = meta.optString("name", "").trim();
         String packId = uniqueId(sanitize(meta.optString("name", ""),

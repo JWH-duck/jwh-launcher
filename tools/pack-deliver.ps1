@@ -258,6 +258,8 @@ foreach ($k in @(
     "java/com/jwh/launcher/util/AutoLanInject.java",
     "autolan-agent/src/com/jwh/autolan/AutoLanAgent.java",
     "autolan-agent/src/com/jwh/autolan/Discovery.java",
+    "autolan-agent/src/com/jwh/autolan/Io.java",
+    "autolan-agent/build-agent.ps1",
     "resources/autolan/jwh-autolan.jar",
     "java/com/jwh/launcher/ui/MusicBar.java",
     "java/com/jwh/launcher/net/RelayService.java",

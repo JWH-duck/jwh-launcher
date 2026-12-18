@@ -137,9 +137,14 @@ public final class ModpackImporter {
             if (names.contains(base + "mmc-pack.json")) return new Detection(PackType.MMC, base);
             if (names.contains(base + "modrinth.index.json")) return new Detection(PackType.MODRINTH, base);
             if (names.contains(base + "manifest.json")) {
-                // 带 addons 的是 MCBBS 变体，否则才是 CurseForge
+                // 只有 addons 是「带 game 的对象」才算 MCBBS 变体。
+                // 写成 "addons": [] / {} 的包（部分手动打包、二次转包的整合包）以前会被判成 MCBBS，
+                // 然后在 MCBBS 分支里因为取不到 addons.game 直接失败；这类包按 CurseForge 解析才对。
                 org.json.JSONObject mf = readJsonEntry(file, base + "manifest.json");
-                if (mf != null && mf.has("addons")) return new Detection(PackType.MCBBS, base);
+                org.json.JSONObject addons = mf == null ? null : mf.optJSONObject("addons");
+                if (addons != null && !addons.optString("game", "").isBlank()) {
+                    return new Detection(PackType.MCBBS, base);
+                }
                 return new Detection(PackType.CURSEFORGE, base);
             }
             if (names.contains(base + "modpack.json")) return new Detection(PackType.HMCL, base);

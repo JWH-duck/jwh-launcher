@@ -17,7 +17,7 @@ final class ZipSource implements ClassSource, AutoCloseable {
 
     ZipSource(File file) throws IOException {
         this.zip = new ZipFile(file);
-        var en = zip.entries();
+        java.util.Enumeration<? extends ZipEntry> en = zip.entries();
         while (en.hasMoreElements()) {
             ZipEntry e = en.nextElement();
             String n = e.getName();
@@ -39,7 +39,7 @@ final class ZipSource implements ClassSource, AutoCloseable {
             return null;
         }
         try (InputStream in = zip.getInputStream(e)) {
-            return in.readAllBytes();
+            return Io.readAll(in);
         } catch (IOException ex) {
             return null;
         }
