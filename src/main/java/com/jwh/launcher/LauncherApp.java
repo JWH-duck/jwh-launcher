@@ -21,6 +21,7 @@ import com.jwh.launcher.ui.GameLogSink;
 import com.jwh.launcher.ui.LogView;
 import com.jwh.launcher.ui.LoginView;
 import com.jwh.launcher.ui.MultiplayerView;
+import com.jwh.launcher.ui.MoreView;
 import com.jwh.launcher.ui.SettingsView;
 import com.jwh.launcher.ui.SkinsView;
 import com.jwh.launcher.ui.Ui;
@@ -45,7 +46,6 @@ import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
-import javafx.stage.Popup;
 import javafx.stage.Stage;
 import javafx.stage.StageStyle;
 import javafx.util.Duration;
@@ -452,6 +452,9 @@ public class LauncherApp extends Application {
     private LoginView loginView;
     private SkinsView skinsView;
     private SettingsView settingsView;
+    private MoreView moreView;
+    /** 「更多」整页根节点：判断当前是否停留在此页（动态背景与内容底色都要用）。 */
+    private javafx.scene.Node moreRoot;
     private LogView logView;
     private AboutView aboutView;
     /** 共享游戏输出日志区（主页已移除，展示于左侧导航「日志」页）。 */
@@ -1541,12 +1544,18 @@ public class LauncherApp extends Application {
 
         Button backRound = frameRoundButton("‹");
         backRound.setOnAction(e -> goBack());
+        navBackBtn = backRound;
         Button fwdRound = frameRoundButton("›");
         fwdRound.setDisable(true);
+        navFwdBtn = fwdRound;
 
         centerTitleLabel = new Label("当前暂无游戏版本");
         centerTitleLabel.setStyle("-fx-text-fill:#ffffff; -fx-opacity:.85; -fx-font-size:13px;");
-        HBox centerBox = new HBox(centerTitleLabel);
+        centerDot = new Label("●");
+        centerDot.setStyle("-fx-text-fill:#4ade80; -fx-font-size:10px;");
+        centerDot.setVisible(false);
+        centerDot.setManaged(false);
+        HBox centerBox = new HBox(6, centerDot, centerTitleLabel);
         centerBox.setAlignment(Pos.CENTER);
         HBox.setHgrow(centerBox, javafx.scene.layout.Priority.ALWAYS);
 
@@ -1603,6 +1612,8 @@ public class LauncherApp extends Application {
 
     /** 标题栏居中的当前版本名。 */
     public void setCenterTitle(String s) {
+        // 「更多」页顶栏显示“当前版本：<实例 id>”，后台刷新主页数据时不能把它盖回去。
+        if (isOnMore()) return;
         if (centerTitleLabel != null) centerTitleLabel.setText(s == null ? "" : s);
     }
 
@@ -1949,6 +1960,7 @@ public class LauncherApp extends Application {
     }
 
     private Button settingsNavBtn;
+    private Button moreNavBtn;
     private Button homeNavBtn;
     private Button downloadNavBtn;
     private Button communityNavBtn;
@@ -2032,6 +2044,13 @@ public class LauncherApp extends Application {
         return content.getChildren().size() == 1 && content.getChildren().get(0) == homeView.root();
     }
 
+    /** 当前是否停留在「更多」整页：该页沿用主页的动态夜景，内容区不铺深灰底。 */
+    private boolean isOnMore() {
+        if (moreRoot == null) return false;
+        if (pageLayer != null && pageLayer.isVisible()) return false;
+        return content.getChildren().size() == 1 && content.getChildren().get(0) == moreRoot;
+    }
+
     /**
      * 根背景样式：default 模式下主页透明透出动态夜景，其余页面铺不透明深色；
      * image / transparent 维持原全局行为。
@@ -2081,7 +2100,7 @@ public class LauncherApp extends Application {
      */
     private void syncAnimatedBackground() {
         if (shell == null) return;
-        boolean want = isDefaultMode() && isOnHome() && !gameRunning;
+        boolean want = isDefaultMode() && (isOnHome() || isOnMore()) && !gameRunning;
         if (want) {
             if (animatedBg == null) {
                 animatedBg = new AnimatedBackground();
@@ -2112,16 +2131,52 @@ public class LauncherApp extends Application {
         applyContentBackground();
         applyShellStyle();
         syncAnimatedBackground();
+        syncMoreTopBar();
     }
 
+    /** 「更多」页顶栏按稿面留白：隐藏左侧页名与返回/前进圆钮；切到其他页时恢复。 */
+    private void syncMoreTopBar() {
+        boolean more = isOnMore();
+        if (navTitleLabel != null) {
+            navTitleLabel.setVisible(!more);
+            navTitleLabel.setManaged(!more);
+        }
+        if (navBackBtn != null) {
+            navBackBtn.setVisible(!more);
+            navBackBtn.setManaged(!more);
+        }
+        if (navFwdBtn != null) {
+            navFwdBtn.setVisible(!more);
+            navFwdBtn.setManaged(!more);
+        }
+        if (centerDot != null) {
+            centerDot.setVisible(more);
+            centerDot.setManaged(more);
+        }
+        if (centerTitleLabel != null) {
+            if (more) {
+                if (!topBarInMore) savedCenterTitle = centerTitleLabel.getText();
+                String id = config == null ? null : config.selectedVersionId;
+                centerTitleLabel.setText("当前版本：" + (id == null || id.isBlank()
+                        ? "未选择" : id));
+            } else if (topBarInMore && savedCenterTitle != null) {
+                centerTitleLabel.setText(savedCenterTitle);
+            }
+        }
+        topBarInMore = more;
+    }
+
+    private boolean topBarInMore;
+    private String savedCenterTitle;
+
     /**
-     * 内容区底色：default 模式非主页铺不透明深灰盖住动画层；主页及其余背景模式保持透明透出底层。
+     * 内容区底色：default 模式非主页/非「更多」铺不透明深灰盖住动画层；主页、更多页及其余背景模式保持透明透出底层。
      * 背景 insets 固定左缩 64，使深色底不铺进左侧导航列，避免导航圆角弧线外漏出灰边；
      * 内容区实际的左避让由 applyContentInset() 负责，随导航展开宽度动态跟随。
      */
     private void applyContentBackground() {
         if (content == null) return;
-        String bg = (isDefaultMode() && !isOnHome() && !isOnAuthLogin()) ? "#26282d" : "transparent";
+        String bg = (isDefaultMode() && !isOnHome() && !isOnMore() && !isOnAuthLogin()) ? "#26282d" : "transparent";
         content.setStyle("-fx-background-color:" + bg + "; -fx-background-insets: 0 0 0 64;");
         applyContentInset();
         if (!navInsetHooked) {
@@ -2170,6 +2225,8 @@ public class LauncherApp extends Application {
         communityView = null;
         skinsView = null;
         settingsView = null;
+        moreView = null;
+        moreRoot = null;
         logView = null;
         aboutView = null;
         loginView = null;
@@ -2464,8 +2521,12 @@ public class LauncherApp extends Application {
     private boolean navInsetHooked;
     /** 标题栏左侧当前页名。 */
     private Label navTitleLabel;
+    /** 标题栏左侧后退 / 前进圆钮。 */
+    private Button navBackBtn;
+    private Button navFwdBtn;
     /** 标题栏居中的当前版本名。 */
     private Label centerTitleLabel;
+    private Label centerDot;
 
     private VBox buildNav() {
         navButtons.clear(); // 主题重建时避免重复累积
@@ -2492,9 +2553,10 @@ public class LauncherApp extends Application {
         Button settings = navItem("设置", "/icons/nav_settings.png", this::showSettings);
         setSettingsNavBtn(settings);
 
-        navItem("更多", "/icons/nav_about.png", this::showMoreMenu);
+        Button more = navItem("更多", "/icons/nav_about.png", this::showMore);
+        moreNavBtn = more;
 
-        nav.getChildren().addAll(home, community, download, skins, settings, navButtons.get(navButtons.size() - 1));
+        nav.getChildren().addAll(home, community, download, skins, settings, more);
         setNavActive(home);
 
         // 悬停展开 / 离开收起
@@ -2566,47 +2628,23 @@ public class LauncherApp extends Application {
         }
     }
 
-    /** 「更多」弹出菜单：关于 / 账号管理（日志已并入设置页的标签行）。 */
-    private void showMoreMenu() {
-        hideMorePopup();
-        Popup pop = new Popup();
-        morePopup = pop;
-        VBox menu = new VBox(4);
-        menu.setStyle("-fx-background-color:#1c0d2e; -fx-background-radius:12; -fx-padding:10;");
-        menu.getChildren().addAll(
-                moreMenuItem("关于", this::openAbout),
-                moreMenuItem("账号管理", this::openAccountSettings));
-        pop.getContent().add(menu);
-        pop.setAutoHide(true);
-        Button moreBtn = navButtons.get(navButtons.size() - 1);
-        pop.show(moreBtn, moreBtn.localToScreen(150, 0).getX(), moreBtn.localToScreen(0, 0).getY());
-    }
-
-    private Popup morePopup;
-
-    private Button moreMenuItem(String text, Runnable action) {
-        Button b = new Button(text);
-        b.setMaxWidth(Double.MAX_VALUE);
-        b.getStyleClass().add("jwh-nav-item");
-        b.setOnAction(e -> {
-            hideMorePopup();
-            action.run();
-        });
-        return b;
-    }
-
-    private void hideMorePopup() {
-        if (morePopup != null) {
-            morePopup.hide();
-            morePopup = null;
-        }
-    }
-
-    private void openAbout() {
+    /** 导航「更多」：独立整页，不再弹菜单。 */
+    public void showMore() {
         exitSub();
         hideFullPage();
-        setContent(ensureAbout().root());
-        setStatus("关于");
+        if (moreView == null) moreView = new MoreView(this);
+        moreRoot = moreView.root();
+        setContent(moreRoot);
+        if (moreNavBtn != null) setNavActive(moreNavBtn);
+        setStatus("更多");
+        moreView.refresh();
+        moreView.scrollToTop();
+    }
+
+    /** 「更多」页里的「关于」入口：进入关于页，左上角返回键回到「更多」。 */
+    public void showAboutFromMore() {
+        showSubPage("关于", ensureAbout().root(), this::showMore);
+        if (moreNavBtn != null) setNavActive(moreNavBtn);
     }
 
     private void openAccountSettings() {
@@ -2615,7 +2653,7 @@ public class LauncherApp extends Application {
 
     /** 纯页面名清单：页面名已由标题栏显示，右下角状态位不再重复贴一次（实测角标遮挡内容）。 */
     private static final java.util.Set<String> PAGE_NAME_STATUS = java.util.Set.of(
-            "主页", "下载中心", "社区", "皮肤库", "联机大厅", "设置", "设置 · 日志", "关于");
+            "主页", "下载中心", "社区", "皮肤库", "联机大厅", "设置", "设置 · 日志", "关于", "更多");
 
     public void setStatus(String s) {
         String text = s == null ? "" : s;

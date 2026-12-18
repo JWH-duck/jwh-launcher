@@ -47,6 +47,10 @@ public final class UiSelfShot {
             runSettings(app, stage, out);
             return;
         }
+        if ("more".equalsIgnoreCase(scene)) {
+            runMore(app, stage, out);
+            return;
+        }
         if ("home".equalsIgnoreCase(scene)) {
             runHome(app, stage, out);
             return;
@@ -671,6 +675,37 @@ public final class UiSelfShot {
         } catch (Exception e) {
             System.err.println("[uishot] 写探针结果失败: " + e);
         }
+    }
+
+    /** 「更多」整页：按目标稿窗口 1233×794 渲染，等后台目录统计完成后截图。 */
+    private static void runMore(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            stage.setWidth(1233);
+            stage.setHeight(794);
+            try {
+                app.getClass().getMethod("showMore").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开更多页失败: " + t);
+            }
+            after(6500, () -> {
+                snap(stage, new File(out, "01-more.png"));
+                Object mv = field(app, "moreView");
+                if (mv != null) {
+                    Object scroll = field(mv, "scroll");
+                    if (scroll instanceof ScrollPane sp && sp.getContent() != null) {
+                        System.out.printf(Locale.ROOT,
+                                "[uishot] more contentH=%.1f viewportH=%.1f viewportW=%.1f vvalue=%.3f contentY=%.1f%n",
+                                sp.getContent().getBoundsInLocal().getHeight(),
+                                sp.getViewportBounds().getHeight(),
+                                sp.getViewportBounds().getWidth(),
+                                sp.getVvalue(),
+                                sp.getContent().localToScene(sp.getContent().getBoundsInLocal()).getMinY());
+                    }
+                }
+                System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                after(400, Platform::exit);
+            });
+        });
     }
 
     /** 设置页：切到设置页后依次截四个标签，并打印内容高度 / 视口高度。 */
