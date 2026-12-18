@@ -153,7 +153,7 @@ public final class RelayService {
     // ---------------------------------------------------------------- 代次
 
     /** 开一代新的房号/进房任务：旧的线程从这一刻起就失去写权限。 */
-    private static long newEpoch() {
+    private static synchronized long newEpoch() {
         long v = SERIAL.incrementAndGet();
         epoch = v;
         return v;
