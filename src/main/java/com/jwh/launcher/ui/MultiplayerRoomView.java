@@ -550,13 +550,14 @@ public class MultiplayerRoomView {
         }, err -> envMetaLoading = false);
     }
 
-    /** 房客「启动游戏」的亮/灰：只看房主有没有进世界、环境是否装齐；身份不拦进入。 */
+    /** 房客「启动游戏」的亮/灰：只看房主有没有进世界；环境不一致时按钮可点，点了先装同款环境。 */
     private void updateGuestGate(RelayService.State s) {
         if (roomStartBtn == null || s == null || !s.isGuest()) return;
         boolean needInstall = envHost != null && RoomEnvDialog.needsInstall(app, envHost);
         boolean started = envHost == null ? !envProbing : envHost.hostStarted;
-        boolean blocked = !started || needInstall;
-        roomStartBtn.setDisable(blocked);
+        // 以前把 needInstall 也算进 blocked：按钮文案写着「安装同款环境」却是灰的，房客点不动，
+        // 只能去下面log行的「下载同款环境」——正是玩家反馈的死结。装环境是点击后的动作，不是禁用的理由。
+        roomStartBtn.setDisable(!started);
         roomStartBtn.setText(!started ? "等待房主进入"
                 : (needInstall ? "安装同款环境" : "启动游戏"));
         if (envInstallBtn != null) {

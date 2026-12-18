@@ -175,6 +175,109 @@ public class GameLauncher {
         return v != null && v.optString("mainClass", "").startsWith("net.neoforged.fml.startup.");
     }
 
+    /**
+     * 这个实例要用哪一代 NeoForge 引导启动，返回加载器版本号；不是 NeoForge（或判断不出）返回空串。
+     *
+     * <p>只认目录名前缀是不够的：联机房间实例（room-1.21.1-neoforge-21.1.268-ab12cd）和整合包实例
+     * 都是把某个 NeoForge 版本目录整份复制后改名而来，json 只有 mainClass=BootstrapLauncher，
+     * 既没有 libraries 也没有 jvm 参数。按普通版本组装命令时会拿不到 bootstraplauncher 等模块，
+     * 游戏起来直接「找不到主类」退出。</p>
+     *
+     * <p>取值顺序：标准 neoforge-&lt;ver&gt; 目录名 → 版本目录内安装期写下的 win_args 缓存
+     * （fml.neoForgeVersion 最权威）→ 目录名里的 -neoforge-&lt;ver&gt; 片段 → 本地已装的那一代
+     * universal/client 反推（老整合包实例兜底）。</p>
+     */
+    private String neoForgeLoaderVersion(String versionId, JSONObject v) {
+        String id = versionId == null ? "" : versionId;
+        if (id.isBlank()) return "";
+        String lower = id.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("neoforge-")) return id.substring("neoforge-".length()).trim();
+        // 整合包实例的 json 自带完整 libraries/arguments，本来就按 json 组装且能正常启动，
+        // 不能被这里的兜底抢走改道（会丢掉它自己的 jvm 参数，等同于把一个能跑的整合包改坏）。
+        if (hasOwnLaunchMeta(v)) return "";
+        Path vd = config.versionsPath().resolve(id);
+        try {
+            String byArgs = readKeyValues(vd.resolve("neoforge-args.txt")).get("fml.neoForgeVersion");
+            if (byArgs != null && !byArgs.isBlank()) return byArgs.trim();
+        } catch (Exception ignored) {
+        }
+        int at = lower.indexOf("-neoforge-");
+        if (at >= 0) {
+            String rest = id.substring(at + "-neoforge-".length());
+            // 先截最短的「x.y.z」，再用本地库验证这一代确实装了：房间实例尾部还挂着房间哈希
+            // （-dda959），整合包尾部可能还有别的词，整段当版本号会拼出 21.1.268-noargs01 这种库路径。
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("^(\\d+\\.\\d+(?:\\.\\d+)?)").matcher(rest);
+            if (m.find()) {
+                String cand = m.group(1);
+                if (neoForgeJarsPresent(cand)) return cand;
+                // 预发布尾缀（21.1.268-beta）属于版本号本身，接上再验一次
+                java.util.regex.Matcher pre = java.util.regex.Pattern
+                        .compile("^(\\d+\\.\\d+(?:\\.\\d+)?-[0-9A-Za-z.]+)").matcher(rest);
+                if (pre.find() && neoForgeJarsPresent(pre.group(1))) return pre.group(1);
+                String installed = installedNeoForgeVersion();
+                if (!installed.isBlank()) return installed;
+                return cand;
+            }
+        }
+        if (v != null && v.optString("mainClass", "").contains("bootstraplauncher")) {
+            return installedNeoForgeVersion();
+        }
+        return "";
+    }
+
+    /** 版本 json 自己带启动元数据（libraries / arguments）：这类实例不需要按目录名反推加载器。 */
+    private static boolean hasOwnLaunchMeta(JSONObject v) {
+        if (v == null) return false;
+        var libs = v.optJSONArray("libraries");
+        if (libs != null && !libs.isEmpty()) return true;
+        return v.optJSONObject("arguments") != null;
+    }
+
+    /** libraries 里这一代 NeoForge 的 universal/client 是否都在（用来判定版本号候选是否真实存在）。 */
+    private boolean neoForgeJarsPresent(String loaderVersion) {
+        if (loaderVersion == null || loaderVersion.isBlank()) return false;
+        Path dir = config.librariesPath().resolve("net/neoforged/neoforge").resolve(loaderVersion);
+        return Files.isRegularFile(dir.resolve("neoforge-" + loaderVersion + "-universal.jar"))
+                && Files.isRegularFile(dir.resolve("neoforge-" + loaderVersion + "-client.jar"));
+    }
+
+    /** 从 libraries 里已装的 neoforge universal+client 反推加载器版本（多个时取最新的那一代）。 */
+    private String installedNeoForgeVersion() {
+        Path root = config.librariesPath().resolve("net/neoforged/neoforge");
+        if (!Files.isDirectory(root)) return "";
+        try (var s = Files.list(root)) {
+            return s.filter(Files::isDirectory)
+                    .filter(d -> {
+                        String n = d.getFileName().toString();
+                        return Files.isRegularFile(d.resolve("neoforge-" + n + "-universal.jar"))
+                                && Files.isRegularFile(d.resolve("neoforge-" + n + "-client.jar"));
+                    })
+                    .max(java.util.Comparator.comparingLong(d -> d.toFile().lastModified()))
+                    .map(d -> d.getFileName().toString())
+                    .orElse("");
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    /**
+     * 引导清单（neoforge-*.txt / neoforge-args.txt）所在目录：派生实例优先用自己目录里复制来的那份，
+     * 没有时回退到同版本号的 neoforge-&lt;ver&gt; 安装目录，最后才用内置 21.1.264 兜底。
+     */
+    private Path neoForgeAssetsDir(Path versionDir, String loaderVersion) {
+        if (Files.exists(versionDir.resolve("neoforge-args.txt"))
+                || Files.exists(versionDir.resolve("neoforge-lcp.txt"))) {
+            return versionDir;
+        }
+        Path base = config.versionsPath().resolve("neoforge-" + loaderVersion);
+        if (Files.exists(base.resolve("neoforge-args.txt"))
+                || Files.exists(base.resolve("neoforge-lcp.txt"))) {
+            return base;
+        }
+        return versionDir;
+    }
+
     /** 直达服务器 / 直达存档用：本线程本次组装是否带 quickPlay，影响 version.json 里 rules 的 features 判定。 */
     private final ThreadLocal<Boolean> quickPlayActive = ThreadLocal.withInitial(() -> false);
     /** 本次是否带 quickPlaySingleplayer（房主建房后直接进选中的存档）。 */
@@ -277,8 +380,13 @@ public class GameLauncher {
         // version.json 驱动的老模块模式，避免误用 21.x 内置库清单造成跨版本错配。
         // NeoForge 21.9+ 换了启动架构（mainClass = net.neoforged.fml.startup.*）：版本 json 自带
         // 完整 mainClass/arguments/libraries，classpath 直启，不再走 BootstrapLauncher 模块模式。
-        if (versionId.startsWith("neoforge-") && isModernNeoForge(v) && !isStartupNeoForge(v)) {
-            return buildNeoForgeCommand(versionId, account, javaExe, skin, quickPlay, quickPlaySingleplayer);
+        // 不能只认「neoforge-」开头的目录名：room-* 联机实例、整合包实例都是把某个 NeoForge
+        // 版本目录整份复制后改名的，json 里只有 mainClass=cpw.mods.bootstraplauncher.BootstrapLauncher，
+        // 没有 libraries / jvm 参数。若按普通版本走下面的 classpath 分支，命令行里只有原版库，
+        // JVM 起来就 ClassNotFoundException 退出码 1，玩家侧表现为「一直让修复」。
+        String nfLoader = neoForgeLoaderVersion(versionId, v);
+        if (!nfLoader.isEmpty() && isModernNeoForge(v) && !isStartupNeoForge(v)) {
+            return buildNeoForgeCommand(versionId, nfLoader, account, javaExe, skin, quickPlay, quickPlaySingleplayer);
         }
 
         // 加载器版本（NeoForge/Fabric 等）通过 inheritsFrom 继承基础版本（如 1.21.1）：
@@ -427,7 +535,7 @@ public class GameLauncher {
         }
         // 补充命名模块开放（NeoForge 1.21+ 的 version.json 自带 --add-opens java.base/java.lang.invoke=
         // cpw.mods.securejarhandler 等，这里再补一层保险，覆盖更多 JDK 内部包）
-        if (versionId.startsWith("neoforge-")) {
+        if (versionId.startsWith("neoforge-") || versionId.contains("-neoforge-")) {
             String[] moduleTargets = {
                     "cpw.mods.securejarhandler", "cpw.mods.bootstraplauncher"
             };
@@ -828,19 +936,22 @@ public class GameLauncher {
      * + --fml.*(从本地库文件名解析) + 标准游戏参数。全部参数来自官方 installer 的
      * data/win_args.txt（已实测跑通），依赖内置清单资源，不依赖网络元数据。
      */
-    private LaunchCommand buildNeoForgeCommand(String versionId, LauncherConfig.Account account,
+    private LaunchCommand buildNeoForgeCommand(String versionId, String loaderVersion,
+                                               LauncherConfig.Account account,
                                                Path javaExe, SkinServer skin, String quickPlay,
                                                String quickPlaySingleplayer) throws IOException {
         Path libs = config.librariesPath();
         Path vd = config.versionsPath().resolve(versionId);
-        String loaderVersion = versionId.substring("neoforge-".length());
+        // 派生实例（room-* / 整合包）由 createInstance 整份复制而来，引导清单就在它自己目录里；
+        // 老实例缺这份缓存时回退到 neoforge-<ver> 安装目录，绝不能直接拿内置 21.1.264 冒充。
+        Path assetsDir = neoForgeAssetsDir(vd, loaderVersion);
         // 版本目录清单优先（安装时 GameInstaller 写入，任意 21.x 版本通用）；老安装回退内置 21.1.264
-        List<String> lcpRels = readLinesIfExists(vd.resolve("neoforge-lcp.txt"),
+        List<String> lcpRels = readLinesIfExists(assetsDir.resolve("neoforge-lcp.txt"),
                 loadResourceLines("neoforge-21.1.264-lcp.txt"));
-        List<String> nativesRels = readLinesIfExists(vd.resolve("neoforge-natives.txt"),
+        List<String> nativesRels = readLinesIfExists(assetsDir.resolve("neoforge-natives.txt"),
                 loadResourceLines("neoforge-21.1.264-natives.txt"));
-        List<String> moduleRels = readLinesIfExists(vd.resolve("neoforge-modules.txt"), NEOFORGE_MODULE_PATH);
-        Map<String, String> nfArgs = readKeyValues(vd.resolve("neoforge-args.txt"));
+        List<String> moduleRels = readLinesIfExists(assetsDir.resolve("neoforge-modules.txt"), NEOFORGE_MODULE_PATH);
+        Map<String, String> nfArgs = readKeyValues(assetsDir.resolve("neoforge-args.txt"));
         String ignoreList = nfArgs.getOrDefault("ignoreList", NEOFORGE_IGNORE_LIST);
         List<String[]> jpms = new ArrayList<>();
         for (int i = 0; ; i++) {

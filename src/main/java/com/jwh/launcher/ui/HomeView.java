@@ -209,6 +209,12 @@ public class HomeView {
     private String pendingQuickPlaySingleplayer;
     /** 上一次填过的服务器地址（只存在内存里，方便下次改个端口就启动）。 */
     private String lastServer = "";
+    /**
+     * 上一次「自动修复」对应的失败指纹（实例 + 日志关键行）。
+     * 同一个指纹再失败时不再提供自动修复：文件已经按内容重下过一遍，问题不在文件上，
+     * 再修只会变成玩家反馈的「修完点启动又让修复」死循环。
+     */
+    private String lastAutoRepairSig = "";
 
     public Region root() {
         if (cachedRoot != null) {
@@ -2151,6 +2157,11 @@ public class HomeView {
      * 每次发版在这里加一条，卡片自动取当前版本；查不到就显示最新一条，不再定格旧内容。
      */
     private static final String[][] GUIDE_CHANGELOG = {
+            {"1.1.6",
+                    "房客房间页的「安装同款环境」按钮不再灰着点不动",
+                    "修好房间实例只挂原版库、启动即「找不到主类」的问题",
+                    "同样的报错不再无限弹「自动修复」，直接给日志原因",
+                    "本机实测：房间实例启动命令已带 NeoForge 模块路径"},
             {"1.1.5",
                     "Forge 依赖补权威源：镜像全挂也能装上",
                     "拖入已解压整合包不再判错",
@@ -2879,7 +2890,9 @@ public class HomeView {
                                         .append("或查看「设置 → 日志」中的游戏输出日志定位原因。");
                             }
                         }
-                        if (issues.isEmpty() && looksLikeFileDamage(hint)) {
+                        String sig = hint == null ? "" : v.id() + "|" + hint;
+                        boolean repairedOnce = !sig.isEmpty() && sig.equals(lastAutoRepairSig);
+                        if (issues.isEmpty() && looksLikeFileDamage(hint) && !repairedOnce) {
                             javafx.scene.control.Label body = new javafx.scene.control.Label(sb.toString());
                             body.setWrapText(true);
                             body.setMaxWidth(460);
@@ -2889,9 +2902,15 @@ public class HomeView {
                                             new JwhDialog.ButtonDef<>("自动修复", Boolean.TRUE, false),
                                             new JwhDialog.ButtonDef<>("关闭", Boolean.FALSE, true))).showAndWait();
                             if (Boolean.TRUE.equals(doFix)) {
+                                lastAutoRepairSig = sig;
                                 repairVersionById(v.id());
                             }
                         } else {
+                            if (issues.isEmpty() && looksLikeFileDamage(hint)) {
+                                sb.append("\n已经按内容自动修复过一次，同样的报错又出现了，说明问题不在文件损坏：\n\n")
+                                        .append("· 别再重复点修复，修多少遍结果都一样；\n")
+                                        .append("· 请把上面这行日志连同实例名发给我们，按启动命令/运行环境排查。");
+                            }
                             Ui.error("游戏异常退出", sb.toString());
                         }
                     }
@@ -2906,6 +2925,8 @@ public class HomeView {
             return null;
         }, ok -> {
             launchBtn.setDisable(false);
+            // 游戏能正常起来说明上次那类失败已经解决：给下次真出现文件损坏时保留「自动修复」入口
+            lastAutoRepairSig = "";
             app.setStatus("游戏进程已启动");
             app.gameLogSink.append("===== 游戏已启动（关闭启动器不影响游戏运行）=====");
             // 游戏进程真正跑起来后，小人自动欢呼一次（不是点启动按钮那一下）
