@@ -446,14 +446,66 @@ public final class RelayService {
         }
     }
 
-    /** 指定 pid 的内核是否还活着。 */
+    /**
+     * 指定 pid 的内核是否还活着。
+     *
+     * <p>内核是提权（UAC）起的，属于高完整性进程；启动器自己没提权时
+     * {@code ProcessHandle.of()} 会直接拿到空，哪怕内核正好好地跑着。旧实现只认这一个判断，
+     * 于是内核一起来就被判死，界面立刻报「联机内核意外退出了，房间已失效」——
+     * 建房、进别人的房都一样，跟发版、跟陶瓦都无关。</p>
+     *
+     * <p>现在分两级确认：先看 Java 句柄，再用 tasklist 复核（tasklist 不受完整性级别影响，
+     * 中完整性进程也能列出提权内核）。两者都说没了才算真没了。</p>
+     */
     private static boolean kernelAlive(int p) {
         if (p <= 0) return false;
         try {
-            return ProcessHandle.of(p).map(ProcessHandle::isAlive).orElse(false);
-        } catch (Exception e) {
-            return false;
+            if (ProcessHandle.of(p).map(ProcessHandle::isAlive).orElse(false)) return true;
+        } catch (Exception ignored) {
         }
+        return tasklistHasKernel(p);
+    }
+
+    /** tasklist 复核缓存：活着缓存 4 秒（少拉进程），判死缓存 500ms（要能快速再确认）。 */
+    private static int aliveProbePid = -1;
+    private static long aliveProbeAt;
+    private static boolean aliveProbeValue;
+
+    /** 用 tasklist 看这个 pid 是不是还在跑 easytier-core（提权进程也能列出来）。 */
+    private static boolean tasklistHasKernel(int p) {
+        long now = System.currentTimeMillis();
+        synchronized (RelayService.class) {
+            if (aliveProbePid == p && now - aliveProbeAt < (aliveProbeValue ? 4000L : 500L)) {
+                return aliveProbeValue;
+            }
+        }
+        boolean alive = false;
+        try {
+            String root = System.getenv("SystemRoot");
+            Path tl = (root == null || root.isBlank())
+                    ? Path.of("C:\\Windows\\System32\\tasklist.exe")
+                    : Path.of(root, "System32", "tasklist.exe");
+            String cmd = Files.isRegularFile(tl) ? tl.toString() : "tasklist";
+            ProcessBuilder pb = new ProcessBuilder(cmd, "/FI", "PID eq " + p, "/FO", "CSV", "/NH");
+            pb.redirectErrorStream(true);
+            Process proc = pb.start();
+            String out = "";
+            if (proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                try (java.io.InputStream in = proc.getInputStream()) {
+                    out = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.US_ASCII);
+                }
+            } else {
+                proc.destroyForcibly();
+            }
+            alive = out.toLowerCase(java.util.Locale.ROOT).contains("easytier");
+        } catch (Exception ignored) {
+        }
+        synchronized (RelayService.class) {
+            aliveProbePid = p;
+            aliveProbeAt = System.currentTimeMillis();
+            aliveProbeValue = alive;
+        }
+        return alive;
     }
 
     /** 当前记录的那个内核是否还活着。 */
