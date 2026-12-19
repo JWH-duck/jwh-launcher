@@ -121,6 +121,8 @@ public class SkinsView {
     private boolean lsSyncing;
     /** 上次同步过的账号指纹（uuid|皮肤文件|披风文件），相同就不再发请求。 */
     private String lsSyncedKey = "";
+    /** 正版皮肤同步防重入：同上，refresh() 会触发同步。 */
+    private boolean msSyncing;
 
     public SkinsView(LauncherApp app) {
         this.app = app;
@@ -815,6 +817,8 @@ public class SkinsView {
             Files.copy(from, skinsDir.resolve(fn), StandardCopyOption.REPLACE_EXISTING);
             skinsDir.resolve(fn).toFile().setWritable(true); // 生效皮肤也要保持可写，下次换肤才能覆盖
             acc.skinFile = fn;
+            // 手动选的本地图：以后站点同步不再抢这个选择
+            acc.skinSource = "local";
             com.jwh.launcher.config.ConfigManager.save(this.app.config);
             this.previewSkin(from);
             this.refresh();
@@ -905,55 +909,101 @@ public class SkinsView {
         if (uuid == null || uuid.isEmpty()) {
             return;
         }
-        Path lib = this.libraryDir();
-        Path target = lib.resolve("正版-" + acc.displayName + ".png");
-        if (Files.isRegularFile(target, new LinkOption[0])) {
-            return; // 已同步过
+        if (this.msSyncing) {
+            return;
         }
+        Path lib = this.libraryDir();
+        String fileName = "正版-" + acc.displayName + ".png";
+        Path target = lib.resolve(fileName);
+        // 官方换皮肤要能跟上：文件太旧就重新拉一次（10 分钟内不重复拉）
+        long ageMs = Long.MAX_VALUE;
+        try {
+            if (Files.isRegularFile(target, new LinkOption[0])) {
+                ageMs = System.currentTimeMillis() - Files.getLastModifiedTime(target).toMillis();
+            }
+        } catch (Exception ignored) {
+        }
+        if (ageMs < 600_000L) {
+            return;
+        }
+        this.msSyncing = true;
         Thread t = new Thread(() -> {
+            boolean changed = false;
             try {
-                // 公开接口：按 UUID 查 Mojang profile，properties[0].value 是 base64 的纹理 JSON
-                String profile = Http.getText("https://sessionserver.mojang.com/session/minecraft/profile/" + uuid);
-                JSONObject root = Json.obj(profile);
-                JSONArray props = Json.optArr(root, "properties");
-                String skinUrl = null;
-                if (props != null) {
-                    for (int i = 0; i < props.length(); i++) {
-                        JSONObject p0 = props.optJSONObject(i);
-                        if (p0 == null || !"textures".equals(p0.optString("name"))) {
-                            continue;
+                String skinUrl = mojangSkinUrl(uuid);
+                if (skinUrl != null && !skinUrl.isEmpty()) {
+                    byte[] png = Http.getBytesFresh(skinUrl);
+                    if (png != null && png.length >= 100) {
+                        Files.createDirectories(lib, new FileAttribute[0]);
+                        byte[] old = Files.isRegularFile(target, new LinkOption[0])
+                                ? Files.readAllBytes(target) : null;
+                        if (old == null || !java.util.Arrays.equals(old, png)) {
+                            Path tmp = target.resolveSibling(fileName + ".tmp");
+                            Files.write(tmp, png, new OpenOption[0]);
+                            try {
+                                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING,
+                                        StandardCopyOption.ATOMIC_MOVE);
+                            } catch (Exception e) {
+                                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                            }
+                            changed = true;
+                        } else {
+                            // 图没变也把时间戳推到当下，避免每次进页面都重新下载
+                            try {
+                                Files.setLastModifiedTime(target,
+                                        java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()));
+                            } catch (Exception ignored) {
+                            }
                         }
-                        String val = p0.optString("value");
-                        if (val == null || val.isEmpty()) {
-                            break;
+                        if (!fileName.equals(acc.skinFile)) {
+                            acc.skinFile = fileName;
+                            changed = true;
                         }
-                        byte[] dec = Base64.getDecoder().decode(val);
-                        JSONObject tex = Json.obj(new String(dec, StandardCharsets.UTF_8));
-                        JSONObject skin = Json.optObj(Json.optObj(tex, "textures"), "SKIN");
-                        skinUrl = skin == null ? null : skin.optString("url");
-                        break;
+                        if (!"mojang".equals(acc.skinSource)) {
+                            acc.skinSource = "mojang";
+                            changed = true;
+                        }
                     }
                 }
-                if (skinUrl == null || skinUrl.isEmpty()) {
-                    return;
-                }
-                byte[] png = Http.getBytes(skinUrl);
-                if (png == null || png.length < 100) {
-                    return;
-                }
-                Files.createDirectories(lib, new FileAttribute[0]);
-                Files.write(target, png, new OpenOption[0]);
-                Platform.runLater(() -> {
-                    if (Files.isRegularFile(target, new LinkOption[0])) {
-                        this.refresh();
-                    }
-                });
             } catch (Exception ignored) {
                 // 网络失败 / 无皮肤 / 解析失败都静默，下次进入页面会再尝试
             }
+            final boolean finalChanged = changed;
+            Platform.runLater(() -> {
+                this.msSyncing = false;
+                if (finalChanged) {
+                    com.jwh.launcher.config.ConfigManager.save(this.app.config);
+                    this.refresh();
+                }
+            });
         });
         t.setDaemon(true);
         t.start();
+    }
+
+    /** Mojang 公开接口：按 UUID 查 profile，取出皮肤直链；无皮肤返回 null。 */
+    private static String mojangSkinUrl(String uuid) throws Exception {
+        String profile = Http.getText("https://sessionserver.mojang.com/session/minecraft/profile/" + uuid);
+        JSONObject root = Json.obj(profile);
+        JSONArray props = Json.optArr(root, "properties");
+        if (props == null) {
+            return null;
+        }
+        for (int i = 0; i < props.length(); i++) {
+            JSONObject p0 = props.optJSONObject(i);
+            if (p0 == null || !"textures".equals(p0.optString("name"))) {
+                continue;
+            }
+            String val = p0.optString("value");
+            if (val == null || val.isEmpty()) {
+                return null;
+            }
+            byte[] dec = Base64.getDecoder().decode(val);
+            JSONObject tex = Json.obj(new String(dec, StandardCharsets.UTF_8));
+            JSONObject skin = Json.optObj(Json.optObj(tex, "textures"), "SKIN");
+            return skin == null ? null : skin.optString("url");
+        }
+        return null;
     }
 
     /**
@@ -977,6 +1027,8 @@ public class SkinsView {
             Platform.runLater(() -> {
                 if (finalChanged) {
                     com.jwh.launcher.config.ConfigManager.save(this.app.config);
+                    // 站点换了皮肤：主页小人 / 账号卡一起刷新，不用重启启动器才看到
+                    this.app.refreshAll();
                 }
                 this.lsSyncing = false;
                 this.refresh();
@@ -1005,10 +1057,24 @@ public class SkinsView {
     }
 
     private String currentSkinHash(LauncherConfig.Account acc) {
-        if (acc == null || acc.uuid == null || acc.uuid.isBlank()) {
+        if (acc == null) {
             return null;
         }
-        Path cur = Path.of(this.app.config.minecraftDir, new String[0]).resolve("skins").resolve(acc.uuid.replace("-", "") + ".png");
+        Path skinsDir = Path.of(this.app.config.minecraftDir, new String[0]).resolve("skins");
+        // 以账号绑定的那张为准（皮肤站/正版同步、皮肤库手动选择都会写这个字段）
+        if (acc.skinFile != null && !acc.skinFile.isBlank()) {
+            Path p = skinsDir.resolve(acc.skinFile);
+            if (!Files.isRegularFile(p, new LinkOption[0])) {
+                p = skinsDir.resolve("library").resolve(acc.skinFile);
+            }
+            if (Files.isRegularFile(p, new LinkOption[0])) {
+                return SkinsView.sha1Hex(p);
+            }
+        }
+        if (acc.uuid == null || acc.uuid.isBlank()) {
+            return null;
+        }
+        Path cur = skinsDir.resolve(acc.uuid.replace("-", "") + ".png");
         return Files.isRegularFile(cur, new LinkOption[0]) ? SkinsView.sha1Hex(cur) : null;
     }
 

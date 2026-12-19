@@ -84,24 +84,53 @@ public class MicrosoftAuthenticator {
         return !hasOwnClientId();
     }
 
-    /** 读取 jar 所在目录旁的 microsoft-auth.json 中的 clientId（分发专用，不进源码仓库）；无效则保留已注入值。 */
+    /**
+     * 依次在这些位置找 microsoft-auth.json（分发专用，不进源码仓库）：
+     * jar 旁 → 安装根目录 → resources 目录 → 用户数据目录。
+     * 增量更新只会往 resources 里放资源层，老安装的 app 目录不一定有这个文件，
+     * 所以多找几处，避免正版登录退化成官方应用 ID（那样设备码流程直接用不了）。
+     */
     private static String distributionClientId() {
+        if (isValidClientId(bundleClientId)) {
+            return bundleClientId;
+        }
+        java.nio.file.Path jar = null;
         try {
             java.net.URI loc = com.jwh.launcher.config.LauncherConfig.class.getProtectionDomain()
                     .getCodeSource().getLocation().toURI();
-            java.nio.file.Path jar = java.nio.file.Path.of(loc);
-            if (!java.nio.file.Files.isRegularFile(jar)) return bundleClientId;
-            java.nio.file.Path json = jar.resolveSibling("microsoft-auth.json");
-            if (!java.nio.file.Files.isRegularFile(json)) return bundleClientId;
-            String clientId = new org.json.JSONObject(
-                    java.nio.file.Files.readString(json, java.nio.charset.StandardCharsets.UTF_8))
-                    .optString("clientId").trim();
-            if (isValidClientId(clientId)) {
-                bundleClientId = clientId;
-                return clientId;
+            jar = java.nio.file.Path.of(loc);
+        } catch (Exception ignored) {
+            // 拿不到自身位置就只试用户数据目录
+        }
+        java.util.List<java.nio.file.Path> candidates = new java.util.ArrayList<>();
+        if (jar != null) {
+            java.nio.file.Path dir = java.nio.file.Files.isDirectory(jar) ? jar : jar.getParent();
+            if (dir != null) {
+                candidates.add(dir.resolve("microsoft-auth.json"));
+                java.nio.file.Path root = dir.getParent();
+                if (root != null) {
+                    candidates.add(root.resolve("microsoft-auth.json"));
+                    candidates.add(root.resolve("resources").resolve("microsoft-auth.json"));
+                }
             }
-        } catch (Exception e) {
-            // 忽略读取异常，沿用已注入值
+        }
+        String appData = System.getenv("APPDATA");
+        if (appData != null && !appData.isBlank()) {
+            candidates.add(java.nio.file.Path.of(appData, "JWH-Launcher", "microsoft-auth.json"));
+        }
+        for (java.nio.file.Path json : candidates) {
+            try {
+                if (!java.nio.file.Files.isRegularFile(json)) continue;
+                String clientId = new org.json.JSONObject(
+                        java.nio.file.Files.readString(json, java.nio.charset.StandardCharsets.UTF_8))
+                        .optString("clientId").trim();
+                if (isValidClientId(clientId)) {
+                    bundleClientId = clientId;
+                    return clientId;
+                }
+            } catch (Exception ignored) {
+                // 单个位置读失败就试下一个
+            }
         }
         return bundleClientId;
     }
@@ -165,8 +194,9 @@ public class MicrosoftAuthenticator {
      */
     public static JSONObject requestDeviceCode() throws Exception {
         if (!hasOwnClientId()) {
-            throw new IllegalStateException("设备码登录支持内置登录应用与自建 Entra 应用。当前使用的是 Minecraft 官方应用 ID，"
-                    + "请使用默认内置登录应用后重试。");
+            throw new IllegalStateException("正版登录缺少应用标识：安装目录里没有 microsoft-auth.json，"
+                    + "启动器只能退回到 Minecraft 官方应用 ID（官方 ID 不支持设备码登录）。"
+                    + "请把 microsoft-auth.json 放到启动器 app 或 resources 目录后重试，或重新安装完整包。");
         }
         String lastErr = null;
         // 内置应用固定 consumers 租户；其它自建应用先 common 再回退 consumers

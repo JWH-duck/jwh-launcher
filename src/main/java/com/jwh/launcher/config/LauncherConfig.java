@@ -325,6 +325,12 @@ public class LauncherConfig {
         public Boolean skinSlim = null;
         /** 披风文件名（存于 <minecraftDir>/skins/ 下）；空 = 无披风 */
         public String capeFile = "";
+        /**
+         * 皮肤来源：""（旧数据，按老规则猜）/ "littleskin"（以皮肤站账号为准）/
+         * "mojang"（以正版账号为准）/ "local"（用户在皮肤库里手动选的本地图）。
+         * 主页小人与账号卡据此决定「谁说了算」，避免站点换了皮肤还被旧的生效副本盖住。
+         */
+        public String skinSource = "";
         /** LittleSkin 的 Yggdrasil 服务器地址（默认官方站点，换皮肤站时改这里） */
         public String lsApiRoot = "https://littleskin.cn/api/yggdrasil";
 
@@ -390,6 +396,7 @@ public class LauncherConfig {
             o.put("skinFile", skinFile);
             if (skinSlim != null) o.put("skinSlim", skinSlim.booleanValue());
             o.put("capeFile", capeFile);
+            o.put("skinSource", skinSource);
             o.put("lsApiRoot", lsApiRoot);
             return o;
         }
@@ -407,6 +414,7 @@ public class LauncherConfig {
             a.skinFile = o.optString("skinFile", "");
             a.skinSlim = o.has("skinSlim") ? Boolean.valueOf(o.optBoolean("skinSlim")) : null;
             a.capeFile = o.optString("capeFile", "");
+            a.skinSource = o.optString("skinSource", "");
             a.lsApiRoot = o.optString("lsApiRoot", "https://littleskin.cn/api/yggdrasil");
             return a;
         }

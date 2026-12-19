@@ -2164,6 +2164,11 @@ public class HomeView {
      * 每次发版在这里加一条，卡片自动取当前版本；查不到就显示最新一条，不再定格旧内容。
      */
     private static final String[][] GUIDE_CHANGELOG = {
+            {"1.2.2",
+                    "在皮肤站换了皮肤，启动器会自动跟着换（不再显示旧皮肤）",
+                    "主页小人改成以账号当前皮肤为准，旧的缓存副本不再盖住新皮肤",
+                    "正版皮肤也会重新核对官方，站点撤掉皮肤时本地同步清掉",
+                    "修复正版登录报「当前使用的是 Minecraft 官方应用 ID」：更新后自动找回登录应用标识"},
             {"1.2.1",
                     "启动前先逐个校验 Mod 文件，读不出来的当场点名",
                     "Mod 文件读取失败不再误报成「Java 版本不对」",
@@ -2447,20 +2452,22 @@ public class HomeView {
         Path dir = Path.of(this.app.config.minecraftDir).resolve("skins");
         Path lib = dir.resolve("library");
 
-        // ① 皮肤库「使用这张」写出的当前皮肤
+        // ① 账号绑定的皮肤（皮肤站同步 / 正版同步 / 皮肤库手动选择都会写到这个字段）
         Path found = null;
-        if (acc != null && acc.uuid != null && !acc.uuid.isBlank()) {
-            Path p = dir.resolve(acc.uuid.replace("-", "") + ".png");
-            if (Files.isRegularFile(p)) found = p;
-        }
-        // ② 账号绑定的皮肤文件（本地导入 / 皮肤站同步都可能落在这儿）
-        if (found == null && acc != null && acc.skinFile != null && !acc.skinFile.isBlank()) {
+        boolean siteSkin = acc != null && "littleskin".equals(acc.skinSource);
+        if (acc != null && acc.skinFile != null && !acc.skinFile.isBlank()) {
             Path p = dir.resolve(acc.skinFile);
             if (!Files.isRegularFile(p)) p = lib.resolve(acc.skinFile);
             if (Files.isRegularFile(p)) found = p;
         }
+        // ② 旧数据没有来源标记时，才回退到「生效副本」
+        //    皮肤站账号以站点为准：站点撤了皮肤就显示默认皮肤，不能拿旧副本顶替
+        if (found == null && !siteSkin && acc != null && acc.uuid != null && !acc.uuid.isBlank()) {
+            Path p = dir.resolve(acc.uuid.replace("-", "") + ".png");
+            if (Files.isRegularFile(p)) found = p;
+        }
         // ③ 皮肤库里任意一张，避免账号还没绑定皮肤时小人空白
-        if (found == null) found = firstLibrarySkin(lib);
+        if (found == null && !siteSkin) found = firstLibrarySkin(lib);
 
         // ④ 都没有就用内置 Steve 兜底：主页小人任何时候都不应该消失
         if (found == null || !this.homeSkin.setSkin(found)) {

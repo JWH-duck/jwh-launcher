@@ -363,15 +363,33 @@ public final class Http {
 
     /** GET 字节数组（下载皮肤图等小资源；带 UA / 超时，失败自动重试 3 次）。 */
     public static byte[] getBytes(String url) throws IOException, InterruptedException {
+        return getBytes(url, null);
+    }
+
+    /**
+     * GET 字节数组，并要求中间层不要回缓存。皮肤站换了皮肤后 CDN 仍可能回旧图，
+     * 这里显式带 no-cache 头，保证拿到的是站点当前那张。
+     */
+    public static byte[] getBytesFresh(String url) throws IOException, InterruptedException {
+        Map<String, String> h = new java.util.LinkedHashMap<>();
+        h.put("Cache-Control", "no-cache");
+        h.put("Pragma", "no-cache");
+        return getBytes(url, h);
+    }
+
+    private static byte[] getBytes(String url, Map<String, String> headers)
+            throws IOException, InterruptedException {
         IOException last = null;
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
-                HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
                         .timeout(Duration.ofSeconds(40))
                         .header("User-Agent", UA)
-                        .GET()
-                        .build();
-                HttpResponse<byte[]> resp = CLIENT.send(req, HttpResponse.BodyHandlers.ofByteArray());
+                        .GET();
+                if (headers != null) {
+                    headers.forEach(b::header);
+                }
+                HttpResponse<byte[]> resp = CLIENT.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
                 if (resp.statusCode() >= 400) {
                     throw new IOException("HTTP " + resp.statusCode() + " @ " + url);
                 }

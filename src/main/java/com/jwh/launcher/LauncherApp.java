@@ -674,6 +674,9 @@ public class LauncherApp extends Application {
                 try {
                     if (com.jwh.launcher.auth.LittleSkinSync.prefetch(config)) {
                         ConfigManager.save(config);
+                        // 站点换肤/撤肤发生在启动加载阶段时，主页小人和账号卡要跟着换，
+                        // 否则本次运行会一直挂着开机那一刻读到的旧图
+                        javafx.application.Platform.runLater(this::refreshAll);
                     }
                 } catch (Throwable t) {
                     System.err.println("[boot] LittleSkin 同步失败: " + t);

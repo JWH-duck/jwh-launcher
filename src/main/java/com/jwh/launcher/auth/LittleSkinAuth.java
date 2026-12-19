@@ -141,9 +141,23 @@ public final class LittleSkinAuth {
      * 站点未设置皮肤/披风时对应 URL 为空。
      */
     public static Textures fetchTextures(String apiRoot, String profileId) throws Exception {
+        return fetchTextures(apiRoot, profileId, false);
+    }
+
+    /**
+     * 同 {@link #fetchTextures}，但带时间戳参数，绕开中间层缓存。
+     * 皮肤站换完皮肤后 CDN 可能还回旧的 textures，这一路保证拿到站点当前的。
+     */
+    public static Textures fetchTexturesFresh(String apiRoot, String profileId) throws Exception {
+        return fetchTextures(apiRoot, profileId, true);
+    }
+
+    private static Textures fetchTextures(String apiRoot, String profileId, boolean fresh) throws Exception {
         String uuid = profileId == null ? "" : profileId.replace("-", "");
         if (uuid.isBlank()) throw new IllegalArgumentException("缺少角色 UUID");
-        String text = Http.getText(apiRoot + "/sessionserver/session/minecraft/profile/" + uuid);
+        String url = apiRoot + "/sessionserver/session/minecraft/profile/" + uuid + "?unsigned=false";
+        if (fresh) url += "&t=" + System.currentTimeMillis();
+        String text = Http.getText(url);
         JSONObject root = Json.obj(text);
         Textures t = new Textures();
         JSONArray props = Json.optArr(root, "properties");

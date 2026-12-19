@@ -100,6 +100,17 @@ foreach ($def in $layerDefs) {
     } else {
         Copy-Item -LiteralPath (Join-Path $resSrc $def.file) -Destination (Join-Path $ls $def.file) -Force
     }
+    if ($def.name -eq "agent") {
+        # 正版登录的 Entra 应用标识：外置在 .secret 里，不进源码仓库；
+        # 放进 agent 层后，增量更新会把它落到安装目录的 resources 下，
+        # 老安装（app 里没有 microsoft-auth.json）升级后正版登录也能恢复。
+        $secretAuth = Join-Path $projDir ".secret\microsoft-auth.json"
+        if (Test-Path -LiteralPath $secretAuth) {
+            Copy-Item -LiteralPath $secretAuth -Destination (Join-Path $ls "microsoft-auth.json") -Force
+        } else {
+            Write-Output "WARN 缺少 .secret\microsoft-auth.json，更新包不会带正版登录标识"
+        }
+    }
     $lz = Join-Path $OutDir ("JWH-Launcher-$ver-$($def.name).zip")
     if (Test-Path -LiteralPath $lz) { Remove-Item -LiteralPath $lz -Force }
     [IO.Compression.ZipFile]::CreateFromDirectory($ls, $lz, [IO.Compression.CompressionLevel]::Optimal, $false)

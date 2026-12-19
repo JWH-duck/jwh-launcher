@@ -523,13 +523,14 @@ public class MoreView {
         if (account == null) return null;
         Path dir = cfg.minecraftPath().resolve("skins");
         Path found = null;
-        if (account.uuid != null && !account.uuid.isBlank()) {
-            Path p = dir.resolve(account.uuid.replace("-", "") + ".png");
-            if (Files.isRegularFile(p)) found = p;
-        }
-        if (found == null && account.skinFile != null && !account.skinFile.isBlank()) {
+        boolean siteSkin = "littleskin".equals(account.skinSource);
+        if (account.skinFile != null && !account.skinFile.isBlank()) {
             Path p = dir.resolve(account.skinFile);
             if (!Files.isRegularFile(p)) p = dir.resolve("library").resolve(account.skinFile);
+            if (Files.isRegularFile(p)) found = p;
+        }
+        if (found == null && !siteSkin && account.uuid != null && !account.uuid.isBlank()) {
+            Path p = dir.resolve(account.uuid.replace("-", "") + ".png");
             if (Files.isRegularFile(p)) found = p;
         }
         return found == null ? null : SkinsView.sha1Hex(found);

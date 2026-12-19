@@ -202,6 +202,7 @@ public class LittleSkinLoginDialog {
                 acc.skinFile = skinFile;
                 acc.capeFile = capeFile;
                 acc.skinSlim = slim;
+                acc.skinSource = "littleskin";
 
                 String finalUser = user;
                 final String skinInfo = skinFile.isBlank() ? "（该角色未设置皮肤）" : "（皮肤已同步）";

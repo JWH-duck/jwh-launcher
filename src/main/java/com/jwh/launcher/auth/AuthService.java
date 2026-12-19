@@ -88,6 +88,8 @@ public class AuthService {
         acc.skinFile = skinFile;
         acc.capeFile = capeFile;
         acc.skinSlim = slim;
+        // 皮肤以皮肤站为准（站点换肤后本地会跟着更新，主页小人不会被旧副本盖住）
+        acc.skinSource = "littleskin";
 
         // 复用已有的同名 LittleSkin 账号，避免重复添加
         LauncherConfig.Account existing = null;
@@ -106,6 +108,7 @@ public class AuthService {
             existing.skinFile = skinFile;
             existing.capeFile = capeFile;
             existing.skinSlim = slim;
+            existing.skinSource = "littleskin";
             config.selectedAccount = config.accounts.indexOf(existing);
         } else {
             config.accounts.add(acc);
