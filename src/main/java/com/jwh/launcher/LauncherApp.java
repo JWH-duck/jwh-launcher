@@ -110,13 +110,23 @@ public class LauncherApp extends Application {
         if (manual != null && !manual.isAuto() && manual.javaExe() != null) {
             return new JavaChoice(manual.javaExe(), need, javaMajorOf(manual), false);
         }
-        // 2) 配置指定：满足需求才用
+        // 2) 配置指定：正好满足就照用；配高了但装了同版本运行时，优先换同版本
         String cfg = config.javaPath;
         if (cfg != null && !cfg.isBlank()) {
             Path p = Path.of(cfg);
             if (Files.exists(p)) {
                 int m = majorOfPath(p);
-                if (m >= need) return new JavaChoice(p, need, m, false);
+                if (m == need) return new JavaChoice(p, need, m, false);
+                if (m > need) {
+                    // 例如设置里选着 Java 25、这个包要 21：只要机器上已有 21，就直接自动用 21，
+                    // 不能拿「Java 版本过高」去让玩家再下载一遍。
+                    if (javaRuntimes == null) refreshJavaRuntimes();
+                    JavaFinder.JavaRuntime same = javaByMajor(javaRuntimes, need);
+                    if (same != null) return new JavaChoice(same.javaExe(), need, need, true);
+                    JavaFinder.JavaRuntime managedHit = managedJavaFor(need);
+                    if (managedHit != null) return new JavaChoice(managedHit.javaExe(), need, managedHit.major(), true);
+                    return new JavaChoice(p, need, m, false);
+                }
                 // 低于需求 → 继续自动匹配
             }
         }
@@ -133,12 +143,95 @@ public class LauncherApp extends Application {
             for (var r : javaRuntimes) {
                 if (r.major() >= need && (best == null || r.major() < best.major())) best = r;
             }
-            if (best != null) return new JavaChoice(best.javaExe(), need, best.major(), true);
-            // 全部低于需求：用最高版本，标记不满足（UI 引导下载）
+            if (best != null) {
+                // 有同主版本的 Java 时优先用同版本：21 的包不能因为还装了 25 就被判「版本过高」，
+                // 再提示玩家去下一个 21（那份很可能早就装好了，只是没被选中）。
+                if (best.major() > need) {
+                    JavaFinder.JavaRuntime same = javaByMajor(javaRuntimes, need);
+                    if (same != null) best = same;
+                }
+                return new JavaChoice(best.javaExe(), need, best.major(), true);
+            }
+            // 全部低于需求：先用启动器自管目录里那个「正是所需主版本」的运行时
+            //（扫描被超时/杀毒拖慢时列表可能是旧的），实在没有才走 UI 下载引导。
+            JavaFinder.JavaRuntime managedHit = managedJavaFor(need);
+            if (managedHit != null) return new JavaChoice(managedHit.javaExe(), need, managedHit.major(), true);
+            // 用最高版本，标记不满足（UI 引导下载）
             JavaFinder.JavaRuntime top = javaRuntimes.get(0);
             return new JavaChoice(top.javaExe(), need, top.major(), false);
         }
+        JavaFinder.JavaRuntime managedOnly = managedJavaFor(need);
+        if (managedOnly != null) return new JavaChoice(managedOnly.javaExe(), need, managedOnly.major(), true);
         return new JavaChoice(null, need, -1, false);
+    }
+
+    /** 列表里主版本正好等于 major 的那一项（没有返回 null）。 */
+    private JavaFinder.JavaRuntime javaByMajor(List<JavaFinder.JavaRuntime> list, int major) {
+        if (list == null) return null;
+        for (JavaFinder.JavaRuntime r : list) {
+            if (r != null && javaMajorOf(r) == major) return r;
+        }
+        return null;
+    }
+
+    /**
+     * 在启动器自管的 runtime 目录里找满足需求的那个 Java（不依赖扫描列表）。
+     *
+     * <p>玩家点「下载 Java」装好的运行时一直躺在 {@code runtime/jre-<major>}，但扫描可能因为
+     * 杀毒软件拦 java.exe、或列表缓存过期而看不到它；只看列表就会出现「明明装过、又被提示再下」。</p>
+     */
+    private JavaFinder.JavaRuntime managedJavaFor(int need) {
+        int[] tried = {need, 21, 17, 25};
+        for (int m : tried) {
+            if (m <= 0) continue;
+            try {
+                Path home = com.jwh.launcher.game.JavaDownload.installDirOf(m);
+                Path exe = home.resolve("bin").resolve(com.jwh.launcher.util.OSUtil.isWindows() ? "java.exe" : "java");
+                if (!Files.isRegularFile(exe)) continue;
+                String ver = JavaFinder.readVersion(exe);
+                int major = JavaFinder.parseMajor(ver);
+                if (major < need) continue;
+                JavaFinder.JavaRuntime rt = new JavaFinder.JavaRuntime(exe, major, ver);
+                rememberRuntime(rt);
+                return rt;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    /** 把一个确认可用的运行时装进列表与「已识别路径」，让设置页/下次启动都能看到。 */
+    private void rememberRuntime(JavaFinder.JavaRuntime rt) {
+        if (rt == null || rt.javaExe() == null || config == null) return;
+        String p = rt.javaExe().toString();
+        List<JavaFinder.JavaRuntime> list = javaRuntimes == null ? new ArrayList<>() : new ArrayList<>(javaRuntimes);
+        boolean has = false;
+        for (JavaFinder.JavaRuntime r : list) {
+            if (r != null && r.javaExe() != null && r.javaExe().toString().equalsIgnoreCase(p)) {
+                has = true;
+                break;
+            }
+        }
+        if (!has) list.add(rt);
+        list.sort(java.util.Comparator.comparingInt((JavaFinder.JavaRuntime r) -> r.major()).reversed());
+        javaRuntimes = list;
+        boolean changed = false;
+        if (config.javaKnownPaths == null) config.javaKnownPaths = new ArrayList<>();
+        boolean known = false;
+        for (String s : config.javaKnownPaths) {
+            if (s != null && s.trim().equalsIgnoreCase(p)) {
+                known = true;
+                break;
+            }
+        }
+        if (!known) {
+            config.javaKnownPaths.add(0, p);
+            if (config.javaKnownPaths.size() > 24) {
+                config.javaKnownPaths = new ArrayList<>(config.javaKnownPaths.subList(0, 24));
+            }
+            changed = true;
+        }
+        if (changed) ConfigManager.save(config);
     }
 
     private boolean hasJavaAtLeast(List<JavaFinder.JavaRuntime> list, int need) {
@@ -251,6 +344,42 @@ public class LauncherApp extends Application {
                     progress.close();
                     Ui.error("Java 安装失败", e);
                 });
+    }
+
+    /**
+     * 从启动器的 Java 列表里移除一项（只改配置，不动磁盘文件）。
+     *
+     * <p>玩家自己装 / 系统自带的 Java 用这个：启动器没有权限也不该去删别人的安装目录。
+     * 若移除的正是当前选中的 Java，选择回到「自动选择」，下次启动按游戏版本重新匹配。</p>
+     */
+    public void forgetJava(Path javaExe) {
+        if (javaExe == null) return;
+        String p = javaExe.toString();
+        if (javaRuntimes != null) {
+            javaRuntimes.removeIf(r -> r == null || r.javaExe() == null || r.javaExe().toString().equalsIgnoreCase(p));
+        }
+        if (config.javaKnownPaths != null) {
+            config.javaKnownPaths.removeIf(s -> s == null || s.trim().equalsIgnoreCase(p));
+        }
+        if (config.javaPath != null && config.javaPath.trim().equalsIgnoreCase(p)) {
+            config.javaPath = "";
+        }
+        if (selectedJavaPath != null && selectedJavaPath.trim().equalsIgnoreCase(p)) {
+            selectedJavaPath = "";
+        }
+        ConfigManager.save(config);
+        if (settingsView != null) settingsView.applyJavaList();
+    }
+
+    /**
+     * 删除启动器自己下载的 Java（整目录），并从列表里移除。
+     *
+     * <p>只对 {@code runtime/jre-*} 生效；系统或玩家自装的 Java 返回 false，不会删任何文件。</p>
+     */
+    public boolean deleteManagedJava(Path javaExe) {
+        boolean removed = com.jwh.launcher.game.JavaDownload.removeManaged(javaExe);
+        if (removed) forgetJava(javaExe);
+        return removed;
     }
 
     /** 打开外部网页（如 Java 下载引导、维基页面）。 */

@@ -54,6 +54,43 @@ public class JavaFinder {
         return new ArrayList<>(REMEMBERED);
     }
 
+    /** 启动器自管的运行时目录里的 java 可执行文件（jre-17 / jre-21 / jre-25 …）。 */
+    private static List<Path> managedRuntimeExes() {
+        List<Path> out = new ArrayList<>();
+        try {
+            Path root = JavaDownload.runtimeRoot();
+            if (!Files.isDirectory(root)) return out;
+            try (Stream<Path> s = Files.list(root)) {
+                s.filter(Files::isDirectory)
+                        .filter(d -> !d.getFileName().toString().startsWith("."))
+                        .forEach(d -> {
+                            Path exe = d.resolve("bin").resolve(javaExeName());
+                            if (Files.isRegularFile(exe)) out.add(exe);
+                        });
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** 读 &lt;java home&gt;/release 里的 JAVA_VERSION，读不到返回 null（不启动 java 进程）。 */
+    public static String readReleaseVersion(Path javaExe) {
+        try {
+            Path bin = javaExe.getParent();
+            Path home = bin == null ? null : bin.getParent();
+            if (home == null) return null;
+            Path rel = home.resolve("release");
+            if (!Files.isRegularFile(rel)) return null;
+            for (String line : Files.readAllLines(rel, java.nio.charset.StandardCharsets.UTF_8)) {
+                if (!line.startsWith("JAVA_VERSION=")) continue;
+                String v = line.substring("JAVA_VERSION=".length()).trim().replace("\"", "").trim();
+                return v.isEmpty() ? null : v;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
     /** 扫描系统，返回按版本降序的 Java 列表。 */
     public static List<JavaRuntime> find() {
         List<Path> candidates = new ArrayList<>();
@@ -83,6 +120,11 @@ public class JavaFinder {
             } catch (IOException ignored) {
             }
         }
+
+        // 启动器自己下载的运行时（%APPDATA%\JWH-Launcher\runtime\jre-*）：目录在就必须被发现。
+        // 不能只靠配置里记过的路径 —— 换机器、配置被重置、或第一次下载后没及时写盘时，
+        // 扫描结果里没有它，启动前就会提示「没检测到 Java」并引导玩家再下载一遍。
+        for (Path p : managedRuntimeExes()) candidates.add(p);
 
         // 曾经识别成功过的路径：环境变量被新装的 Java 改掉之后，已装的旧版本仍然要能找到
         for (String s : REMEMBERED) {
@@ -291,6 +333,11 @@ public class JavaFinder {
      * 现在等 30 秒，并且超时后再试一次（第二次没有扫描开销，基本秒回）。</p>
      */
     public static String readVersion(Path javaExe) {
+        // 先读 JDK/JRE 自带的 release 文件（JAVA_VERSION="21.0.13"）：毫秒级、不起进程。
+        // 起进程读版本在杀毒软件扫首启的机器上单个就要几十秒，一次全盘扫描能把启动前的
+        // 解析拖到几分钟，玩家看到的就是「明明装了却检测不到，又被提示去下载」。
+        String rel = readReleaseVersion(javaExe);
+        if (rel != null) return rel;
         for (int attempt = 0; attempt < 2; attempt++) {
             String v = readVersionOnce(javaExe);
             if (v != null) return v;

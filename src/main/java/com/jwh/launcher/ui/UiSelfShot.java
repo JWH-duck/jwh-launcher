@@ -735,6 +735,11 @@ public final class UiSelfShot {
             System.err.println("[uishot] 切换标签失败 idx=" + idx + ": " + t);
         }
         after(700, () -> {
+            double wantV = -1;
+            try {
+                wantV = Double.parseDouble(System.getProperty("jwh.uishot.vvalue", "-1"));
+            } catch (Exception ignored) {
+            }
             try {
                 Object scrollObj = sv.getClass().getMethod("contentScroll").invoke(sv);
                 if (scrollObj instanceof ScrollPane sp) {
@@ -743,17 +748,20 @@ public final class UiSelfShot {
                     String vbar = sp.getVbarPolicy().toString();
                     System.out.printf(Locale.ROOT, "[uishot] tab=%d contentH=%.1f viewportH=%.1f vbar=%s scrollable=%s%n",
                             idx, contentH, viewH, vbar, contentH > viewH + 1);
+                    if (wantV >= 0) sp.setVvalue(Math.min(1, wantV));
                 }
             } catch (Throwable t) {
                 System.err.println("[uishot] 读取滚动诊断失败: " + t);
             }
-            snap(stage, new File(out, String.format(Locale.ROOT, "%d-settings-%d.png", 10 + idx, idx)));
-            if (idx < 3) {
-                shotTab(app, stage, out, idx + 1);
-            } else {
-                System.out.println("[uishot] done -> " + out.getAbsolutePath());
-                after(400, Platform::exit);
-            }
+            after(wantV >= 0 ? 500 : 0, () -> {
+                snap(stage, new File(out, String.format(Locale.ROOT, "%d-settings-%d.png", 10 + idx, idx)));
+                if (idx < 3) {
+                    shotTab(app, stage, out, idx + 1);
+                } else {
+                    System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                    after(400, Platform::exit);
+                }
+            });
         });
     }
 

@@ -166,6 +166,61 @@ public final class JavaDownload {
         }
     }
 
+    /** 这个 java(.exe) 是不是启动器自己下载安装的（位于 runtime/jre-* 里）。 */
+    public static boolean isManaged(Path javaExe) {
+        return managedHome(javaExe) != null;
+    }
+
+    /**
+     * 启动器自管运行时的根目录（{@code runtime/jre-21}）；不是自管的返回 null。
+     *
+     * <p>只认 {@code runtime} 下恰好一层、并且带 bin/java 的目录，避免把玩家自己装的
+     * JDK（Program Files / 其它盘）误判成可删目录。</p>
+     */
+    public static Path managedHome(Path javaExe) {
+        try {
+            if (javaExe == null) return null;
+            Path exe = javaExe.toAbsolutePath().normalize();
+            Path bin = exe.getParent();
+            Path home = bin == null ? null : bin.getParent();
+            if (home == null || bin.getFileName() == null || home.getFileName() == null) return null;
+            if (!"bin".equalsIgnoreCase(bin.getFileName().toString())) return null;
+            Path root = runtimeRoot().toAbsolutePath().normalize();
+            if (!home.startsWith(root) || home.equals(root)) return null;
+            if (root.relativize(home).getNameCount() != 1) return null;
+            return home;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 目录占用体积（字节，尽力而为）。 */
+    public static long sizeOf(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) return 0;
+        try (Stream<Path> s = Files.walk(dir)) {
+            return s.filter(Files::isRegularFile).mapToLong(p -> {
+                try {
+                    return Files.size(p);
+                } catch (Exception e) {
+                    return 0L;
+                }
+            }).sum();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * 删掉启动器自管的某个 Java（整目录）。只对 {@link #managedHome(Path)} 认定的目录生效，
+     * 系统 / 玩家自装的 Java 一律不动，调用方应改走「仅从列表移除」。
+     */
+    public static boolean removeManaged(Path javaExe) {
+        Path home = managedHome(javaExe);
+        if (home == null) return false;
+        deleteTree(home);
+        return !Files.exists(home);
+    }
+
     /** 递归删除目录（不跟随符号链接）；不存在直接返回。 */
     private static void deleteTree(Path dir) {
         if (dir == null || !Files.exists(dir)) return;

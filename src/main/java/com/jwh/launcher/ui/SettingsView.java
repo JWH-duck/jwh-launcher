@@ -616,7 +616,13 @@ public class SettingsView {
                 javaBox.getSelectionModel().select(0);
             }
         });
-        HBox rowJava = new HBox(10, javaBox, dlJava, rescanJava, pickJava);
+        // 删除：按当前下拉里选中的那一项来删（启动器自管的连文件删掉；系统/自装的只从列表移除）
+        Button delJava = ghostBtn("删除");
+        delJava.setStyle("-fx-background-color:" + Ui.PANEL + "; -fx-text-fill:#e5534b;"
+                + "-fx-background-radius:10; -fx-border-color:rgba(229,83,75,0.55); -fx-border-radius:10;"
+                + "-fx-padding:8 14; -fx-cursor:hand;");
+        delJava.setOnAction(e -> deleteSelectedJava());
+        HBox rowJava = new HBox(10, javaBox, dlJava, rescanJava, pickJava, delJava);
         rowJava.setAlignment(Pos.CENTER_LEFT);
         v.getChildren().add(rowJava);
 
@@ -949,6 +955,46 @@ public class SettingsView {
                 loading = false;
             }
         }, e -> Ui.error("搜索 Java 失败", e));
+    }
+
+    /**
+     * 删除下拉里选中的那个 Java 版本。
+     *
+     * <p>启动器自己下载的（{@code runtime/jre-*}）连目录一起删，腾出空间；
+     * 系统 / 玩家自己装的只从启动器列表移除，绝不碰对方安装目录。</p>
+     */
+    private void deleteSelectedJava() {
+        JavaFinder.JavaRuntime sel = javaBox.getSelectionModel().getSelectedItem();
+        if (sel == null || sel.isAuto() || sel.javaExe() == null) {
+            Ui.info("删除 Java", "请先在下拉框里选中要删除的 Java 版本，再点「删除」。\n"
+                    + "「自动选择（按游戏版本自动匹配）」不是一份具体安装，删不了。");
+            return;
+        }
+        Path exe = sel.javaExe();
+        int major = sel.major();
+        Path home = com.jwh.launcher.game.JavaDownload.managedHome(exe);
+        if (home != null) {
+            long mb = com.jwh.launcher.game.JavaDownload.sizeOf(home) / 1024 / 1024;
+            boolean go = Ui.confirm("删除 Java " + major,
+                    "将删除启动器自己下载的 Java " + major + "（约 " + mb + " MB）：\n" + home
+                            + "\n\n系统里安装的其它 Java 不受影响；以后某个版本需要它时，"
+                            + "再点「下载 Java」就能重新装回来。\n\n是否继续？");
+            if (!go) return;
+            if (app.deleteManagedJava(exe)) {
+                Ui.info("已删除", "Java " + major + " 已删除，列表已刷新。");
+            } else {
+                Ui.error("删除失败", "目录没能删掉（可能正被游戏或其它程序占用）：\n" + home
+                        + "\n\n关掉占用它的程序后再试一次。");
+            }
+        } else {
+            boolean go = Ui.confirm("从列表移除 Java " + major,
+                    "这个 Java 是系统自带或你自己安装的：\n" + exe
+                            + "\n\n启动器不会删除它的文件，只会把它从列表里移除"
+                            + "（之后仍可用「自动搜索…」重新找回来）。\n\n是否继续？");
+            if (!go) return;
+            app.forgetJava(exe);
+            Ui.info("已移除", "Java " + major + " 已从列表移除，文件没有改动。");
+        }
     }
 
     /**

@@ -2164,6 +2164,11 @@ public class HomeView {
      * 每次发版在这里加一条，卡片自动取当前版本；查不到就显示最新一条，不再定格旧内容。
      */
     private static final String[][] GUIDE_CHANGELOG = {
+            {"1.1.13",
+                    "自动 Java 版本修好：1.21.1 整合包会自己换成 Java 21，不再让你重复下载",
+                    "Java 探测提速：直接读运行时自带的版本文件，已装的 Java 不会因扫描超时被漏掉",
+                    "设置里选着 Java 25 也不再被「版本过高」拦下，有同版本就自动用",
+                    "设置页 Java 运行环境新增「删除」：选哪个删哪个，系统 Java 只移出列表不动文件"},
             {"1.1.12",
                     "在皮肤站换了皮肤，启动器会自动跟着换（不再显示旧皮肤）",
                     "主页小人改成以账号当前皮肤为准，旧的缓存副本不再盖住新皮肤",
@@ -2770,10 +2775,9 @@ public class HomeView {
             }
         }
         // 版本过高：新版本 MC 在远高于推荐的 Java 上可能出现兼容问题（典型：语言列表加载失败、调不了语言）。
-        // 但 1.17~1.20 这一档用 Java 21 是普遍正常的，不能拿「推荐 17、你用了 21」去拦人 ——
-        // 这就是玩家反馈的「装好 Java 21 能进游戏了，启动器又提示要用 17」。
+        // 但 1.17~1.21 这一档用 Java 21 / 25 是普遍正常的，不能拿「推荐 21、你用了 25」去拦人 ——
+        // 这正是玩家反馈的「明明已经装好了，又提示要再下一个 Java」。只在差得离谱时才提醒。
         boolean javaTooHigh = (jc.needMajor() < 17 && jc.actualMajor() >= 17)
-                || (jc.needMajor() >= 21 && jc.actualMajor() - jc.needMajor() >= 2)
                 || (jc.actualMajor() - jc.needMajor() >= 8);
         if (javaTooHigh) {
             boolean go = Ui.confirm("Java 版本过高",

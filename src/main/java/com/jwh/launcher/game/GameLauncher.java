@@ -145,8 +145,17 @@ public class GameLauncher {
                 break;
             }
         }
-        // json 里没写 javaVersion（老版本、或被裁剪过的镜像 json）：直接读这个实例真正要跑的
-        // 主程序 class 文件版本 —— 65 → Java 21、61 → Java 17、52 → Java 8，是最硬的证据。
+        // json 里没写 javaVersion、继承链也在中途断了（例如加载器目录的 json 没有、原版目录被合并掉）：
+        // 先从 id 本身认 MC 版本。neoforge-21.1.252 这类型号是「MC 1.21.1 + NeoForge 21.1.252」，
+        // fabric-loader-0.16.10-1.21.1 / room-1.21.1-… 则直接带 1.21.1。
+        // 少了这一步，1.21.1 的加载器目录会一路掉到 17 的兜底值，启动时就不会自动换到 Java 21。
+        String idMc = mcVersionFromId(versionId);
+        if (idMc != null) {
+            int m = JavaFinder.recommendJavaMajor(idMc);
+            if (m > 0) return m;
+        }
+        // 再读这个实例真正要跑的主程序 class 文件版本
+        // —— 65 → Java 21、61 → Java 17、52 → Java 8，是最硬的证据。
         int byClass = javaMajorFromGameJar(versionId);
         if (byClass > 0) return byClass;
         // 最后才看版本号，而且只认「1.x」这种真的像 MC 版本的 id。
@@ -158,6 +167,27 @@ public class GameLauncher {
             if (m > 0) return m;
         }
         return 17;
+    }
+
+    /**
+     * 从版本 / 实例 id 里认出基础 MC 版本（只有 json 链读不到时才用），认不出返回 null。
+     *
+     * <p>{@code neoforge-21.1.252} 是「MC 1.21.1 + NeoForge 21.1.252」，{@code fabric-loader-0.16.10-1.21.1}、
+     * {@code room-1.21.1-fabric-0.16.10-ab12cd} 里直接带 1.21.1，都能还原出来。</p>
+     */
+    static String mcVersionFromId(String id) {
+        if (id == null || id.isBlank()) return null;
+        java.util.regex.Matcher nf = java.util.regex.Pattern
+                .compile("(?:^|[-_])neoforge-(\\d{1,2})\\.(\\d{1,2})\\.", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(id);
+        if (nf.find()) return "1." + nf.group(1) + "." + nf.group(2);
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?<![0-9])1\\.(\\d{1,2})(?:\\.(\\d{1,2}))?(?![0-9])")
+                .matcher(id);
+        if (m.find()) {
+            return m.group(2) == null ? "1." + m.group(1) : "1." + m.group(1) + "." + m.group(2);
+        }
+        return null;
     }
 
     /** 沿继承链找到真正的基础 MC 版本号（1.21.1 / 1.20.1）；找不到返回 null。 */
