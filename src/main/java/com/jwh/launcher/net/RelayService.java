@@ -29,8 +29,8 @@ import java.util.function.Consumer;
  * 完整码 {@code U/XXXX-XXXX-YYYY-ZZZZ} 的前两段拼成 EasyTier 网络名后缀，后两段作为网络密钥，
  * 双方各自从同一个完整码派生出同一张虚拟网，不需要额外传输网络参数。</p>
  *
- * <p>虚拟网固定使用 {@code 10.144.144.1}（房主）与 {@code 10.144.144.2}（房客）：房主的 Minecraft
- * 局域网端口监听在 {@code 0.0.0.0}，房客直接用 {@code 10.144.144.1:端口} 连进来。</p>
+ * <p>虚拟网使用 {@code 10.144.144.1}（房主）与 {@code 10.144.144.3–254}（房客，每台机器一个固定值）：
+ * 房主的 Minecraft 局域网端口监听在 {@code 0.0.0.0}，房客直接用 {@code 10.144.144.1:端口} 连进来。</p>
  */
 public final class RelayService {
 
@@ -41,7 +41,12 @@ public final class RelayService {
 
     /** 房主虚拟 IP。 */
     public static final String HOST_IP = "10.144.144.1";
-    /** 房客虚拟 IP。 */
+    /**
+     * 房客虚拟 IP 的历史固定值。
+     *
+     * <p>只用于兼容旧日志/旧安装，实际分配看 {@link #guestIp()}：所有房客都写死同一个地址时，
+     * 一间房里第二个房客进来就会和第一个抢同一个虚拟 IP。</p>
+     */
     public static final String GUEST_IP = "10.144.144.2";
 
     /** 网络名前缀。陶瓦用 scaffolding-mc-，这里用独立前缀，避免和陶瓦的网撞上。 */
@@ -202,6 +207,41 @@ public final class RelayService {
 
     public static Path logPath() {
         return dataDir().resolve("relay.log");
+    }
+
+    /**
+     * 本机作为房客时在虚拟网里的地址（界面展示用）。
+     */
+    public static String guestAddress() {
+        return guestIp();
+    }
+
+    /**
+     * 本机作为房客时使用的虚拟 IP。
+     *
+     * <p>以前所有房客都写死 {@code 10.144.144.2}。一间房里进第二个房客时，虚拟网里就有两个
+     * peer 声称自己是同一个 IP，房主的回包只认其中一条路由，于是两边轮流「连接中断 → 重连 →
+     * 再断」，玩家看到的就是「房客一直掉」。现在按本机安装 ID 哈希到
+     * {@code 10.144.144.3–254} 里挑一个固定值：不同玩家落在不同地址，重进同一个房间也不用
+     * 重新分地址（地址变了反而会触发一次提权重启内核）。</p>
+     */
+    private static String guestIp() {
+        Path f = dataDir().resolve("guest-ip.txt");
+        try {
+            if (Files.isRegularFile(f)) {
+                String s = Files.readString(f, StandardCharsets.US_ASCII).trim();
+                int n = Integer.parseInt(s);
+                if (n >= 3 && n <= 254) return "10.144.144." + n;
+            }
+        } catch (Exception ignored) {
+        }
+        int n = 3 + (int) Math.floorMod(java.util.UUID.randomUUID().hashCode(), 252);
+        try {
+            Files.createDirectories(dataDir());
+            Files.writeString(f, Integer.toString(n), StandardCharsets.US_ASCII);
+        } catch (IOException ignored) {
+        }
+        return "10.144.144." + n;
     }
 
     /** 从 jar 释放内核与配套 DLL（缺一个都起不来：Packet.dll 是静态加载依赖）。 */
@@ -778,7 +818,7 @@ public final class RelayService {
     // ---------------------------------------------------------------- 房客
 
     /**
-     * 以房客身份建立通道：起 EasyTier（10.144.144.2），再轮询是否已经能连到房主的端口。
+     * 以房客身份建立通道：起 EasyTier（本机专属的 10.144.144.3–254），再轮询是否已经能连到房主的端口。
      */
     public static void join(String code, int hostPort, String shortCode) {
         long gen = newEpoch();
@@ -811,16 +851,17 @@ public final class RelayService {
             throw new IOException("房间码不完整，无法派生联机网络。");
         }
 
-        if (!processAlive() || !activeNetwork.equals(networkName(code)) || !hasVirtualIp(GUEST_IP)) {
+        String vip = guestIp();
+        if (!processAlive() || !activeNetwork.equals(networkName(code)) || !hasVirtualIp(vip)) {
             if (!current(gen)) return;
             setState(State.of("guest-starting", code, "", "正在申请管理员权限并启动联机内核…"));
-            launchKernel(gen, networkName(code), networkSecret(code), GUEST_IP, "jwh-guest");
+            launchKernel(gen, networkName(code), networkSecret(code), vip, "jwh-guest");
         }
         if (!current(gen)) return;
         int myPid = pid;
 
         setState(State.of("guest-starting", code, "", "正在建立虚拟网（大约 5–15 秒，可能需要点一次 UAC）…"));
-        if (!waitVirtualIp(gen, GUEST_IP, 25)) {
+        if (!waitVirtualIp(gen, vip, 25)) {
             if (!current(gen)) return;
             throw new IOException("虚拟网卡没有起来。可能是 UAC 被拒绝，或者在弹窗里没点「是」。");
         }

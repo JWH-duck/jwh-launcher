@@ -397,7 +397,7 @@ public final class MultiplayerView {
                     + "你在这张网里是 " + RelayService.HOST_IP);
         } else if (guestSide) {
             playerLabel.setText((vpid > 0 ? "联机内核已启动（pid " + vpid + "）；" : "")
-                    + "你在这张网里是 " + RelayService.GUEST_IP);
+                    + "你在这张网里是 " + RelayService.guestAddress());
         } else {
             playerLabel.setText("");
         }
