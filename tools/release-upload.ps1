@@ -89,6 +89,15 @@ if (-not $Version) {
 } elseif ($Version.Trim() -ne $pomVersion) {
     throw "版本号不一致：传入 -Version $Version，但 pom.xml 为 $pomVersion。请以 pom.xml 为准，不要手动覆盖。"
 }
+
+# 版本号规则（a.b.c）：c 在同档内 0-99 递增，满 100 进 b；b 0-9，满 10 进 a。
+# 例：1.1.99 -> 1.2.0；1.9.99 -> 2.0.0。任何一段越界即中止，避免发出 1.1.100 / 1.10.0 这类号。
+$vm = [regex]::Match($Version, '^(\d+)\.(\d+)\.(\d+)$')
+if (-not $vm.Success) { throw "版本号格式必须是 a.b.c（全数字）：$Version" }
+$vA = [int]$vm.Groups[1].Value; $vB = [int]$vm.Groups[2].Value; $vC = [int]$vm.Groups[3].Value
+if ($vB -gt 9 -or $vC -gt 99) {
+    throw "版本号超出规则：$Version（b 只能 0-9，c 只能 0-99；1.1.99 的下一版是 1.2.0，1.9.99 的下一版是 2.0.0）"
+}
 Write-Output "==> 发布版本 v$Version（来自 pom.xml）"
 
 if (-not $Notes) { $Notes = "JWH-Launcher v$Version 更新清单" }
