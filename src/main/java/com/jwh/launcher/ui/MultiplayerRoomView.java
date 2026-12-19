@@ -333,6 +333,8 @@ public class MultiplayerRoomView {
                     });
                     return;
                 }
+                // 环境已经对得上：确保 config 指向那份对得上的实例，否则启动的还是玩家原来选的那个
+                RoomEnvDialog.alignSelection(app, home, envHost);
                 app.showHome();
                 home.launchToServer(cur.url);
                 return;
@@ -456,6 +458,8 @@ public class MultiplayerRoomView {
             Ui.async2(() -> RoomCodeService.envOf(code), env -> {
                 envProbing = false;
                 envHost = env;
+                // 本地已经有一份对得上的实例（自己装的 / 上次装好的）：直接切过去，别再让玩家下载一遍
+                RoomEnvDialog.alignSelection(app, home, envHost);
                 updateEnvRow();
                 updateGuestGate(RelayService.state());
             }, err -> {
@@ -494,17 +498,32 @@ public class MultiplayerRoomView {
         });
     }
 
-    /** mods 目录指纹（文件数 + 修改时间）：增删 Mod、换实例都会让它变化。 */
+    /**
+     * mods 目录指纹（文件数 + 目录时间 + 各文件大小/时间异或和）：增删 Mod、换实例、
+     * 原地覆盖同名 jar 都会让它变化（只看文件数会漏掉最后一种，房主换了 Mod 清单不重传）。
+     */
     private static String modsStamp(java.nio.file.Path dir) {
         try {
-            if (!java.nio.file.Files.isDirectory(dir)) return "0:0";
-            long n;
+            if (!java.nio.file.Files.isDirectory(dir)) return "0:0:0";
+            long n = 0;
+            long mix = 0;
             try (var st = java.nio.file.Files.list(dir)) {
-                n = st.filter(java.nio.file.Files::isRegularFile).count();
+                for (java.nio.file.Path p : st.toList()) {
+                    if (!java.nio.file.Files.isRegularFile(p)) continue;
+                    n++;
+                    long size = 0;
+                    long mt = 0;
+                    try {
+                        size = java.nio.file.Files.size(p);
+                        mt = java.nio.file.Files.getLastModifiedTime(p).toMillis();
+                    } catch (Exception ignored) {
+                    }
+                    mix ^= (size * 31L + mt) + n;
+                }
             }
-            return n + ":" + java.nio.file.Files.getLastModifiedTime(dir).toMillis();
+            return n + ":" + java.nio.file.Files.getLastModifiedTime(dir).toMillis() + ":" + mix;
         } catch (Exception e) {
-            return "0:0";
+            return "0:0:0";
         }
     }
 
@@ -519,10 +538,15 @@ public class MultiplayerRoomView {
             return;
         }
         boolean need = envHost != null && RoomEnvDialog.needsInstall(app, envHost);
+        com.jwh.launcher.util.RoomEnv.Diff d = envHost == null
+                ? null : envHost.diff(RoomEnvDialog.mineEnv(app, envHost));
+        boolean extraOnly = d != null && !d.same() && !d.blocking();
         envHint.setText(RoomEnvDialog.hintOf(app, envHost));
-        envHint.setStyle("-fx-text-fill:" + (need ? "#eca6d6" : "#7ecb8a") + "; -fx-font-size:11px;");
-        envInstallBtn.setVisible(need);
-        envInstallBtn.setManaged(need);
+        envHint.setStyle("-fx-text-fill:" + (need ? "#eca6d6" : (extraOnly ? "#e8c07a" : "#7ecb8a"))
+                + "; -fx-font-size:11px;");
+        envInstallBtn.setText(need ? "下载同款环境" : "对齐环境");
+        envInstallBtn.setVisible(need || extraOnly);
+        envInstallBtn.setManaged(need || extraOnly);
         // 身份只管「能不能用指令」，不再限制房客进入或下载同款环境。
         envInstallBtn.setDisable(false);
     }

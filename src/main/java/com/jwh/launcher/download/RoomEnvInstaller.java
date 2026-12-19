@@ -94,13 +94,33 @@ public final class RoomEnvInstaller {
         int movedOut = 0;
         Path disabled = vd.resolve("mods-disabled");
         Map<String, String> want = new LinkedHashMap<>();
-        for (RoomEnv.ModFile m : env.mods) want.put(m.name(), m.sha1());
+        java.util.Set<String> wantedHashes = new java.util.HashSet<>();
+        for (RoomEnv.ModFile m : env.mods) {
+            want.put(m.name(), m.sha1());
+            String h = m.sha1() == null ? "" : m.sha1().trim().toLowerCase(java.util.Locale.ROOT);
+            if (h.length() == 40) wantedHashes.add(h);
+        }
+        // 名字对不上、内容却正是房主要的某个文件：留着给下面改名，别再下载一遍
+        Map<String, Path> aliasByHash = new LinkedHashMap<>();
         List<Path> extra = new ArrayList<>();
         try (var s = Files.list(modsDir)) {
             s.filter(Files::isRegularFile)
                     .filter(f -> f.getFileName().toString().toLowerCase().endsWith(".jar"))
                     .forEach(f -> {
-                        if (!want.containsKey(f.getFileName().toString())) extra.add(f);
+                        String n = f.getFileName().toString();
+                        if (RoomEnv.isSkinMod(n)) return;          // 启动器自己的皮肤模组不参与对齐
+                        if (want.containsKey(n)) return;
+                        if (!wantedHashes.isEmpty()) {
+                            try {
+                                String h = RoomEnv.sha1Hex(f).toLowerCase(java.util.Locale.ROOT);
+                                if (wantedHashes.contains(h) && !aliasByHash.containsKey(h)) {
+                                    aliasByHash.put(h, f);
+                                    return;
+                                }
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        extra.add(f);
                     });
         }
         for (Path f : extra) {
@@ -131,6 +151,21 @@ public final class RoomEnvInstaller {
             if (ok) {
                 skipped++;
                 continue;
+            }
+            // 玩家把一个同内容的文件改了名（xxx (1).jar 之类）：直接改名过来，不重复下载
+            if (m.sha1() != null && m.sha1().length() == 40) {
+                Path alias = aliasByHash.remove(m.sha1().trim().toLowerCase(java.util.Locale.ROOT));
+                if (alias != null && Files.isRegularFile(alias)) {
+                    try {
+                        Files.move(alias, dst, StandardCopyOption.REPLACE_EXISTING);
+                        if (sha1Equals(dst, m.sha1()) && RoomEnvClient.sizeOk(dst, m)) {
+                            skipped++;
+                            continue;
+                        }
+                        Files.deleteIfExists(dst);
+                    } catch (Exception ignored) {
+                    }
+                }
             }
             if (p != null) p.step("下载 Mod " + (i + 1) + "/" + env.mods.size() + "：" + m.name());
             // 目标里已有同名但内容不同的文件：先删，避免 .part 改名时被占用

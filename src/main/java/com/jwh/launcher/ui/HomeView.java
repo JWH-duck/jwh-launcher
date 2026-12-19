@@ -2164,6 +2164,10 @@ public class HomeView {
      * 每次发版在这里加一条，卡片自动取当前版本；查不到就显示最新一条，不再定格旧内容。
      */
     private static final String[][] GUIDE_CHANGELOG = {
+            {"1.1.15",
+                    "和房主 Mod 一样却还让重下：已修",
+                    "改名、重复同名包都按内容认",
+                    "装完自动切新实例，不用手动换"},
             {"1.1.14",
                     "房客一直掉已修：每人一个独立地址",
                     "多人同房不再互相顶掉线",
@@ -2535,8 +2539,13 @@ public class HomeView {
         this.refreshAccountCard();
         // 先记住当前选中项：下面 setAll 会清空 selection，旧逻辑随后直接 selectFirst，
         // 于是"换了版本、切一下页面回来又跳回第一项"。选中项持久化在 config，重启也能记住。
+        // 以 config 里的选中项为准：大厅装完房间环境会先把 config 切到新实例再刷新，
+        // 以前这里优先取「列表当前选中项」，结果新实例装好了列表还停在旧实例上，
+        // 玩家得回主页手动切一次，不然启动的还是旧版本。
         LocalVersions.LocalVersion keep = versionList.getSelectionModel().getSelectedItem();
-        String keepId = keep != null ? keep.id() : app.config.selectedVersionId;
+        String wanted = app.config.selectedVersionId;
+        final String keepId = (wanted == null || wanted.isBlank())
+                ? (keep != null ? keep.id() : "") : wanted;
         // 通用：只显示最终可玩版本（被加载器继承的基础原版自动隐藏）
         Ui.async2(() -> app.localVersions.scanVisible(), vis -> {
             versionList.getItems().setAll(vis);
@@ -2622,14 +2631,39 @@ public class HomeView {
     private void ensureSelectedVersion() {
         String want = app.config.selectedVersionId;
         if (want == null || want.isBlank()) return;
+        if (selectById(want)) return;
+        // 列表可能还是旧的（刚装完房间环境、扫描还在后台跑）：同步补扫一次，避免启动到旧实例
+        try {
+            versionList.getItems().setAll(app.localVersions.scanVisible());
+            selectById(want);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * 把左侧实例列表切到指定实例（同时写回 config）。
+     *
+     * <p>大厅装完房间环境后直接调这个：以前只改了 config，列表选中项没动，
+     * 玩家必须回主页手动点一下才能切过去。</p>
+     */
+    public void selectVersion(String id) {
+        if (id == null || id.isBlank()) return;
+        app.config.selectedVersionId = id;
+        ConfigManager.save(app.config);
+        if (!selectById(id)) refresh();
+    }
+
+    private boolean selectById(String id) {
+        if (id == null || id.isBlank()) return false;
         LocalVersions.LocalVersion cur = versionList.getSelectionModel().getSelectedItem();
-        if (cur != null && want.equals(cur.id())) return;
+        if (cur != null && id.equals(cur.id())) return true;
         for (LocalVersions.LocalVersion x : versionList.getItems()) {
-            if (want.equals(x.id())) {
+            if (id.equals(x.id())) {
                 versionList.getSelectionModel().select(x);
-                return;
+                return true;
             }
         }
+        return false;
     }
 
     /** 该版本的启动参数里有没有 quickPlaySingleplayer（整合包实例看 inheritsFrom 的基础版本）。 */

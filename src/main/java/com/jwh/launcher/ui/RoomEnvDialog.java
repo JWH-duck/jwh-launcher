@@ -1,7 +1,6 @@
 package com.jwh.launcher.ui;
 
 import com.jwh.launcher.LauncherApp;
-import com.jwh.launcher.config.ConfigManager;
 import com.jwh.launcher.download.RoomEnvInstaller;
 import com.jwh.launcher.net.RoomEnvClient;
 import com.jwh.launcher.util.RoomEnv;
@@ -36,39 +35,180 @@ public final class RoomEnvDialog {
 
     /** 取房客当前选中实例的环境；没有选中或读不出返回 null。 */
     public static RoomEnv mineEnv(LauncherApp app) {
+        return mineEnv(app, null);
+    }
+
+    /**
+     * 取「房客这边能用来进这间房的那个实例」。
+     *
+     * <p>顺序：当前选中实例 → 安装器按环境指纹命名的那份（{@code room-…}）→ 实例列表里
+     * 版本、加载器、Mod 文件都对得上的任意一份。以前只看 {@code selectedVersionId}，
+     * 玩家列表里明明摆着一份和房主一模一样的实例，还是被判「需要重新下载」。</p>
+     *
+     * @param host 房主环境，可为 null（只取当前选中实例）
+     */
+    public static RoomEnv mineEnv(LauncherApp app, RoomEnv host) {
         try {
             String sel = app.config.selectedVersionId;
-            if (sel == null || sel.isBlank()) return null;
-            String key = sel + "|" + modsStamp(app.config.versionsPath().resolve(sel).resolve("mods"));
+            RoomEnv selected = null;
+            if (sel != null && !sel.isBlank()) {
+                String key = sel + "|" + modsStamp(app.config.versionsPath().resolve(sel).resolve("mods"));
+                if (key.equals(mineKey)) {
+                    selected = mineCache;
+                } else {
+                    selected = RoomEnv.of(app.config, sel);
+                    mineKey = key;
+                    mineCache = selected;
+                }
+            }
+            if (host == null) return selected;
+            if (selected != null && !host.diff(selected).blocking()) return selected;
+
+            String key = "find|" + host.fingerprint() + "|" + sel + "|" + versionsStamp(app.config);
             if (key.equals(mineKey)) return mineCache;
-            RoomEnv e = RoomEnv.of(app.config, sel);
+            RoomEnv found = findMatching(app, host);
             mineKey = key;
-            mineCache = e;
-            return e;
+            mineCache = found != null ? found : selected;
+            return found != null ? found : selected;
         } catch (Exception e) {
             return null;
         }
     }
 
-    /** 目录内 Mod 的粗指纹（数量 + 目录修改时间）：装了 / 删了 Mod 就失效重算。 */
-    private static String modsStamp(java.nio.file.Path modsDir) {
+    /** 房里有对得上的实例就把它切成当前选中（启动按钮走的是 selectedVersionId）。 */
+    public static void alignSelection(LauncherApp app, HomeView home, RoomEnv host) {
+        if (host == null || home == null) return;
         try {
-            long n = 0;
-            long mt = 0;
-            if (Files2.isDir(modsDir)) {
-                n = Files2.count(modsDir);
-                mt = Files2.mtime(modsDir);
+            RoomEnv e = mineEnv(app, host);
+            if (e == null || e.versionId.isBlank()) return;
+            if (!e.versionId.equals(app.config.selectedVersionId)) {
+                home.selectVersion(e.versionId);
             }
-            return n + ":" + mt;
-        } catch (Exception e) {
-            return "0:0";
+        } catch (Exception ignored) {
         }
     }
 
-    /** 是否需要安装（完全一致返回 false）。 */
+    /**
+     * 在已安装实例里找一个和房主一致的。
+     *
+     * <p>先用环境指纹算出的实例名直接命中（安装器就是按这个命名的，几乎零成本）；
+     * 再扫实例列表，但只按「版本 + 加载器 + Mod 文件名集合」粗筛，命中才去算 SHA-1，
+     * 免得每次刷新都把整盘 Mod 哈希一遍。</p>
+     */
+    private static RoomEnv findMatching(LauncherApp app, RoomEnv host) {
+        String want = host.suggestInstanceId();
+        RoomEnv direct = tryEnv(app, want);
+        if (direct != null && !host.diff(direct).blocking()) return direct;
+        try {
+            for (com.jwh.launcher.game.LocalVersions.LocalVersion v
+                    : new com.jwh.launcher.game.LocalVersions(app.config).scan()) {
+                String id = v.id();
+                if (id.equals(want)) continue;
+                if (!metaMatches(host, v)) continue;
+                if (!namesMatch(app.config, host, id)) continue;
+                RoomEnv e = tryEnv(app, id);
+                if (e != null && !host.diff(e).blocking()) return e;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static RoomEnv tryEnv(LauncherApp app, String id) {
+        if (id == null || id.isBlank()) return null;
+        try {
+            if (!Files2.isDir(app.config.versionsPath().resolve(id))) return null;
+            return RoomEnv.of(app.config, id);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 版本号 + 加载器（含版本号）是否对得上（不读 Mod 字节）。 */
+    private static boolean metaMatches(RoomEnv host, com.jwh.launcher.game.LocalVersions.LocalVersion v) {
+        String mc = v.mcBase() == null ? "" : v.mcBase();
+        if (!host.mcVersion.equals(mc)) return false;
+        if (!host.loader.equals(RoomEnv.loaderKind(v.loaderName()))) return false;
+        String lv = v.loaderVer() == null ? "" : v.loaderVer().trim();
+        return host.loaderVersion.isEmpty() || lv.isEmpty() || host.loaderVersion.equals(lv);
+    }
+
+    /** Mod 文件名集合是否一致（跳过皮肤模组；不看内容）。 */
+    private static boolean namesMatch(com.jwh.launcher.config.LauncherConfig config, RoomEnv host, String id) {
+        java.util.Map<String, Integer> want = new java.util.HashMap<>();
+        for (RoomEnv.ModFile m : host.mods) {
+            want.merge(m.name().toLowerCase(java.util.Locale.ROOT), 1, Integer::sum);
+        }
+        java.nio.file.Path mods = config.gameDirFor(id).resolve("mods");
+        if (!Files2.isDir(mods)) return want.isEmpty();
+        try (var s = java.nio.file.Files.list(mods)) {
+            for (java.nio.file.Path p : s.toList()) {
+                if (!java.nio.file.Files.isRegularFile(p)) continue;
+                String n = p.getFileName().toString();
+                if (!n.toLowerCase(java.util.Locale.ROOT).endsWith(".jar")) continue;
+                if (RoomEnv.isSkinMod(n)) continue;
+                want.merge(n.toLowerCase(java.util.Locale.ROOT), -1, Integer::sum);
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        for (int c : want.values()) if (c != 0) return false;
+        return true;
+    }
+
+    /** 实例列表 + 各自 mods 的粗指纹：换实例、加删 Mod 都会让它变化。 */
+    private static String versionsStamp(com.jwh.launcher.config.LauncherConfig config) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            try (var s = java.nio.file.Files.list(config.versionsPath())) {
+                for (java.nio.file.Path p : s.sorted().toList()) {
+                    String id = p.getFileName().toString();
+                    sb.append(id).append(':')
+                            .append(modsStamp(config.gameDirFor(id).resolve("mods"))).append(';');
+                }
+            }
+            return Integer.toHexString(sb.toString().hashCode());
+        } catch (Exception e) {
+            return "0";
+        }
+    }
+
+    /**
+     * 目录内 Mod 的粗指纹（数量 + 目录修改时间 + 各文件大小/时间的异或和）。
+     *
+     * <p>只看「数量 + 目录 mtime」会漏掉「原地覆盖同名 jar」这种改法（目录条目没变），
+     * 缓存就会拿着旧哈希说「已对齐」，进游戏立刻崩。加上逐文件大小与时间后，
+     * 换皮 / 更新同名 Mod 也能立刻重算。</p>
+     */
+    private static String modsStamp(java.nio.file.Path modsDir) {
+        try {
+            if (!Files2.isDir(modsDir)) return "0:0:0";
+            long n = 0;
+            long mix = 0;
+            try (var s = java.nio.file.Files.list(modsDir)) {
+                for (java.nio.file.Path p : s.toList()) {
+                    if (!java.nio.file.Files.isRegularFile(p)) continue;
+                    n++;
+                    long size = 0;
+                    long mt = 0;
+                    try {
+                        size = java.nio.file.Files.size(p);
+                        mt = java.nio.file.Files.getLastModifiedTime(p).toMillis();
+                    } catch (Exception ignored) {
+                    }
+                    mix ^= (size * 31L + mt) + n;
+                }
+            }
+            return n + ":" + Files2.mtime(modsDir) + ":" + mix;
+        } catch (Exception e) {
+            return "0:0:0";
+        }
+    }
+
+    /** 是否必须装（版本/加载器不同、房主的 Mod 缺了或同名不同内容；房客多装的不拦）。 */
     public static boolean needsInstall(LauncherApp app, RoomEnv host) {
         if (host == null) return false;
-        return !host.diff(mineEnv(app)).same();
+        return host.diff(mineEnv(app, host)).blocking();
     }
 
     /**
@@ -78,7 +218,11 @@ public final class RoomEnvDialog {
      */
     public static void offer(LauncherApp app, HomeView home, RoomEnv host, String hostBase) {
         if (host == null) return;
-        if (host.diff(mineEnv(app)).same()) return;      // 已经完全一致，不必打扰
+        RoomEnv mine = mineEnv(app, host);
+        if (!host.diff(mine).blocking()) {           // 已经能进房（自己多装的那几个不算），不必打扰
+            alignSelection(app, home, host);
+            return;
+        }
 
         JwhDialog<String> d = new JwhDialog<>("进入房间前，先下载房主的环境", buildBody(host), List.of(
                 new JwhDialog.ButtonDef<>("取消", "cancel", true),
@@ -197,12 +341,11 @@ public final class RoomEnvDialog {
                         }, cancelled::get);
                 pd.close();
                 Platform.runLater(() -> {
-                    app.config.selectedVersionId = r.versionId();
-                    ConfigManager.save(app.config);
-                    home.refresh();
+                    // 直接切到刚装好的实例：config 与左侧列表一起动，不用玩家回主页手动切
+                    home.selectVersion(r.versionId());
                     // 房间页正在显示的话回到它，环境提示要按新实例重算（现在变成已对齐）
                     if (app.hasRoomSession()) app.showMultiplayerRoom();
-                    String text = "已装好同款实例「" + r.versionId() + "」。\n"
+                    String text = "已装好同款实例「" + r.versionId() + "」，左侧实例已自动切过去。\n"
                             + "游戏版本 / 加载器已对齐，Mod 新增 " + r.downloaded() + " 个、"
                             + "复用 " + r.skipped() + " 个"
                             + (r.movedOut() > 0 ? "，多余 " + r.movedOut() + " 个已移到 mods-disabled" : "")
@@ -287,11 +430,12 @@ public final class RoomEnvDialog {
     /** 供房间页显示的一句话状态。 */
     public static String hintOf(LauncherApp app, RoomEnv host) {
         if (host == null) return "房主没有上传环境清单，进房后可能因版本或 Mod 不一致连不上。";
-        RoomEnv mine = mineEnv(app);
-        if (host.diff(mine).same()) {
-            return "环境已对齐：" + host.summary();
-        }
-        return "房间环境：" + host.summary() + "（可一键下载）。";
+        RoomEnv mine = mineEnv(app, host);
+        RoomEnv.Diff d = host.diff(mine);
+        if (d.same()) return "环境已对齐：" + host.summary();
+        if (d.blocking()) return "环境不一致：" + d.notice + "（点右边的按钮对齐）";
+        // 只是自己多装了几个房主没有的：不拦进房，但要说清为什么可能崩
+        return "环境基本对齐：" + d.notice + "，进游戏可能崩（点右边会自动禁用）";
     }
 
     /** 极薄的目录工具，避免把 java.nio 的异常处理摊在 UI 类里。 */

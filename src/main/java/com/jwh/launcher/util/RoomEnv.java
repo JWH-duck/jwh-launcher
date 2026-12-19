@@ -273,11 +273,12 @@ public final class RoomEnv {
             // 整合包实例的 id 里没有加载器版本，从 libraries 里捞（与导出整合包同一套逻辑）
             loaderVer = ModpackExporter.detectLoaderVersion(dir, versionId, loaderName);
         }
-        String kind = kindOf(loaderName);
+        String kind = loaderKind(loaderName);
         return new RoomEnv(mc, kind, loaderVer == null ? "" : loaderVer.trim(), mods, versionId);
     }
 
-    private static String kindOf(String loaderName) {
+    /** 加载器名（fabric-loader / forge / neoforge…）归一成负载类型。 */
+    public static String loaderKind(String loaderName) {
         if (loaderName == null) return "VANILLA";
         String n = loaderName.toLowerCase(Locale.ROOT);
         if (n.contains("neoforge")) return "NEOFORGE";
@@ -309,7 +310,8 @@ public final class RoomEnv {
     }
 
     /** CustomSkinLoader 是本启动器自己塞的皮肤模组，不属于房主玩法内容，不参与比对与同步。 */
-    private static boolean isSkinMod(String name) {
+    public static boolean isSkinMod(String name) {
+        if (name == null) return false;
         String n = name.toLowerCase(Locale.ROOT);
         return n.contains("customskinloader");
     }
@@ -331,67 +333,151 @@ public final class RoomEnv {
     /** 比对结果：给弹窗直接用的差异描述（空列表 = 完全一致）。 */
     public static final class Diff {
         public final List<String> lines;
+        /** 房主有、房客这边没有（或同名不同内容）的 Mod：这些必须补齐才能进房。 */
         public final List<ModFile> missing;
+        /** 同名但内容不同的 Mod（房主换过版本 / 不同渠道打包）。 */
+        public final List<ModFile> contentDiff;
+        /** 房客多出来、房主没有的 Mod 文件名。 */
+        public final List<String> extra;
         public final boolean versionMismatch;
+        /** 一行短提示，房间页直接用（不含句号与换行）。 */
+        public final String notice;
 
-        Diff(List<String> lines, List<ModFile> missing, boolean versionMismatch) {
+        Diff(List<String> lines, List<ModFile> missing, List<ModFile> contentDiff,
+             List<String> extra, boolean versionMismatch, String notice) {
             this.lines = lines;
             this.missing = missing;
+            this.contentDiff = contentDiff;
+            this.extra = extra;
             this.versionMismatch = versionMismatch;
+            this.notice = notice;
         }
 
         public boolean same() {
             return lines.isEmpty();
         }
+
+        /**
+         * 是否「不装就不能进房」。
+         *
+         * <p>只认版本 / 加载器不同、房主的 Mod 缺了或同名内容不同这几种；房客自己多装的那几个
+         * （小地图、输入法修复之类的辅助 Mod）不算 —— 以前把它们也算成「必须装同款环境」，
+         * 结果玩家明明和房主装了同一套 Mod 还是被拦着重复下载。</p>
+         */
+        public boolean blocking() {
+            return versionMismatch || !missing.isEmpty();
+        }
     }
 
-    /** 房主环境（this）与房客当前实例（mine）的差异；mine 为 null 表示房客没有可比的实例。 */
+    private static String lower(String s) {
+        return s == null ? "" : s.toLowerCase(Locale.ROOT);
+    }
+
+    private static String normHash(String h) {
+        return h == null ? "" : h.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * 房主环境（this）与房客当前实例（mine）的差异；mine 为 null 表示房客没有可比的实例。
+     *
+     * <p>Mod 先按内容（SHA-1）配对：同一份字节就算被改了文件名也算一致 —— 玩家把
+     * {@code xxx.jar} 下成 {@code xxx (1).jar} 很常见，以前按文件名比对会整份判成「缺 Mod」。
+     * 配不上再按文件名找：名字在但哈希不同 = 同名不同内容（房主换过版本）；
+     * 房主的清单里没带哈希时退化为「名字 + 大小」比对，避免永远判不一致、怎么装都装不完。</p>
+     */
     public Diff diff(RoomEnv mine) {
         List<String> lines = new ArrayList<>();
         List<ModFile> missing = new ArrayList<>();
+        List<ModFile> contentDiff = new ArrayList<>();
+        List<String> extra = new ArrayList<>();
         boolean versionMismatch = false;
         if (mine == null) {
             lines.add("你还没有选中任何实例，房间需要 " + summary() + "。");
             versionMismatch = true;
             missing.addAll(mods);
-            return new Diff(lines, missing, versionMismatch);
+            return new Diff(lines, missing, contentDiff, extra, true, "还没选中实例");
         }
         boolean mcOk = mcVersion.equals(mine.mcVersion);
         boolean loaderOk = loader.equals(mine.loader);
+        List<String> bits = new ArrayList<>();
         if (!mcOk) {
             lines.add("游戏版本不同：房主 " + mcVersion + "，你 " + mine.mcVersion + "。");
+            bits.add("游戏版本不同");
             versionMismatch = true;
         }
         if (!loaderOk) {
             lines.add("加载器不同：房主 " + loaderLabel() + "，你 " + mine.loaderLabel() + "。");
+            bits.add("加载器不同");
             versionMismatch = true;
         } else if (!loaderVersion.isEmpty() && !mine.loaderVersion.isEmpty()
                 && !loaderVersion.equals(mine.loaderVersion)) {
             lines.add("加载器版本不同：房主 " + loaderLabel() + " " + loaderVersion
                     + "，你 " + mine.loaderVersion + "。");
+            bits.add("加载器版本不同");
             versionMismatch = true;
         }
-        // Mod 比对按文件名 + SHA-1：同名不同内容也算不符（对方换过版本）
-        java.util.Map<String, String> mineMods = new java.util.LinkedHashMap<>();
-        for (ModFile m : mine.mods) mineMods.put(m.name(), m.sha1());
+
+        // 房客侧建两张表：按内容（SHA-1）和按文件名，内容优先
+        java.util.Map<String, java.util.ArrayDeque<ModFile>> bySha = new java.util.HashMap<>();
+        java.util.Map<String, ModFile> byName = new java.util.HashMap<>();
+        for (ModFile m : mine.mods) {
+            byName.putIfAbsent(lower(m.name()), m);
+            String h = normHash(m.sha1());
+            if (!h.isEmpty()) bySha.computeIfAbsent(h, k -> new java.util.ArrayDeque<>()).add(m);
+        }
+        java.util.Set<ModFile> used = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         int sameCount = 0;
         for (ModFile m : mods) {
-            String h = mineMods.remove(m.name());
-            if (h == null) {
-                missing.add(m);
-            } else if (!h.equals(m.sha1())) {
+            String h = normHash(m.sha1());
+            ModFile hit = null;
+            if (!h.isEmpty()) {
+                java.util.ArrayDeque<ModFile> q = bySha.get(h);
+                while (q != null && !q.isEmpty() && hit == null) {
+                    ModFile c = q.poll();
+                    if (!used.contains(c)) hit = c;
+                }
+            }
+            if (hit == null) {
+                ModFile named = byName.get(lower(m.name()));
+                if (named != null && !used.contains(named)) {
+                    // 房主清单没带哈希：只按名字 +（有就按）大小算，别因为缺哈希永远判不一致
+                    boolean contentOk = h.isEmpty()
+                            ? (m.size() <= 0 || named.size() <= 0 || named.size() == m.size())
+                            : h.equals(normHash(named.sha1()));
+                    if (contentOk) {
+                        hit = named;
+                    } else {
+                        used.add(named);
+                        contentDiff.add(m);
+                        continue;
+                    }
+                }
+            }
+            if (hit == null) {
                 missing.add(m);
             } else {
+                used.add(hit);
                 sameCount++;
             }
         }
+        for (ModFile m : mine.mods) {
+            if (!used.contains(m)) extra.add(m.name());
+        }
+
         if (!missing.isEmpty()) {
             lines.add("Mod 不足：房主装了 " + mods.size() + " 个，你这边一致 " + sameCount
                     + " 个，还差 " + missing.size() + " 个。");
+            bits.add("缺 " + missing.size() + " 个 Mod");
         }
-        if (!mineMods.isEmpty()) {
-            lines.add("你这边多出 " + mineMods.size() + " 个房主没有的 Mod，可能进游戏就崩（安装时会先挪到 mods-disabled）。");
+        if (!contentDiff.isEmpty()) {
+            lines.add("Mod 版本不同：" + contentDiff.size() + " 个同名文件内容不一样（房主换过版本）。");
+            bits.add(contentDiff.size() + " 个 Mod 版本不同");
         }
-        return new Diff(lines, missing, versionMismatch);
+        if (!extra.isEmpty()) {
+            lines.add("你这边多出 " + extra.size() + " 个房主没有的 Mod，进游戏可能崩（点「对齐环境」会先挪到 mods-disabled）。");
+            bits.add("多 " + extra.size() + " 个 Mod");
+        }
+        String notice = bits.isEmpty() ? "" : String.join(" · ", bits);
+        return new Diff(lines, missing, contentDiff, extra, versionMismatch, notice);
     }
 }
