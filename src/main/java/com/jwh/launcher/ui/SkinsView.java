@@ -355,7 +355,7 @@ public class SkinsView {
             return;
         }
         FileChooser fc = new FileChooser();
-        fc.setTitle("选择披风 PNG（64×32 或 64×64）");
+        fc.setTitle("选择披风 PNG（64×32 / 64×64，或它们的整数倍高清尺寸）");
         fc.getExtensionFilters().addAll(new FileChooser.ExtensionFilter[]{
                 new FileChooser.ExtensionFilter("披风图片", new String[]{"*.png"}),
                 new FileChooser.ExtensionFilter("所有文件", new String[]{"*.*"})});
@@ -372,8 +372,8 @@ public class SkinsView {
                 }
                 int iw = (int) Math.round(img.getWidth());
                 int ih = (int) Math.round(img.getHeight());
-                if (iw != 64 || (ih != 32 && ih != 64)) {
-                    this.setTip("这张披风图不是标准尺寸（需要 64×32 或 64×64）。");
+                if (!SkinCanvas.isCapeSize(iw, ih)) {
+                    this.setTip("这张披风图尺寸不支持（需要 64×32 / 64×64，或 64 的整数倍高清尺寸，最大 1024）。");
                     return;
                 }
             }
@@ -487,13 +487,10 @@ public class SkinsView {
     }
 
     private Node buildCard(Path p, boolean isCurrent) {
-        Image img = null;
-        try (InputStream in2 = Files.newInputStream(p, new OpenOption[0])) {
-            img = new Image(in2);
-        } catch (Exception ignored) {
-        }
+        // 走 Path 载入：同一张皮肤在卡片、主预览、主页小人之间共用一份解码结果，
+        // 高清皮肤（1024²）就不用每张卡片各占 4MB。
         boolean premium = p.getFileName().toString().startsWith("正版-");
-        return this.buildCardCore(img, p.getFileName().toString(), premium ? "正版 · 随账号生效" : null, p, isCurrent);
+        return this.buildCardCore(null, p.getFileName().toString(), premium ? "正版 · 随账号生效" : null, p, isCurrent);
     }
 
     /** 内置官方预设卡：贴图来自 jar 资源，点击时才落地到本地库，再复用文件链路预览/选用。 */
@@ -542,7 +539,8 @@ public class SkinsView {
 
     private Node buildCardCore(Image img, String displayName, String tagText, Path userData, boolean isCurrent) {
         SkinCanvas thumb = new SkinCanvas(118.0, 152.0);
-        if (img != null) thumb.setSkin(img);
+        boolean loaded = img != null && thumb.setSkin(img);
+        if (!loaded && userData != null) thumb.setSkin(userData);
         thumb.render();
         Label badge = new Label("使用中");
         badge.setStyle("-fx-background-color:" + PINK + "; -fx-text-fill:white;-fx-font-size:10px; -fx-padding:1 6; -fx-background-radius:8;");
@@ -737,8 +735,8 @@ public class SkinsView {
             this.updateActionState();
             return;
         }
-        try (InputStream in = Files.newInputStream(p, new OpenOption[0]);){
-            boolean ok = this.preview.setSkin(new Image(in));
+        try {
+            boolean ok = this.preview.setSkin(p);
             LauncherConfig.Account cur = this.currentAccount();
             // 账号手动选过宽/窄就照它来，没选过才按贴图自动判定
             this.preview.setSlimOverride(cur == null ? null : cur.skinSlim);
@@ -755,7 +753,7 @@ public class SkinsView {
             this.nameTag.setText(acc == null ? "未选择账号" : acc.displayName);
             this.nameTag.setVisible(true);
             if (!ok) {
-                this.setTip("这张 PNG 不是标准皮肤尺寸（需要 64×64 或 64×32）。");
+                this.setTip("这张 PNG 不是皮肤尺寸（需要 64×64 / 64×32，或 64 的整数倍高清尺寸，最大 1024）。");
             }
         }
         catch (Exception e) {
@@ -770,7 +768,7 @@ public class SkinsView {
 
     private void importSkin() {
         FileChooser fc = new FileChooser();
-        fc.setTitle("选择皮肤 PNG（支持一次导入一张，64×64 或 64×32）");
+        fc.setTitle("选择皮肤 PNG（64×64 / 64×32，支持 64 整数倍高清尺寸）");
         fc.getExtensionFilters().addAll(new FileChooser.ExtensionFilter[]{new FileChooser.ExtensionFilter("皮肤图片", new String[]{"*.png"}), new FileChooser.ExtensionFilter("所有文件", new String[]{"*.*"})});
         File f = fc.showOpenDialog(null);
         if (f == null) {

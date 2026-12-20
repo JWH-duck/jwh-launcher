@@ -31,11 +31,21 @@ import java.util.Random;
  *
  * <p>不采用 JavaFX 3D 的原因：{@code PhongMaterial} 的纹理是双线性采样，64×64 皮肤
  * 放大到几百像素后会被糊掉；这里用 Canvas 逐面贴图 + 关闭图像平滑，边缘保持硬像素。
+ *
+ * <p>高清皮肤（64 的整数倍，如 1024×1024）：纹理按原图尺寸原样留在内存里，逐面采样时
+ * 把 64 网格 UV 乘倍率直接取原纹素，<b>中间不做任何缩放</b>，所以既不会糊也不会丢细节。
+ * 皮肤库卡片与主预览共用同一份解码结果（见 {@link #loadCached}）。
  */
 public class SkinCanvas extends Canvas {
 
-    /** 皮肤纹理边长（现代格式固定 64×64）。 */
+    /** 皮肤 UV 网格边长（贴图坐标一律按 64×64 的布局书写）。 */
     private static final int TEX = 64;
+
+    /** 允许的最大高清倍率：64×16 = 1024×1024，再大就拒绝，防止几百 MB 的纹理把内存吃穿。 */
+    private static final int MAX_SCALE = 16;
+
+    /** 没画的面（内壁）基准灰阶：再乘上各面的光照系数，最后落在近黑区间，和官网预览的内壁一致。 */
+    private static final int INNER_WALL_GRAY = 0x2C;
 
     /** 一个可绘制面：模型空间 4 顶点 + 纹理矩形 + 法线 + 所属部件。 */
     private static final class Face {
@@ -48,6 +58,8 @@ public class SkinCanvas extends Canvas {
         boolean outer;
         /** 该面从披风贴图取色（否则从皮肤贴图取色）。 */
         boolean cape;
+        /** 该面整块没画：按官网预览的做法画成暗色内壁，而不是让模型缺一块。 */
+        boolean hollow;
         double depth;
         double[] sx = new double[4];
         double[] sy = new double[4];
@@ -62,17 +74,19 @@ public class SkinCanvas extends Canvas {
     /** 整体俯仰旋转的枢轴高度（腹部）：让角色绕腰转身，而不是绕脚底把人放倒。 */
     private static final double ROT_PIVOT_Y = 12.0;
 
-    private int[] pixels;          // 64×64 ARGB
-    /** 透明像素的兜底颜色（ARGB，alpha 已置 255）；0 表示邻近也没有不透明像素。 */
+    private int[] pixels;          // 原生分辨率 ARGB，边长 texW×texH（64 的整数倍）
+    /** 渲染纹理边长：普通皮肤 64，高清皮肤 64×倍率。老 64×32 皮肤也会补齐成方阵。 */
+    private int texW = TEX, texH = TEX;
+    /** 透明像素的兜底颜色（ARGB，alpha 已置 255）；0 表示邻近也没有不透明像素。始终按 64 网格存放。 */
     private int[] fillPx;
-    /** 披风贴图（64×64 ARGB，标准 64×32 披风会补成全 64 行）；null = 无披风 */
+    /** 披风贴图（原生分辨率 ARGB，标准 64×32 披风会补成全 64 行）；null = 无披风 */
     private int[] capePx;
+    private int capeW = TEX, capeH = TEX;
     /** 手动指定宽/窄模型：null=按贴图自动判定，true=细手臂，false=宽手臂 */
     private Boolean slimOverride;
     /** 模型整体缩放倍率：1.0 为默认取景，皮肤库主预览可调小。 */
     private double modelScale = 1.0;
     private static final boolean DEBUG_SKIN = Boolean.getBoolean("jwh.skin.debug");
-    private Image tex;             // 64×64 纹理（供 drawImage）
     private boolean slim;          // 细手臂模型
     private final List<Face> faces = new ArrayList<>();
 
@@ -229,13 +243,42 @@ public class SkinCanvas extends Canvas {
 
     // ---------------------------------------------------------------- 载入
 
+    /** 尺寸是否可作为皮肤：宽为 64 的整数倍（1..16 倍），高为同倍率的 64 或 32（兼容老皮肤）。 */
+    public static boolean isSkinSize(int iw, int ih) {
+        return iw >= TEX && iw <= TEX * MAX_SCALE && iw % TEX == 0 && (ih == iw || ih == iw / 2);
+    }
+
+    /** 尺寸是否可作为披风：与皮肤同一套规则（64×32 / 64×64 及其整数倍高清尺寸）。 */
+    public static boolean isCapeSize(int iw, int ih) {
+        return isSkinSize(iw, ih);
+    }
+
+    /** 一张已解码并补齐成方阵的纹理；皮肤库卡片与主预览共用同一份，避免同图重复占内存。 */
+    private static final class CachedTex {
+        final int side;
+        final int[] px;
+
+        CachedTex(int side, int[] px) {
+            this.side = side;
+            this.px = px;
+        }
+    }
+
+    /** 按「绝对路径 + 大小 + 修改时间」缓存解码结果；最多 6 张（1024² 一张 4MB）。 */
+    private static final java.util.Map<String, CachedTex> TEX_CACHE =
+            new java.util.LinkedHashMap<String, CachedTex>(8, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, CachedTex> e) {
+                    return size() > 6;
+                }
+            };
+
     /** 载入皮肤 PNG；返回 false 表示不是合法皮肤（宽高不匹配）。 */
     public boolean setSkin(Path path) {
-        try (InputStream in = Files.newInputStream(path)) {
-            return setSkin(new Image(in));
-        } catch (Exception e) {
-            return false;
-        }
+        CachedTex c = loadCached(path);
+        if (c == null) return false;
+        applySkinPixels(c.px, c.side);
+        return true;
     }
 
     /** 从 jar 内资源载入皮肤（主页小人兜底用，保证任何时候都有小人可看）。 */
@@ -249,40 +292,85 @@ public class SkinCanvas extends Canvas {
     }
 
     public boolean setSkin(Image img) {
-        if (img == null || img.isError()) return false;
-        int iw = (int) Math.round(img.getWidth());
-        int ih = (int) Math.round(img.getHeight());
-        if (iw != 64 || (ih != 64 && ih != 32)) return false;
-        PixelReader pr = img.getPixelReader();
-        if (pr == null) return false;
+        CachedTex c = decodeSkin(img);
+        if (c == null) return false;
+        applySkinPixels(c.px, c.side);
+        return true;
+    }
 
-        int[] src = new int[iw * ih];
-        pr.getPixels(0, 0, iw, ih, PixelFormat.getIntArgbInstance(), src, 0, iw);
-
-        pixels = new int[TEX * TEX];
-        // 老版 64×32：前 32 行与新版布局一致，直接复制；左腿 / 左臂按右腿 / 右臂镜像补全。
-        for (int y = 0; y < Math.min(ih, TEX); y++) {
-            System.arraycopy(src, y * iw, pixels, y * TEX, Math.min(iw, TEX));
-        }
-        if (ih == 32) {
-            for (int y = 0; y < 16; y++) {
-                for (int x = 0; x < 16; x++) {
-                    // 左腿 (16,48) ← 右腿 (0,16)，水平镜像
-                    pixels[(48 + y) * TEX + (16 + x)] = src[(16 + y) * 64 + (15 - x)];
-                    // 左臂 (32,48) ← 右臂 (40,16)，水平镜像
-                    pixels[(48 + y) * TEX + (32 + x)] = src[(16 + y) * 64 + (55 - x)];
-                }
-            }
-        }
-
-        WritableImage out = new WritableImage(TEX, TEX);
-        out.getPixelWriter().setPixels(0, 0, TEX, TEX,
-                PixelFormat.getIntArgbInstance(), pixels, 0, TEX);
-        tex = out;
+    /** 装上已解码的纹理并重建模型（不拷贝像素，缓存数组可以直接被多个画布共享）。 */
+    private void applySkinPixels(int[] px, int side) {
+        this.pixels = px;
+        this.texW = side;
+        this.texH = side;
         buildFill();
         slim = slimOverride != null ? slimOverride : detectSlim();
         buildModel();
-        return true;
+    }
+
+    /** 读文件并解码；同一条路径 + 大小 + 修改时间只解码一次。 */
+    private static CachedTex loadCached(Path path) {
+        if (path == null) return null;
+        String key;
+        try {
+            key = path.toAbsolutePath().normalize() + "|" + Files.size(path) + "|"
+                    + Files.getLastModifiedTime(path).toMillis();
+        } catch (Exception e) {
+            return null;
+        }
+        synchronized (TEX_CACHE) {
+            CachedTex hit = TEX_CACHE.get(key);
+            if (hit != null) return hit;
+        }
+        try (InputStream in = Files.newInputStream(path)) {
+            CachedTex fresh = decodeSkin(new Image(in));
+            if (fresh == null) return null;
+            synchronized (TEX_CACHE) {
+                TEX_CACHE.put(key, fresh);
+            }
+            return fresh;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 解码并补齐成方阵纹理；尺寸不合法返回 null。 */
+    private static CachedTex decodeSkin(Image img) {
+        if (img == null || img.isError()) return null;
+        int iw = (int) Math.round(img.getWidth());
+        int ih = (int) Math.round(img.getHeight());
+        if (!isSkinSize(iw, ih)) return null;
+        PixelReader pr = img.getPixelReader();
+        if (pr == null) return null;
+        int[] src = new int[iw * ih];
+        pr.getPixels(0, 0, iw, ih, PixelFormat.getIntArgbInstance(), src, 0, iw);
+        return new CachedTex(iw, normalize(src, iw, ih));
+    }
+
+    /**
+     * 把原图整理成 side×side 的纹理（side 取原图宽），老 64×32 布局按倍率镜像补出左腿 / 左臂。
+     * <p>这里只做「布局补齐」，不做任何缩放：高清像素原样保留，渲染时直接按原纹素取色。
+     */
+    private static int[] normalize(int[] src, int iw, int ih) {
+        int side = iw;
+        int[] out = new int[side * side];
+        for (int y = 0; y < Math.min(ih, side); y++) {
+            System.arraycopy(src, y * iw, out, y * side, iw);
+        }
+        if (ih * 2 == iw) {          // 老 64×32（含其整数倍高清版）
+            int k = iw / TEX;
+            for (int y = 0; y < 16 * k; y++) {
+                int srcLeg = 16 * k + y;
+                int dstLeg = 48 * k + y;
+                for (int x = 0; x < 16 * k; x++) {
+                    // 左腿 (16k,48k) ← 右腿 (0,16k)，水平镜像
+                    out[dstLeg * side + 16 * k + x] = out[srcLeg * side + (16 * k - 1 - x)];
+                    // 左臂 (32k,48k) ← 右臂 (40k,16k)，水平镜像
+                    out[dstLeg * side + 32 * k + x] = out[srcLeg * side + (56 * k - 1 - x)];
+                }
+            }
+        }
+        return out;
     }
 
     /**
@@ -306,7 +394,7 @@ public class SkinCanvas extends Canvas {
         return slim;
     }
 
-    /** 载入披风（标准 64×32 或 64×64 PNG）；返回 false 表示不是合法披风图。 */
+    /** 载入披风（64×32 / 64×64，以及它们的整数倍高清尺寸）；返回 false 表示不是合法披风图。 */
     public boolean setCape(Path path) {
         try (InputStream in = Files.newInputStream(path)) {
             return setCape(new Image(in));
@@ -319,15 +407,20 @@ public class SkinCanvas extends Canvas {
         if (img == null || img.isError()) return false;
         int iw = (int) Math.round(img.getWidth());
         int ih = (int) Math.round(img.getHeight());
-        if (iw != 64 || (ih != 32 && ih != 64)) return false;
+        if (!isCapeSize(iw, ih)) return false;
         PixelReader pr = img.getPixelReader();
         if (pr == null) return false;
         int[] src = new int[iw * ih];
         pr.getPixels(0, 0, iw, ih, PixelFormat.getIntArgbInstance(), src, 0, iw);
-        capePx = new int[TEX * TEX];
-        for (int y = 0; y < Math.min(ih, TEX); y++) {
-            System.arraycopy(src, y * iw, capePx, y * TEX, Math.min(iw, TEX));
+        // 披风贴图不需要镜像补全，原样放大成方阵即可，高清纹素同样原样保留
+        int side = iw;
+        int[] out = new int[side * side];
+        for (int y = 0; y < Math.min(ih, side); y++) {
+            System.arraycopy(src, y * iw, out, y * side, iw);
         }
+        capePx = out;
+        capeW = side;
+        capeH = side;
         buildModel();
         return true;
     }
@@ -342,9 +435,12 @@ public class SkinCanvas extends Canvas {
     /** 清空预览（切到没有皮肤的账号时用，避免停在上一个账号的小人）。 */
     public void clearSkin() {
         pixels = null;
+        texW = TEX;
+        texH = TEX;
         fillPx = null;
-        tex = null;
         capePx = null;
+        capeW = TEX;
+        capeH = TEX;
         faces.clear();
         render();
     }
@@ -362,20 +458,47 @@ public class SkinCanvas extends Canvas {
      */
     private void buildFill() {
         fillPx = new int[TEX * TEX];
+        if (pixels == null) return;
+        // 先把原生纹理压回 64 网格：每格取一个代表色 + 统计不透明像素数。
+        // 这张表只用来给"整块没画"的面兜底上色，可见像素一律直接取原生纹素，不经过它，
+        // 所以这里按 64 网格算既够用又不会因为 1024² 扫描把换肤卡住。
+        int kx = Math.max(1, texW / TEX);
+        int ky = Math.max(1, texH / TEX);
+        int[] base = new int[TEX * TEX];
+        int[] solid = new int[TEX * TEX];
+        for (int cy = 0; cy < TEX; cy++) {
+            int yEnd = Math.min(texH, (cy + 1) * ky);
+            for (int cx = 0; cx < TEX; cx++) {
+                int xEnd = Math.min(texW, (cx + 1) * kx);
+                int rep = 0, cnt = 0;
+                for (int y = cy * ky; y < yEnd; y++) {
+                    int row = y * texW;
+                    for (int x = cx * kx; x < xEnd; x++) {
+                        int v = pixels[row + x];
+                        if (((v >>> 24) & 0xFF) >= 128) {
+                            if (rep == 0) rep = v;
+                            cnt++;
+                        }
+                    }
+                }
+                base[cy * TEX + cx] = rep;
+                solid[cy * TEX + cx] = cnt;
+            }
+        }
         for (int y = 0; y < TEX; y++) {
             for (int x = 0; x < TEX; x++) {
                 int i = y * TEX + x;
-                if (((pixels[i] >>> 24) & 0xFF) >= 128) {
-                    fillPx[i] = pixels[i] | 0xFF000000;
+                if (solid[i] > 0) {
+                    fillPx[i] = base[i] | 0xFF000000;
                     continue;
                 }
                 int c = 0;
                 for (int d = 1; d < TEX && c == 0; d++) {
                     int xl = x - d, xr = x + d;
-                    if (xl >= 0 && ((pixels[y * TEX + xl] >>> 24) & 0xFF) >= 128) {
-                        c = pixels[y * TEX + xl];
-                    } else if (xr < TEX && ((pixels[y * TEX + xr] >>> 24) & 0xFF) >= 128) {
-                        c = pixels[y * TEX + xr];
+                    if (xl >= 0 && solid[y * TEX + xl] > 0) {
+                        c = base[y * TEX + xl];
+                    } else if (xr < TEX && solid[y * TEX + xr] > 0) {
+                        c = base[y * TEX + xr];
                     }
                 }
                 if (c != 0) fillPx[i] = c | 0xFF000000;
@@ -388,10 +511,10 @@ public class SkinCanvas extends Canvas {
                 int c = 0;
                 for (int d = 1; d < TEX && c == 0; d++) {
                     int yt = y - d, yb = y + d;
-                    if (yt >= 0 && ((pixels[yt * TEX + x] >>> 24) & 0xFF) >= 128) {
-                        c = pixels[yt * TEX + x];
-                    } else if (yb < TEX && ((pixels[yb * TEX + x] >>> 24) & 0xFF) >= 128) {
-                        c = pixels[yb * TEX + x];
+                    if (yt >= 0 && solid[yt * TEX + x] > 0) {
+                        c = base[yt * TEX + x];
+                    } else if (yb < TEX && solid[yb * TEX + x] > 0) {
+                        c = base[yb * TEX + x];
                     }
                 }
                 if (c != 0) fillPx[i] = c | 0xFF000000;
@@ -400,7 +523,7 @@ public class SkinCanvas extends Canvas {
     }
 
     public boolean hasSkin() {
-        return tex != null;
+        return pixels != null;
     }
 
     /** 细手臂判定：手臂贴图区 (54,20) 起 2×12 是否全透明（与主流皮肤预览实现一致）。 */
@@ -414,10 +537,15 @@ public class SkinCanvas extends Canvas {
         if (hasOpaque(52, 20, 4, 12)) return false;
         for (int y = 20; y < 32; y++) {
             for (int x = 54; x < 56; x++) {
-                if ((pixels[y * TEX + x] >>> 24) != 0) return false;
+                if (cellOpaque(x, y)) return false;
             }
         }
         return true;
+    }
+
+    /** 64 网格里的某一格，在原生纹理里是否画过任何不透明像素（高清皮肤要放大判定范围）。 */
+    private boolean cellOpaque(int u, int v) {
+        return pixels != null && hasOpaqueIn(pixels, texW, texH, u, v, 1, 1);
     }
 
     // ---------------------------------------------------------------- 建模
@@ -457,6 +585,14 @@ public class SkinCanvas extends Canvas {
 
         // 披风：背后一块 10×16 的布，顶上贴身、下摆略往外张（和 MC 里垂着的样子一致）
         if (capePx != null) addCape();
+
+        // 整个部件一个面都没画（例如空白皮肤、玻璃人等）时不要涂黑，
+        // 只有"这个部件其它面有内容、只是缺了某几面"才补内壁，空皮肤依旧是空的。
+        boolean[] solidPart = new boolean[7];
+        for (Face f : faces) {
+            if (!f.hollow) solidPart[f.part] = true;
+        }
+        faces.removeIf(f -> f.hollow && !solidPart[f.part]);
     }
 
     /**
@@ -482,7 +618,7 @@ public class SkinCanvas extends Canvas {
     private void addCapeFace(int u, int v, int w, int h, double nx, double ny, double nz,
                              double ax, double ay, double az, double bx, double by, double bz,
                              double cx, double cy, double cz, double dx, double dy, double dz) {
-        if (!hasOpaqueIn(capePx, u, v, w, h)) return;
+        if (!hasOpaqueIn(capePx, capeW, capeH, u, v, w, h)) return;
         Face f = new Face();
         f.part = 6;
         f.outer = true;
@@ -496,13 +632,17 @@ public class SkinCanvas extends Canvas {
         faces.add(f);
     }
 
-    /** 指定像素数组的不透明判定（披风用独立贴图，不能查皮肤那一份）。 */
-    private boolean hasOpaqueIn(int[] arr, int u, int v, int w, int h) {
-        if (arr == null) return false;
-        for (int y = v; y < v + h; y++) {
-            for (int x = u; x < u + w; x++) {
-                if (x < 0 || y < 0 || x >= TEX || y >= TEX) continue;
-                if ((arr[y * TEX + x] >>> 24) != 0) return true;
+    /** 指定像素数组的不透明判定（披风用独立贴图，不能查皮肤那一份）。u/v/w/h 是 64 网格坐标。 */
+    private static boolean hasOpaqueIn(int[] arr, int arrW, int arrH, int u, int v, int w, int h) {
+        if (arr == null || arrW <= 0 || arrH <= 0) return false;
+        int kx = Math.max(1, arrW / TEX);
+        int ky = Math.max(1, arrH / TEX);
+        int yEnd = Math.min(arrH, (v + h) * ky);
+        int xEnd = Math.min(arrW, (u + w) * kx);
+        for (int y = Math.max(0, v * ky); y < yEnd; y++) {
+            int row = y * arrW;
+            for (int x = Math.max(0, u * kx); x < xEnd; x++) {
+                if ((arr[row + x] >>> 24) != 0) return true;
             }
         }
         return false;
@@ -519,12 +659,16 @@ public class SkinCanvas extends Canvas {
     /** 统计一个贴图区域里不透明像素的占比，用于判断外层皮肤该不该整块绘制。 */
     private double opaqueRatio(int u, int v, int w, int h) {
         if (pixels == null) return 0.0;
+        int kx = Math.max(1, texW / TEX);
+        int ky = Math.max(1, texH / TEX);
         int total = 0, solid = 0;
-        for (int y = v; y < v + h; y++) {
-            for (int x = u; x < u + w; x++) {
-                if (x < 0 || y < 0 || x >= TEX || y >= TEX) continue;
+        int yEnd = Math.min(texH, (v + h) * ky);
+        int xEnd = Math.min(texW, (u + w) * kx);
+        for (int y = Math.max(0, v * ky); y < yEnd; y++) {
+            int row = y * texW;
+            for (int x = Math.max(0, u * kx); x < xEnd; x++) {
                 total++;
-                if ((pixels[y * TEX + x] >>> 24) >= 128) solid++;
+                if (((pixels[row + x] >>> 24) & 0xFF) >= 128) solid++;
             }
         }
         return total == 0 ? 0.0 : (double) solid / total;
@@ -533,14 +677,7 @@ public class SkinCanvas extends Canvas {
     private boolean hasOpaque(int u, int v, int w, int h) {
         // 还没载入皮肤时 pixels 为 null：这时候问"这块有没有像素"只能回答没有，
         // 不能直接下标访问，否则皮肤库页面一打开就 NPE。
-        if (pixels == null) return false;
-        for (int y = v; y < v + h; y++) {
-            for (int x = u; x < u + w; x++) {
-                if (x < 0 || y < 0 || x >= TEX || y >= TEX) continue;
-                if ((pixels[y * TEX + x] >>> 24) != 0) return true;
-            }
-        }
-        return false;
+        return hasOpaqueIn(pixels, texW, texH, u, v, w, h);
     }
 
     /**
@@ -604,11 +741,14 @@ public class SkinCanvas extends Canvas {
     private void addFace(int part, boolean outer, int ux, int uy, int uw, int uh, double nx, double ny, double nz,
                          double ax, double ay, double az, double bx, double by, double bz,
                          double cx, double cy, double cz, double dx, double dy, double dz) {
-        // 纹理区域整块透明就不画（外皮肤层大量镂空，省掉大量无意义绘制）
-        if (!hasOpaque(ux, uy, uw, uh)) return;
+        // 贴图区域整块透明：外层皮肤 / 披风保持镂空，否则帽檐、袖套会变成实心块；
+        // 本体层则按官网预览的做法补成"暗色内壁"，模型任何角度都不会缺一块。
+        boolean empty = !hasOpaque(ux, uy, uw, uh);
+        if (empty && outer) return;
         Face f = new Face();
         f.part = part;
         f.outer = outer;
+        f.hollow = empty;
         f.p[0] = ax; f.p[1] = ay; f.p[2] = az;
         f.p[3] = bx; f.p[4] = by; f.p[5] = bz;
         f.p[6] = cx; f.p[7] = cy; f.p[8] = cz;
@@ -684,7 +824,7 @@ public class SkinCanvas extends Canvas {
         double W = getWidth(), H = getHeight();
         long t0 = System.nanoTime();
         gc.clearRect(0, 0, W, H);
-        if (tex == null || faces.isEmpty()) {
+        if (!hasSkin() || faces.isEmpty()) {
             gc.setFill(Color.web("#00000022"));
             gc.fillText("选择皮肤后在这里预览", W / 2 - 56, H / 2);
             return;
@@ -1018,6 +1158,11 @@ public class SkinCanvas extends Canvas {
             double nz2 = fny * sinX + nz1 * cosX;
             double lambert = Math.max(0, nx1 * lx + ny1 * ly + nz2 * lz);
             double bright = 0.72 + 0.30 * lambert;
+            // 没画的面不采样贴图，按同一套光照铺成暗色内壁，各朝向明暗略有差别，转过去能看出体积
+            if (f.hollow) {
+                rasterHollow(f, bright);
+                continue;
+            }
             rasterFace(f, bright);
         }
 
@@ -1099,6 +1244,17 @@ public class SkinCanvas extends Canvas {
         if (maxY > bufH - 1) maxY = bufH - 1;
 
         double ux = f.ux, uy = f.uy, uw = f.uw, uh = f.uh;
+        // 纹理按原生分辨率取样：UV 仍在 64 网格里算，乘倍率后直接取原纹素，中间不做任何缩放。
+        // 披风有自己的贴图，不能拿皮肤像素来补，所以源数组和尺寸都跟着面走。
+        int[] srcPx = f.cape ? capePx : pixels;
+        int srcW = f.cape ? capeW : texW;
+        int srcH = f.cape ? capeH : texH;
+        double kx = srcW / (double) TEX;
+        double ky = srcH / (double) TEX;
+        int tuMin = Math.max(0, (int) Math.floor(ux * kx));
+        int tvMin = Math.max(0, (int) Math.floor(uy * ky));
+        int tuMax = Math.min(srcW - 1, (int) Math.ceil((ux + uw) * kx) - 1);
+        int tvMax = Math.min(srcH - 1, (int) Math.ceil((uy + uh) * ky) - 1);
 
         for (int y = minY; y <= maxY; y++) {
             double py = y + 0.5 - sy[0];
@@ -1114,19 +1270,17 @@ public class SkinCanvas extends Canvas {
                 int idx = rowBase + x;
                 if (zz <= zbuf[idx]) continue;
 
-                int tu = (int) (ux + s * uw);
-                int tv = (int) (uy + t * uh);
+                int tu = (int) ((ux + s * uw) * kx);
+                int tv = (int) ((uy + t * uh) * ky);
 
-                if (tu < 0) tu = 0; else if (tu > TEX - 1) tu = TEX - 1;
-                if (tv < 0) tv = 0; else if (tv > TEX - 1) tv = TEX - 1;
-                // 披风有自己的贴图，不能拿皮肤像素来补
-                int[] srcPx = f.cape ? capePx : pixels;
-                int argb = srcPx[tv * TEX + tu];
+                if (tu < tuMin) tu = tuMin; else if (tu > tuMax) tu = tuMax;
+                if (tv < tvMin) tv = tvMin; else if (tv > tvMax) tv = tvMax;
+                int argb = srcPx[tv * srcW + tu];
                 if (((argb >>> 24) & 0xFF) < 128) {
                     // 本体层遇到没画的面（alpha=0）用邻近色补上，否则手臂/背部会露底；
                     // 外皮肤层/披风必须保留镂空，否则帽子、外套、披风边会变成一整块实心
                     if (f.outer || f.cape) continue;
-                    argb = fillPx[tv * TEX + tu];
+                    argb = fillPx[(tv * TEX / srcH) * TEX + (tu * TEX / srcW)];
                     if (argb == 0) continue;
                 }
 
@@ -1137,6 +1291,63 @@ public class SkinCanvas extends Canvas {
                 if (g > 255) g = 255;
                 if (b > 255) b = 255;
                 buf[idx] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                zbuf[idx] = zz;
+            }
+        }
+    }
+
+    /**
+     * 把"整块没画的面"画成暗色内壁（对齐官网预览的效果）：投影、外扩、深度判定都和贴图面一致，
+     * 只是不采样纹理，直接填一层近黑色，让模型在没画贴图的角度看起来仍是实心的。
+     */
+    private void rasterHollow(Face f, double bright) {
+        int gray = (int) (INNER_WALL_GRAY * bright);
+        if (gray > 255) gray = 255;
+        int color = 0xFF000000 | (gray << 16) | (gray << 8) | gray;
+        double[] sx = {f.sx[0], f.sx[1], f.sx[2], f.sx[3]};
+        double[] sy = {f.sy[0], f.sy[1], f.sy[2], f.sy[3]};
+        double[] sz = f.sz;
+
+        double mcx = (sx[0] + sx[1] + sx[2] + sx[3]) * 0.25;
+        double mcy = (sy[0] + sy[1] + sy[2] + sy[3]) * 0.25;
+        for (int i = 0; i < 4; i++) {
+            double vx = sx[i] - mcx, vy = sy[i] - mcy;
+            double len = Math.sqrt(vx * vx + vy * vy);
+            if (len > 1e-6) {
+                sx[i] += vx / len * 0.6;
+                sy[i] += vy / len * 0.6;
+            }
+        }
+
+        double e1x = sx[1] - sx[0], e1y = sy[1] - sy[0];
+        double e2x = sx[3] - sx[0], e2y = sy[3] - sy[0];
+        double det = e1x * e2y - e2x * e1y;
+        if (Math.abs(det) < 1e-9) return;
+
+        double z0 = sz[0], dz1 = sz[1] - z0, dz3 = sz[3] - z0;
+
+        int minX = (int) Math.floor(Math.min(Math.min(sx[0], sx[1]), Math.min(sx[2], sx[3])));
+        int maxX = (int) Math.ceil(Math.max(Math.max(sx[0], sx[1]), Math.max(sx[2], sx[3])));
+        int minY = (int) Math.floor(Math.min(Math.min(sy[0], sy[1]), Math.min(sy[2], sy[3])));
+        int maxY = (int) Math.ceil(Math.max(Math.max(sy[0], sy[1]), Math.max(sy[2], sy[3])));
+        if (minX < 0) minX = 0;
+        if (minY < 0) minY = 0;
+        if (maxX > bufW - 1) maxX = bufW - 1;
+        if (maxY > bufH - 1) maxY = bufH - 1;
+
+        for (int y = minY; y <= maxY; y++) {
+            double py = y + 0.5 - sy[0];
+            int rowBase = y * bufW;
+            for (int x = minX; x <= maxX; x++) {
+                double px = x + 0.5 - sx[0];
+                double s = (px * e2y - e2x * py) / det;
+                if (s < 0 || s > 1) continue;
+                double t = (e1x * py - px * e1y) / det;
+                if (t < 0 || t > 1) continue;
+                double zz = z0 + s * dz1 + t * dz3;
+                int idx = rowBase + x;
+                if (zz <= zbuf[idx]) continue;
+                buf[idx] = color;
                 zbuf[idx] = zz;
             }
         }
