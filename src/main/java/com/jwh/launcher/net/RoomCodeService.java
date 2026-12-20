@@ -13,6 +13,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -490,6 +492,54 @@ public final class RoomCodeService {
     private static volatile Runnable kickedListener;
     private static volatile String clientId = "";
 
+    // 服务端发的虚拟地址（10.144.144.x 里的 x）：进房时先报到拿到号，再去起内核。
+    private static volatile String vipCode = "";
+    private static volatile int vipNumber;
+    private static volatile int vipPrefer;
+    private static volatile CountDownLatch vipLatch;
+
+    /**
+     * 等房间后台把本机的虚拟地址发下来。
+     *
+     * <p>以前地址是客户端自己哈希出来的，两个人可能撞同一个号（252 个格子，约 1/252），撞上
+     * 就等于一个房间里有俩 peer 抢同一个 IP，房主回包只认一条路由，两边轮流断线。现在改成
+     * 报到时由服务端在同一间房内发唯一地址：撞了就换一个空位，客户端只是照着用。</p>
+     *
+     * @param code      完整房间码（必须和 {@link #startPresence} 报的是同一个）
+     * @param timeoutMs 最多等多久；报到还没开始（界面还没调 startPresence）也会在这里等
+     * @return 地址号；0 = 没拿到（没配发号服务 / 网络不通 / 房满），调用方退回本地固定值
+     */
+    public static int awaitVip(String code, long timeoutMs) {
+        String c = canonical(code);
+        if (c.isEmpty() || !configured()) return 0;
+        long start = System.currentTimeMillis();
+        long deadline = start + Math.max(500L, timeoutMs);
+        // 报到线程是界面在 join 之后才拉起来的，可能比这里晚几毫秒；但要是根本没配上
+        // 发号服务（或者界面压根没报到），不能干等满 timeout——1.5 秒没等到就放行退回本地值。
+        long presenceDeadline = start + 1_500L;
+        while (System.currentTimeMillis() < deadline) {
+            CountDownLatch l = vipLatch;
+            if (l != null && c.equals(vipCode)) {
+                try {
+                    if (l.await(Math.max(1L, deadline - System.currentTimeMillis()),
+                            TimeUnit.MILLISECONDS)) break;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            } else {
+                if (System.currentTimeMillis() > presenceDeadline) return 0;
+                try {
+                    Thread.sleep(40L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return c.equals(vipCode) ? vipNumber : 0;
+    }
+
     /**
      * 本机启动器的稳定标识：同一台机器重进房间不会在名单里多出一张重复卡。
      * 写在配置目录的 client-id.txt 里，首次运行生成。
@@ -533,6 +583,17 @@ public final class RoomCodeService {
      */
     public static synchronized void startPresence(String code, String player, String kind,
                                                   String avatar, boolean host) {
+        startPresence(code, player, kind, avatar, host, 0);
+    }
+
+    /**
+     * 开始在房间名单里报到，并把「想继续用哪个虚拟地址」一起交给服务端。
+     *
+     * @param preferVip 希望保留的地址号（{@code 10.144.144.<n>} 的 n）；0 表示随便发。
+     *                  服务端会尽量满足，被同房的人占了就换一个空位再回来。
+     */
+    public static synchronized void startPresence(String code, String player, String kind,
+                                                  String avatar, boolean host, int preferVip) {
         stopPresence();
         if (!configured()) return;
         String c = canonical(code);
@@ -543,6 +604,10 @@ public final class RoomCodeService {
         presenceKind = kind == null ? "" : kind;
         presenceAvatar = avatar != null && avatar.startsWith("http") ? avatar : "";
         presenceHost = host;
+        vipPrefer = preferVip >= 3 && preferVip <= 254 ? preferVip : 0;
+        vipNumber = 0;
+        vipCode = c;
+        vipLatch = new CountDownLatch(1);
         presencing = true;
         Thread t = new Thread(RoomCodeService::presenceLoop, "jwh-room-presence");
         t.setDaemon(true);
@@ -559,6 +624,10 @@ public final class RoomCodeService {
         if (t != null && t.isAlive()) t.interrupt();
         presenceWorker = null;
         presenceCode = "";
+        vipCode = "";
+        vipNumber = 0;
+        vipLatch = null;
+        vipPrefer = 0;
         if (c.isEmpty() || m.isEmpty() || !configured()) return;
         Thread bg = new Thread(() -> {
             try {
@@ -583,6 +652,8 @@ public final class RoomCodeService {
             body.put("kind", presenceKind);
             body.put("avatar", presenceAvatar);
             body.put("host", presenceHost);
+            // 想把上次那个虚拟地址继续用下去：服务端优先满足，被占了就换空位。
+            if (vipPrefer > 0) body.put("vip", vipPrefer);
             try {
                 JSONObject r = postAllow("/api/members/join", body);
                 if (r.optBoolean("kicked", false)) {
@@ -595,11 +666,22 @@ public final class RoomCodeService {
                         } catch (Exception ignored) {
                         }
                     }
+                    CountDownLatch l0 = vipLatch;
+                    if (l0 != null) l0.countDown();
                     return;
+                }
+                int v = r.optInt("vip", 0);
+                if (v >= 3 && v <= 254) {
+                    vipNumber = v;
+                    // 发号成功后固定用这个号续报，别让服务端每轮都重新挑（挑到别的号等于白换）。
+                    vipPrefer = v;
                 }
             } catch (Exception ignored) {
                 // 网络抖动不打断上报：下一轮再试
             }
+            // 第一轮报完就放行等号的那个线程：拿到号（或明确拿不到）都好过干等。
+            CountDownLatch l = vipLatch;
+            if (l != null) l.countDown();
             if (!presencing) return;
             try {
                 Thread.sleep(PRESENCE_MS);

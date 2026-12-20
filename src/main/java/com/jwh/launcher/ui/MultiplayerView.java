@@ -443,7 +443,10 @@ public final class MultiplayerView {
             }
         } catch (Exception ignored) {
         }
-        RoomCodeService.startPresence(code, name, kind, avatar, host);
+        // 房客把本地那个地址号一起报上去：服务端优先发同一个号，被同房的人占了才换空位。
+        // 房主固定 .1，不需要偏好。
+        RoomCodeService.startPresence(code, name, kind, avatar, host,
+                host ? 0 : RelayService.guestIpNumber());
     }
 
     /** 显示 6 位短号。{@code active=false} 表示号已从服务器拿到、但通道还没建好，用灰色区分。 */

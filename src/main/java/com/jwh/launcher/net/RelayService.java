@@ -221,26 +221,48 @@ public final class RelayService {
      *
      * <p>以前所有房客都写死 {@code 10.144.144.2}。一间房里进第二个房客时，虚拟网里就有两个
      * peer 声称自己是同一个 IP，房主的回包只认其中一条路由，于是两边轮流「连接中断 → 重连 →
-     * 再断」，玩家看到的就是「房客一直掉」。现在按本机安装 ID 哈希到
-     * {@code 10.144.144.3–254} 里挑一个固定值：不同玩家落在不同地址，重进同一个房间也不用
-     * 重新分地址（地址变了反而会触发一次提权重启内核）。</p>
+     * 再断」，玩家看到的就是「房客一直掉」。</p>
+     *
+     * <p>之后改成按本机安装 ID 哈希到 {@code 10.144.144.3–254} 里挑一个固定值 —— 但 252 个格子
+     * 纯靠本地随机挑，两个人撞上同一个号就长期撞（约 1/252），掉线问题只是变少没消失。</p>
+     *
+     * <p>现在真正的地址由房间后台发（{@link RoomCodeService#awaitVip}）：服务端在同一间房里
+     * 保证地址唯一，撞了就给你换一个空的。这个方法退化成「上次用过的地址」，只作为发号失败时的
+     * 兜底以及「想继续用哪个号」的偏好提交给服务端。</p>
      */
     private static String guestIp() {
+        return ipFor(guestIpNumber());
+    }
+
+    /** 账号地址号（{@code 10.144.144.<n>} 里的 n）。落盘在 {@code relay\guest-ip.txt}。 */
+    public static int guestIpNumber() {
         Path f = dataDir().resolve("guest-ip.txt");
         try {
             if (Files.isRegularFile(f)) {
                 String s = Files.readString(f, StandardCharsets.US_ASCII).trim();
                 int n = Integer.parseInt(s);
-                if (n >= 3 && n <= 254) return "10.144.144." + n;
+                if (n >= 3 && n <= 254) return n;
             }
         } catch (Exception ignored) {
         }
         int n = 3 + (int) Math.floorMod(java.util.UUID.randomUUID().hashCode(), 252);
+        rememberGuestIpNumber(n);
+        return n;
+    }
+
+    /** 把地址号落盘：下次进房时优先向后台要同一个号，免得每次重进都换地址重启内核。 */
+    public static void rememberGuestIpNumber(int n) {
+        if (n < 3 || n > 254) return;
         try {
             Files.createDirectories(dataDir());
-            Files.writeString(f, Integer.toString(n), StandardCharsets.US_ASCII);
+            Files.writeString(dataDir().resolve("guest-ip.txt"), Integer.toString(n),
+                    StandardCharsets.US_ASCII);
         } catch (IOException ignored) {
         }
+    }
+
+    /** 地址号 → 完整虚拟地址。 */
+    public static String ipFor(int n) {
         return "10.144.144." + n;
     }
 
@@ -859,7 +881,17 @@ public final class RelayService {
             throw new IOException("房间码不完整，无法派生联机网络。");
         }
 
-        String vip = guestIp();
+        // 地址由房间后台发：同一间房里服务端保证唯一，撞号就换一个空位。
+        // 拿不到（没配发号服务 / 网络断了）才退回本地那个固定值，行为和以前一致。
+        if (!current(gen)) return;
+        setState(State.of("guest-starting", code, "", "正在向房间后台申请本机虚拟地址…"));
+        int local = guestIpNumber();
+        int assigned = RoomCodeService.awaitVip(code, 6_000L);
+        String vip = assigned >= 3 && assigned <= 254 ? ipFor(assigned) : ipFor(local);
+        if (assigned >= 3 && assigned <= 254 && assigned != local) {
+            // 服务端给了我另一个号（原来那个被同房的人占了）：记下来，下次优先要它。
+            rememberGuestIpNumber(assigned);
+        }
         if (!processAlive() || !activeNetwork.equals(networkName(code)) || !hasVirtualIp(vip)) {
             if (!current(gen)) return;
             setState(State.of("guest-starting", code, "", "正在申请管理员权限并启动联机内核…"));
