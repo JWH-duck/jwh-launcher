@@ -54,12 +54,17 @@ public final class RelayService {
 
     /** 公共中继节点。拉不到线上列表时用这份兜底（2026-11-15 全部实测 PEER=1）。 */
     private static final String[] FALLBACK_NODES = {
+            // 自建节点（香港机房，和发号服务同一台）：排最前，连不上会被探测自动剔除。
+            "tcp://149.88.94.27:11010",
             "tcp://43.228.79.100:11010",
             "tcp://225284.xyz:11010",
             "tcp://183.230.36.171:11010",
             "tcp://easytier.weiai.org.cn:11010",
             "tcp://et.sumnight.top:11010",
     };
+
+    /** 节点延迟上限：超过这个值的节点不给内核用（见 {@link #byLatency}）。 */
+    private static final long MAX_NODE_RTT_MS = 180L;
 
     private static final String EXE = "easytier-core.exe";
     private static final String[] COMPANIONS = {"Packet.dll", "WinDivert64.sys", "wintun.dll"};
@@ -375,6 +380,13 @@ public final class RelayService {
         List<String> out = new ArrayList<>();
         for (long[] r : rows) {
             if (reachable > 0 && r[0] == Long.MAX_VALUE) continue;
+            // 能连上不等于能用：跨国公共中继 TCP 握手 280ms 起，实际转发游戏包只会更差，
+            // 房主一旦被排到这种节点上，房客看到的就是「先卡住、再连接超时」。低延迟的够两个就够，
+            // 高延迟的直接不给内核；全都很慢时（比如人在境外）还是保留，总比一个节点都没有强。
+            if (r[0] > MAX_NODE_RTT_MS && out.size() >= 2) {
+                System.err.println("[RELAY] 跳过高延迟节点 " + in.get((int) r[1]) + " rtt=" + r[0] + "ms");
+                continue;
+            }
             out.add(in.get((int) r[1]));
         }
         return out;
