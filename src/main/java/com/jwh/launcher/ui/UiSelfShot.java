@@ -533,7 +533,10 @@ public final class UiSelfShot {
 
     /** 截主页导览第 idx 页，再递归截下一页。 */
     private static void shotHomeSlide(Object homeView, Stage stage, File out, int idx) {
-        if (idx > 0) {
+        // 先暂停轮播再切页：启动耗时不定，8 秒的自动轮播可能已经悄悄切走了第 0 页，
+        // 之前截出来的「首图」其实是第 2 页，发版预览图对不上更新卡。
+        pauseGuideTimer(homeView);
+        {
             try {
                 Method m = homeView.getClass().getDeclaredMethod("setGuideSlide", int.class);
                 m.setAccessible(true);

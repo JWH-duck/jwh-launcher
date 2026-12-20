@@ -346,8 +346,15 @@ public final class RelayService {
             int c = Long.compare(x[0], y[0]);
             return c != 0 ? c : Long.compare(x[1], y[1]);
         });
+        // 连不上的节点直接不给内核：以前只是把它们排到最后，内核照样每秒去重连一次
+        // （日志里那条「connect timeout after 1.9995774s」就是这么刷出来的），
+        // 既白占 IO 又让路径反复切换。全都不通时才保留原列表，别一件都不剩。
+        long reachable = rows.stream().filter(r -> r[0] != Long.MAX_VALUE).count();
         List<String> out = new ArrayList<>();
-        for (long[] r : rows) out.add(in.get((int) r[1]));
+        for (long[] r : rows) {
+            if (reachable > 0 && r[0] == Long.MAX_VALUE) continue;
+            out.add(in.get((int) r[1]));
+        }
         return out;
     }
 
@@ -406,8 +413,9 @@ public final class RelayService {
         a.append("'--instance-name','jwh-relay',");
         a.append("'--enable-kcp-proxy',");
         // 内核默认只把启动段打到 stdout，会话中途的断链/重连一条都不留，掉线后根本没法复盘。
-        // 这里让它自己落文件日志（按 8MB × 3 个滚动），出问题时能直接看是哪条 peer 掉的。
-        a.append("'--file-log-level','info',");
+        // 但 info 级别会把每一次 KCP 发包都写下来（实测 8MB 的日志 5 分钟就写满三个），
+        // 磁盘 IO 反过来又拖慢转发、放大掉线。这里只留 warn 以上：断链、超时、重连照样记。
+        a.append("'--file-log-level','warn',");
         a.append("'--file-log-dir','").append(etLogs.toAbsolutePath().toString().replace("'", "''")).append("',");
         a.append("'--file-log-size','8','--file-log-count','3',");
         a.append("'-l','tcp://0.0.0.0:0','-l','udp://0.0.0.0:0'");

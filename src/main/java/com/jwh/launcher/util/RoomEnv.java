@@ -267,6 +267,20 @@ public final class RoomEnv {
             }
         }
         String mc = v == null || v.mcBase() == null || v.mcBase().isBlank() ? versionId : v.mcBase();
+        // 整合包实例（尤其 PCL/HMCL 导出的那种）常常整份照抄加载器的 json，id 却换成了包名：
+        // 「Create-1.21.1-Fabric」这种既没有 inheritsFrom、也解析不出基础版本，mc 会退化成一整串包名，
+        // 跟房主的 1.21.1 一比就判「游戏版本不同」，玩家明明装的是同一个包还是被拦着。
+        // 这里从 id 里捞一个 MC 版本号收尾。
+        if (mc.equals(versionId)) {
+            java.util.regex.Matcher mm = java.util.regex.Pattern
+                    .compile("(?<!\\d)(1\\.\\d{1,2}(?:\\.\\d{1,2})?)(?!\\d)").matcher(versionId);
+            String pick = "";
+            while (mm.find()) {
+                // 多个候选时取最长（1.21.1 优先于 1.21）
+                if (mm.group(1).length() >= pick.length()) pick = mm.group(1);
+            }
+            if (!pick.isEmpty()) mc = pick;
+        }
         String loaderName = v == null ? null : v.loaderName();
         String loaderVer = v == null ? null : v.loaderVer();
         if (loaderName != null && (loaderVer == null || loaderVer.isBlank())) {
@@ -378,6 +392,53 @@ public final class RoomEnv {
     }
 
     /**
+     * Mod 的「项目基名」：去掉 .jar、构建号、MC 版本段和加载器后缀后剩下的那一段，用来认
+     * 「同一个 Mod 的不同构建」。
+     *
+     * <p>例：{@code sodium-fabric-0.6.13+build.1.jar}、{@code sodium-0.6.12.jar}、
+     * {@code Sodium-1.20.1-0.5.8.jar} 都归到 {@code sodium}；
+     * {@code jei-1.20.1-forge-15.2.0.27.jar} 归到 {@code jei}。</p>
+     */
+    public static String baseKey(String name) {
+        String s = lower(name);
+        if (s.endsWith(".jar")) s = s.substring(0, s.length() - 4);
+        // 从第一个「像版本 / 加载器 / MC 版本」的段开始整段砍掉。之所以不从尾巴往前扔，
+        // 是因为尾部常跟一个自由后缀（create-1.20.1-0.5.1.f 的 f），从尾巴扔会一步卡死。
+        String[] parts = s.split("[-_ .]+");
+        int cut = parts.length;
+        for (int i = 1; i < parts.length; i++) {
+            if (parts[i].isEmpty() || looksLikeVersionOrTag(parts[i])) {
+                cut = i;
+                break;
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < cut; i++) {
+            if (parts[i].isEmpty()) continue;
+            if (sb.length() > 0) sb.append('-');
+            sb.append(parts[i]);
+        }
+        String k = sb.toString();
+        return k.isEmpty() ? s : k;
+    }
+
+    /** 这一段是不是版本号 / 加载器名 / MC 版本这种「跟构建走」的尾巴。 */
+    private static boolean looksLikeVersionOrTag(String p) {
+        switch (p) {
+            case "fabric": case "forge": case "neoforge": case "quilt": case "rift":
+            case "mc": case "minecraft": case "mod": case "jar":
+            case "all": case "dev": case "release": case "beta": case "alpha":
+            case "snapshot": case "rc": case "pre": case "hotfix": case "universal":
+            case "universial": case "client": case "server": case "common":
+                return true;
+            default:
+                break;
+        }
+        // 0.6.13 / v1.2.3 / 1.20.1 / 0.6.13+build.1 / 47.4.29 / 15.2.0.27
+        return p.matches("v?\\d+(\\D.*)?"); 
+    }
+
+    /**
      * 房主环境（this）与房客当前实例（mine）的差异；mine 为 null 表示房客没有可比的实例。
      *
      * <p>Mod 先按内容（SHA-1）配对：同一份字节就算被改了文件名也算一致 —— 玩家把
@@ -411,17 +472,20 @@ public final class RoomEnv {
             versionMismatch = true;
         } else if (!loaderVersion.isEmpty() && !mine.loaderVersion.isEmpty()
                 && !loaderVersion.equals(mine.loaderVersion)) {
+            // 只提示、不拦：同一个加载器的小版本差（Forge 47.3 / 47.4 这类）照样能连上房主的局，
+            // 以前把它算成「环境不一致」会把玩家卡在安装框前，明明能进游戏也被要求重下一遍。
             lines.add("加载器版本不同：房主 " + loaderLabel() + " " + loaderVersion
-                    + "，你 " + mine.loaderVersion + "。");
+                    + "，你 " + mine.loaderVersion + "（一般能进，崩了再对齐）。");
             bits.add("加载器版本不同");
-            versionMismatch = true;
         }
 
         // 房客侧建两张表：按内容（SHA-1）和按文件名，内容优先
         java.util.Map<String, java.util.ArrayDeque<ModFile>> bySha = new java.util.HashMap<>();
         java.util.Map<String, ModFile> byName = new java.util.HashMap<>();
+        java.util.Map<String, java.util.ArrayDeque<ModFile>> byBase = new java.util.HashMap<>();
         for (ModFile m : mine.mods) {
             byName.putIfAbsent(lower(m.name()), m);
+            byBase.computeIfAbsent(baseKey(m.name()), k -> new java.util.ArrayDeque<>()).add(m);
             String h = normHash(m.sha1());
             if (!h.isEmpty()) bySha.computeIfAbsent(h, k -> new java.util.ArrayDeque<>()).add(m);
         }
@@ -454,6 +518,22 @@ public final class RoomEnv {
                 }
             }
             if (hit == null) {
+                // 最后一层：按「项目基名」认。玩家自己下的 Mod 文件名常带构建号 / 加载器后缀
+                // （sodium-fabric-0.6.13+build.1.jar 对房主的 sodium-0.6.12.jar），内容肯定不同，
+                // 但那就是同一个 Mod，进游戏一般照常能连 —— 以前没有这一层，整份被判成「缺 Mod」，
+                // 于是玩家明明自己对齐过 Mod，还是被大厅拦着重下一遍。
+                java.util.ArrayDeque<ModFile> qb = byBase.get(baseKey(m.name()));
+                while (qb != null && !qb.isEmpty() && hit == null) {
+                    ModFile c = qb.poll();
+                    if (!used.contains(c)) hit = c;
+                }
+                if (hit != null) {
+                    used.add(hit);
+                    contentDiff.add(m);
+                    continue;
+                }
+            }
+            if (hit == null) {
                 missing.add(m);
             } else {
                 used.add(hit);
@@ -470,7 +550,8 @@ public final class RoomEnv {
             bits.add("缺 " + missing.size() + " 个 Mod");
         }
         if (!contentDiff.isEmpty()) {
-            lines.add("Mod 版本不同：" + contentDiff.size() + " 个同名文件内容不一样（房主换过版本）。");
+            lines.add("Mod 版本可能不同：" + contentDiff.size() + " 个（房主那批是另一个构建，文件名不一样）。"
+                    + "这种一般照常能进，崩了再点「对齐环境」。");
             bits.add(contentDiff.size() + " 个 Mod 版本不同");
         }
         if (!extra.isEmpty()) {

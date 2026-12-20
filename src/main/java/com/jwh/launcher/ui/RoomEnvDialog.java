@@ -124,35 +124,42 @@ public final class RoomEnvDialog {
         }
     }
 
-    /** 版本号 + 加载器（含版本号）是否对得上（不读 Mod 字节）。 */
+    /** 版本号 + 加载器类型是否对得上（不读 Mod 字节；加载器小版本不参与粗筛）。 */
     private static boolean metaMatches(RoomEnv host, com.jwh.launcher.game.LocalVersions.LocalVersion v) {
         String mc = v.mcBase() == null ? "" : v.mcBase();
         if (!host.mcVersion.equals(mc)) return false;
-        if (!host.loader.equals(RoomEnv.loaderKind(v.loaderName()))) return false;
-        String lv = v.loaderVer() == null ? "" : v.loaderVer().trim();
-        return host.loaderVersion.isEmpty() || lv.isEmpty() || host.loaderVersion.equals(lv);
+        return host.loader.equals(RoomEnv.loaderKind(v.loaderName()));
     }
 
-    /** Mod 文件名集合是否一致（跳过皮肤模组；不看内容）。 */
+    /**
+     * 这个实例的 Mod 是否「够用」：房主清单里的每个 Mod 都能在它 mods 里按文件名或基名认出来
+     * （房客自己多装的辅助 Mod 不管）。
+     *
+     * <p>以前要求文件名集合完全相等，玩家把 Mod 换成同一项目的另一个构建（文件名带自己的
+     * 构建号）就直接被筛掉，于是一个可用实例都找不到，界面一路劝他去重新下载。</p>
+     */
     private static boolean namesMatch(com.jwh.launcher.config.LauncherConfig config, RoomEnv host, String id) {
-        java.util.Map<String, Integer> want = new java.util.HashMap<>();
-        for (RoomEnv.ModFile m : host.mods) {
-            want.merge(m.name().toLowerCase(java.util.Locale.ROOT), 1, Integer::sum);
-        }
+        if (host.mods.isEmpty()) return true;
         java.nio.file.Path mods = config.gameDirFor(id).resolve("mods");
-        if (!Files2.isDir(mods)) return want.isEmpty();
+        if (!Files2.isDir(mods)) return false;
+        java.util.Set<String> names = new java.util.HashSet<>();
+        java.util.Set<String> keys = new java.util.HashSet<>();
         try (var s = java.nio.file.Files.list(mods)) {
             for (java.nio.file.Path p : s.toList()) {
                 if (!java.nio.file.Files.isRegularFile(p)) continue;
                 String n = p.getFileName().toString();
                 if (!n.toLowerCase(java.util.Locale.ROOT).endsWith(".jar")) continue;
                 if (RoomEnv.isSkinMod(n)) continue;
-                want.merge(n.toLowerCase(java.util.Locale.ROOT), -1, Integer::sum);
+                names.add(n.toLowerCase(java.util.Locale.ROOT));
+                keys.add(RoomEnv.baseKey(n));
             }
         } catch (Exception e) {
             return false;
         }
-        for (int c : want.values()) if (c != 0) return false;
+        for (RoomEnv.ModFile m : host.mods) {
+            if (names.contains(m.name().toLowerCase(java.util.Locale.ROOT))) continue;
+            if (!keys.contains(RoomEnv.baseKey(m.name()))) return false;
+        }
         return true;
     }
 
