@@ -2164,6 +2164,10 @@ public class HomeView {
      * 每次发版在这里加一条，卡片自动取当前版本；查不到就显示最新一条，不再定格旧内容。
      */
     private static final String[][] GUIDE_CHANGELOG = {
+            {"1.1.20",
+                    "进服弹「无效会话」修好：启动器不再每次启动都把皮肤站令牌续期作废",
+                    "令牌真失效时先弹窗让你重登，不再带着死令牌进游戏",
+                    "网络抖动只提示不拦人，联机大厅和穿透进服都走这套判断"},
             {"1.1.19",
                     "联机卡顿、连接超时修好：不再被塞进 280ms 的美国节点",
                     "自建香港中继提到首位，实测 65ms 上下",
@@ -2792,6 +2796,15 @@ public class HomeView {
         LauncherConfig.Account acc;
         try {
             acc = app.auth.currentAccount(true);
+        } catch (com.jwh.launcher.auth.AuthService.NeedRelogin ne) {
+            // 带着站点已判死的令牌启动，进服 100% 被回「无效会话」；先在这里说清楚并直接去登录
+            boolean go = Ui.confirm("皮肤站登录已失效",
+                    ne.getMessage() + "\n\n"
+                            + "带着这个令牌进游戏，主菜单会红字提示「无效会话（请尝试重启游戏及启动器）」，"
+                            + "进开了身份验证的房间还会被直接踢出来。这次启动已经拦下来了。\n\n"
+                            + "点「确定」现在打开账号页重新登录皮肤站账号；点「否」取消这次启动。");
+            if (go) app.showLogin();
+            return;
         } catch (Exception e) {
             Ui.error("账号登录失败", e);
             return;

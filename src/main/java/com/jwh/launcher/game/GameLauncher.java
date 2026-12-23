@@ -1861,6 +1861,12 @@ public class GameLauncher {
         pb.directory(lc.workingDir().toFile());
         pb.redirectErrorStream(true);
         Process p = pb.start();
+        // 自动指令悬浮窗：跟着这一局起来（插件没装/没开时内部直接返回）
+        try {
+            com.jwh.launcher.plugin.AutoCommandPlugin.onGameStarted(p.pid(), config, lc.workingDir());
+        } catch (Throwable t) {
+            System.err.println("[JWH] 自动指令挂载异常：" + t);
+        }
         // 房主端口识别的两条依据：①知道是哪个进程开的（扫描只认它）；
         // ②游戏内 agent 自己在 stdout 上打出准确端口，比扫端口可靠。
         if (com.jwh.launcher.net.RelayService.isHostingRoom()) {
@@ -1875,6 +1881,11 @@ public class GameLauncher {
                 int buffered = 0;
                 while ((line = reader.readLine()) != null) {
                     if (logLine != null) logLine.accept(line);
+                    // 自动指令：把进出世界的玩家名实时喂给传送面板的候选名单
+                    try {
+                        com.jwh.launcher.plugin.AutoCommandPlugin.onGameOutput(p.pid(), line);
+                    } catch (Throwable ignored) {
+                    }
                     if (logFile0 != null) {
                         try {
                             logFile0.write(line);
@@ -1919,6 +1930,10 @@ public class GameLauncher {
                 if (onExit != null) onExit.accept(code);
             } catch (InterruptedException ignored) {
             } finally {
+                try {
+                    com.jwh.launcher.plugin.AutoCommandPlugin.onGameExited();
+                } catch (Throwable ignored) {
+                }
                 if (logFile0 != null) {
                     try {
                         logFile0.close();

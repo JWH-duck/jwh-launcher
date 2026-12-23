@@ -184,37 +184,49 @@ public class AuthService {
     }
 
     /**
-     * 皮肤站账号：启动前预检令牌，过期就用 clientToken 静默续期并写回配置。
+     * 皮肤站账号：启动前预检令牌，失效/快过期就续期并写回配置。
      *
-     * <p>皮肤站令牌有有效期，以前只在登录那一下拿到令牌、之后从不续期：令牌一过期，客户端
-     * 拿它去 {@code session/minecraft/join} 就会被站点回 403
-     * “Invalid access token, please re-login.”，游戏里只显示“无效会话（请尝试重启游戏）”。
-     * 这里补上主流启动器的做法——每次启动前 validate，不通过就 refresh。
+     * <p>令牌的生命周期必须在这里守住，否则玩家侧只会看到游戏主菜单红字
+     * 「无效会话（请尝试重启游戏及启动器）」——那是客户端拿死令牌去校验的必然结果：
+     * <ul>
+     *   <li>预检只认站点状态码（{@link LittleSkinAuth#checkToken}）：204 无响应体也算有效。
+     *       旧实现把 204 当异常 → 每次启动都续期 → 站点把旧令牌作废 → 正在跑的游戏进服被回
+     *       Invalid access token，这既是「无效会话」的来源，也让令牌反复被自己作废。</li>
+     *   <li>离过期不足 {@link #RENEW_BEFORE_MS} 就先续期，别等到进服那一刻刚好过期。</li>
+     *   <li>站点明确判死且续期也失败时抛 {@link NeedRelogin}：<b>不再带着死令牌启动</b>。
+     *       带死令牌启动 100% 会被正版验证的服务器回「无效会话」，启动器必须先把话说明白。</li>
+     *   <li>纯网络问题（连不上、5xx）保留原令牌照常启动——很多玩家走穿透/代理，
+     *       不能因为一次预检超时挡住启动。</li>
+     * </ul>
      *
-     * <p>站点明确说令牌无效且续期也失败时才提示重新登录；纯网络问题时保留原令牌继续启动
-     * （很多玩家只是走内网穿透/代理，不能因为一次预检超时就挡住启动）。
+     * @throws NeedRelogin 令牌已被站点判定失效且自动续期失败，必须让玩家重新登录
      */
     public LauncherConfig.Account renewLittleSkin(LauncherConfig.Account acc) {
         lastWarning = "";
         String apiRoot = (acc.lsApiRoot == null || acc.lsApiRoot.isBlank())
                 ? LittleSkinAuth.DEFAULT_API : acc.lsApiRoot;
+        // 另一个窗口可能刚续期过：磁盘上的令牌比内存里的新，就先采用，别拿旧令牌去续期（会互相作废）
+        adoptNewerDiskToken(acc);
         String token = acc.accessToken == null ? "" : acc.accessToken;
         if (token.isBlank()) {
             lastWarning = "当前皮肤站账号没有本地令牌，加入正版验证（online-mode=true）的服务器会被拒绝；"
                     + "请到「账号」页重新登录皮肤站账号。";
             return acc;
         }
-        LittleSkinAuth.SkinError dead;
-        try {
-            dead = LittleSkinAuth.validateOrError(apiRoot, token, acc.refreshToken);
-        } catch (Exception net) {
-            lastWarning = "皮肤站令牌预检没连上（" + brief(net) + "），已按现有令牌直接启动；"
-                    + "若进服被踢并提示“无效会话”，请重试一次或到「账号」页重新登录。";
-            return acc;
+        long now = System.currentTimeMillis();
+        boolean nearExpiry = acc.expiresAt > 0 && acc.expiresAt - now < RENEW_BEFORE_MS;
+
+        LittleSkinAuth.TokenCheck chk = null;
+        if (!nearExpiry) {
+            chk = LittleSkinAuth.checkToken(apiRoot, token, acc.refreshToken);
+            if (chk.state == LittleSkinAuth.TokenState.VALID) return acc;
+            if (chk.state == LittleSkinAuth.TokenState.UNKNOWN) {
+                lastWarning = "皮肤站令牌预检没连上（" + chk.message + "），已按现有令牌直接启动；"
+                        + "若进服被踢并提示“无效会话”，请重试一次或到「账号」页重新登录。";
+                return acc;
+            }
         }
-        if (dead == null) {
-            return acc; // 令牌仍然有效
-        }
+        boolean knownDead = chk != null && chk.state == LittleSkinAuth.TokenState.DEAD;
         try {
             LittleSkinAuth.Result r = LittleSkinAuth.refresh(apiRoot, token, acc.refreshToken);
             if (r.accessToken != null && !r.accessToken.isBlank()) acc.accessToken = r.accessToken;
@@ -226,18 +238,88 @@ public class AuthService {
                 acc.userName = r.profileName;
             }
             save();
-            lastWarning = "皮肤站令牌已过期，启动前已自动续期（" + acc.displayName + "）。";
+            System.err.println("[JWH] 皮肤站令牌已续期：" + acc.displayName
+                    + "（有效期至 " + new java.util.Date(acc.expiresAt) + "）");
+            lastWarning = (knownDead ? "皮肤站令牌已失效，启动前已自动续期（" : "皮肤站令牌即将过期，启动前已自动续期（")
+                    + acc.displayName + "）。";
         } catch (Exception e) {
-            lastWarning = "皮肤站令牌已失效且自动续期失败（" + brief(e) + "）：请到「账号」页重新登录皮肤站账号，"
-                    + "否则加入正版验证（online-mode=true）的服务器会提示“无效会话”。";
+            if (knownDead) {
+                markDead(acc);
+                throw new NeedRelogin(acc.displayName + " 的皮肤站令牌已被站点判定失效，自动续期也失败："
+                        + brief(e));
+            }
+            // 只是「快过期」但预检没做过：续期失败时再看一眼令牌到底还能不能用
+            LittleSkinAuth.TokenCheck again = LittleSkinAuth.checkToken(apiRoot, token, acc.refreshToken);
+            if (again.state == LittleSkinAuth.TokenState.DEAD) {
+                markDead(acc);
+                throw new NeedRelogin(acc.displayName + " 的皮肤站令牌已失效（" + again.message + "）");
+            }
+            lastWarning = "皮肤站令牌预检/续期没成功（" + brief(e) + "），已按现有令牌直接启动；"
+                    + "若进服被踢并提示“无效会话”，请到「账号」页重新登录。";
         }
         return acc;
+    }
+
+    /** 令牌剩余有效期不足这个时长就先续期，避免「启动时还有效、进服时刚过期」。 */
+    private static final long RENEW_BEFORE_MS = 24L * 60 * 60 * 1000;
+
+    /**
+     * 皮肤站令牌已失效且自动续期失败：必须重新登录，不能带着死令牌启动。
+     * 由启动流程捕获后弹「去重新登录」，避免玩家只在游戏里看到「无效会话」。
+     */
+    public static class NeedRelogin extends RuntimeException {
+        public NeedRelogin(String msg) {
+            super(msg);
+        }
+    }
+
+    /**
+     * 同一台机器可能开着多个启动器窗口，令牌续期后只有其中一个写盘；
+     * 另一个窗口内存里还是旧令牌，拿它去续期/启动就会把新令牌顶掉或直接失效。
+     * 这里先看磁盘上是不是有更新（过期时间更晚）的同账号令牌，有就采用。
+     */
+    private boolean adoptNewerDiskToken(LauncherConfig.Account acc) {
+        try {
+            LauncherConfig disk = ConfigManager.load();
+            if (disk == null || disk.accounts == null) return false;
+            for (LauncherConfig.Account a : disk.accounts) {
+                if (a == null || a.type != acc.type) continue;
+                if (a.uuid == null || !a.uuid.equalsIgnoreCase(acc.uuid)) continue;
+                if (a.accessToken == null || a.accessToken.isBlank()) continue;
+                if (a.accessToken.equals(acc.accessToken)) continue;
+                if (a.expiresAt <= acc.expiresAt) continue;
+                acc.accessToken = a.accessToken;
+                acc.refreshToken = a.refreshToken;
+                acc.expiresAt = a.expiresAt;
+                return true;
+            }
+        } catch (Exception ignored) {
+            // 磁盘配置读不出来就按内存里的走
+        }
+        return false;
     }
 
     private static String brief(Exception e) {
         String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         m = m.replace('\n', ' ').trim();
         return m.length() > 90 ? m.substring(0, 90) + "…" : m;
+    }
+
+    /**
+     * 令牌已被站点判死：把账号的过期时间写成 0 并落盘。
+     *
+     * <p>否则账号页仍按「未过期」把它显示成已登录，玩家会反复选中它、反复撞同一堵墙。
+     * 写成 0 之后账号页会显示成需要重新登录，和真实状态一致。
+     */
+    private void markDead(LauncherConfig.Account acc) {
+        try {
+            if (acc.expiresAt == 0L) return;
+            acc.expiresAt = 0L;
+            save();
+            System.err.println("[JWH] 皮肤站令牌已失效，账号标记为需重新登录：" + acc.displayName);
+        } catch (Exception ignored) {
+            // 落盘失败不影响「这次启动被拦住」
+        }
     }
 
     public void removeAccount(int index) {

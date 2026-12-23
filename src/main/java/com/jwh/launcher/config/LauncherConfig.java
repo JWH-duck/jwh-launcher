@@ -95,6 +95,18 @@ public class LauncherConfig {
     /** 次要文字颜色（hex，#9aa0a6） */
     public String dimColor = "";
 
+    // ===== 自动指令插件（启动器内置，原版客户端也能用，不依赖任何加载器） =====
+    /** 是否已安装（未安装时「更多 → 自动指令」显示下载按钮） */
+    public boolean autoCmdInstalled = false;
+    /** 是否启用：关闭后游戏启动不再挂悬浮窗 */
+    public boolean autoCmdEnabled = false;
+    /** 悬浮窗吸附边：0 左 1 右 2 上 3 下 */
+    public int autoCmdDockSide = 0;
+    /** 吸附位置；-1 = 默认贴左下 */
+    public int autoCmdDockPos = -1;
+    /** 列表滚动位置 */
+    public int autoCmdScroll = 0;
+
     /**
      * Microsoft OAuth 客户端 ID（可选）。
      * 留空使用内置默认（Minecraft 官方公共 client_id）；
@@ -218,6 +230,11 @@ public class LauncherConfig {
         o.put("bgImagePath", bgImagePath);
         o.put("textColor", textColor);
         o.put("dimColor", dimColor);
+        o.put("autoCmdInstalled", autoCmdInstalled);
+        o.put("autoCmdEnabled", autoCmdEnabled);
+        o.put("autoCmdDockSide", autoCmdDockSide);
+        o.put("autoCmdDockPos", autoCmdDockPos);
+        o.put("autoCmdScroll", autoCmdScroll);
         o.put("microsoftClientId", microsoftClientId);
         o.put("microsoftRedirectUri", microsoftRedirectUri);
         o.put("roomServer", roomServer);
@@ -269,6 +286,11 @@ public class LauncherConfig {
         if (o.has("bgImagePath")) c.bgImagePath = o.optString("bgImagePath", "");
         if (o.has("textColor")) c.textColor = o.optString("textColor", "");
         if (o.has("dimColor")) c.dimColor = o.optString("dimColor", "");
+        if (o.has("autoCmdInstalled")) c.autoCmdInstalled = o.optBoolean("autoCmdInstalled", false);
+        if (o.has("autoCmdEnabled")) c.autoCmdEnabled = o.optBoolean("autoCmdEnabled", false);
+        if (o.has("autoCmdDockSide")) c.autoCmdDockSide = Math.max(0, Math.min(3, o.optInt("autoCmdDockSide", 0)));
+        if (o.has("autoCmdDockPos")) c.autoCmdDockPos = o.optInt("autoCmdDockPos", -1);
+        if (o.has("autoCmdScroll")) c.autoCmdScroll = Math.max(0, o.optInt("autoCmdScroll", 0));
         if (o.has("microsoftClientId")) c.microsoftClientId = o.optString("microsoftClientId", "");
         if (o.has("microsoftRedirectUri")) c.microsoftRedirectUri = o.optString("microsoftRedirectUri", "");
         // 旧配置里为空（= 没有发号服务）时自动升级成内置服务，老用户升级后也能直接拿 6 位短号。

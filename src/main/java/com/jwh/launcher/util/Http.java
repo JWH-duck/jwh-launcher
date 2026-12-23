@@ -479,6 +479,25 @@ public final class Http {
         return resp.body();
     }
 
+    /**
+     * POST JSON 并返回原始状态码 + 响应体，<b>不把 4xx 当异常抛出</b>。
+     *
+     * <p>Yggdrasil 的 {@code /authserver/validate} 校验通过时返回 204 No Content，响应体是空的；
+     * 走 {@link #postJson} 会因为「body 解析不出来」被上层当成「皮肤站返回了空响应」→ 判定令牌失效。
+     * 结果是每次启动都去续期，而续期又会把旧令牌作废，正在运行的游戏进服时就被回「无效会话」。
+     * 令牌校验这类「只看状态码」的接口必须走这里。</p>
+     */
+    public static HttpResult postJsonRaw(String url, String jsonBody) throws IOException, InterruptedException {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(60))
+                .header("User-Agent", UA)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody, java.nio.charset.StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<String> resp = CLIENT.send(req, HttpResponse.BodyHandlers.ofString());
+        return new HttpResult(resp.statusCode(), resp.body());
+    }
+
     /** POST JSON（带自定义请求头，如 CurseForge 的 x-api-key）。 */
     public static String postJson(String url, Map<String, String> headers, String jsonBody)
             throws IOException, InterruptedException {

@@ -166,7 +166,7 @@ public class MoreView {
 
         GridPane actions = grid();
         add(actions, actionCard("about", "关于", () -> app.showAboutFromMore()), 0, 0);
-        add(actions, actionCard("command", "自动指令", () -> app.showToast("自动指令内容还在整理中")), 1, 0);
+        add(actions, actionCard("command", "自动指令", this::openAutoCommands), 1, 0);
         add(actions, actionCard("thanks", "团队鸣谢", () -> app.showToast("团队鸣谢内容还在整理中")), 2, 0);
         add(actions, emptyCard(), 3, 0);
         add(actions, emptyCard(EMPTY_H), 0, 1);
@@ -322,6 +322,205 @@ public class MoreView {
                 + "-fx-background-radius:12;"
                 + "-fx-border-color:" + (hover ? CARD_BORDER_HOVER : CARD_BORDER) + ";"
                 + "-fx-border-width:1; -fx-border-radius:12;";
+    }
+
+    // ------------------------------------------------------------------ 自动指令
+
+    /**
+     * 「自动指令」面板：下载安装、开/关、卸载。
+     *
+     * <p>插件本体在启动器里，不写游戏目录、不进 mods、不依赖任何加载器，
+     * 所以这里「下载」只是把插件登记到 %APPDATA%\JWH-Launcher\plugins\auto-commands。</p>
+     */
+    private void openAutoCommands() {
+        for (Node n : root.getChildren()) {
+            if ("autocmd-layer".equals(n.getId())) {
+                return;
+            }
+        }
+
+        StackPane layer = new StackPane();
+        layer.setId("autocmd-layer");
+        layer.setStyle("-fx-background-color:rgba(10,7,16,0.62);");
+        layer.setOnMouseClicked(e -> {
+            if (e.getTarget() == layer) {
+                root.getChildren().remove(layer);
+            }
+        });
+
+        VBox card = new VBox(12);
+        card.setMaxWidth(568);
+        card.setMinWidth(568);
+        card.setMaxHeight(Region.USE_PREF_SIZE);
+        card.setPadding(new Insets(20, 24, 20, 24));
+        card.setStyle("-fx-background-color:rgba(38,26,48,0.98);"
+                + "-fx-background-radius:16; -fx-border-color:rgba(216,130,194,0.28);"
+                + "-fx-border-width:1; -fx-border-radius:16;");
+
+        Label title = new Label("自动指令");
+        title.setStyle("-fx-font-size:17px; -fx-font-weight:bold; -fx-text-fill:" + VALUE_COLOR + ";");
+        Label ver = new Label("v" + com.jwh.launcher.plugin.AutoCommandPlugin.VERSION);
+        ver.setStyle("-fx-font-size:12px; -fx-text-fill:" + PINK + ";");
+        Region spacer = new Region();
+        javafx.scene.layout.HBox.setHgrow(spacer, Priority.ALWAYS);
+        Label close = new Label("✕");
+        close.setStyle("-fx-font-size:14px; -fx-text-fill:" + TITLE_COLOR + ";");
+        close.setCursor(Cursor.HAND);
+        close.setOnMouseClicked(e -> root.getChildren().remove(layer));
+        javafx.scene.layout.HBox head = new javafx.scene.layout.HBox(8, title, ver, spacer, close);
+        head.setAlignment(Pos.CENTER_LEFT);
+
+        Label sub = new Label("纯指令：不装 mod、不分加载器，原版客户端一样能用");
+        sub.setStyle("-fx-font-size:12px; -fx-text-fill:" + DETAIL_COLOR + ";");
+
+        Region line = new Region();
+        line.setPrefHeight(1);
+        line.setMinHeight(1);
+        line.setMaxWidth(Double.MAX_VALUE);
+        line.setStyle("-fx-background-color:rgba(255,255,255,0.10);");
+
+        Label status = new Label();
+        status.setStyle("-fx-font-size:13px; -fx-text-fill:" + VALUE_COLOR + ";");
+        Label stateText = new Label();
+        stateText.setStyle("-fx-font-size:12px; -fx-text-fill:" + DETAIL_COLOR + ";");
+        VBox statusBox = new VBox(2, status, stateText);
+
+        SwitchBox enableSwitch = new SwitchBox(false);
+        Label enableText = new Label("游戏内启用");
+        enableText.setStyle("-fx-font-size:13px; -fx-text-fill:" + VALUE_COLOR + ";");
+        Label enableHint = new Label("开着才随游戏启动，在窗口左下角出现「指令」悬浮球");
+        enableHint.setStyle("-fx-font-size:12px; -fx-text-fill:" + DETAIL_COLOR + ";");
+        VBox enableBox = new VBox(2, enableText, enableHint);
+        Region spacer2 = new Region();
+        javafx.scene.layout.HBox.setHgrow(spacer2, Priority.ALWAYS);
+        javafx.scene.layout.HBox enableRow = new javafx.scene.layout.HBox(12, enableBox, spacer2, enableSwitch);
+        enableRow.setAlignment(Pos.CENTER_LEFT);
+        enableRow.setPadding(new Insets(2, 0, 2, 0));
+
+        Label actionLabel = new Label("下载安装");
+        actionLabel.setStyle("-fx-font-size:13px; -fx-text-fill:#1a1020; -fx-font-weight:bold;");
+        StackPane actionBtn = new StackPane(actionLabel);
+        actionBtn.setCursor(Cursor.HAND);
+        actionBtn.setPadding(new Insets(9, 18, 9, 18));
+        actionBtn.setMaxWidth(Region.USE_PREF_SIZE);
+        actionBtn.setStyle("-fx-background-color:" + PINK + "; -fx-background-radius:9;");
+
+        Label uninstallLabel = new Label("卸载");
+        uninstallLabel.setStyle("-fx-font-size:13px; -fx-text-fill:" + TITLE_COLOR + ";");
+        StackPane uninstallBtn = new StackPane(uninstallLabel);
+        uninstallBtn.setCursor(Cursor.HAND);
+        uninstallBtn.setPadding(new Insets(9, 16, 9, 16));
+        uninstallBtn.setMaxWidth(Region.USE_PREF_SIZE);
+        uninstallBtn.setStyle("-fx-background-color:rgba(255,255,255,0.06);"
+                + "-fx-background-radius:9; -fx-border-color:rgba(255,255,255,0.14);"
+                + "-fx-border-radius:9; -fx-border-width:1;");
+
+        javafx.scene.layout.HBox btnRow = new javafx.scene.layout.HBox(10, actionBtn, uninstallBtn);
+        btnRow.setAlignment(Pos.CENTER_LEFT);
+        btnRow.setPadding(new Insets(2, 0, 0, 0));
+
+        VBox notes = new VBox(5,
+                noteText("窗口化或无边框全屏才能盖住；独占全屏时系统小窗会盖不上去"),
+                noteText("传送坐标：进游戏按 F3+C 复制当前位置，再点面板上的「读取坐标」"),
+                noteText("原版只有聊天栏这一条输入通道，执行时聊天框在同一帧内开关、不会停在屏幕上"),
+                noteText("所有指令都在你本机执行，走的是游戏自带的 / 指令，不改游戏文件"));
+        notes.setPadding(new Insets(2, 0, 0, 0));
+
+        Region line2 = new Region();
+        line2.setPrefHeight(1);
+        line2.setMinHeight(1);
+        line2.setMaxWidth(Double.MAX_VALUE);
+        line2.setStyle("-fx-background-color:rgba(255,255,255,0.10);");
+
+        card.getChildren().addAll(head, sub, line, statusBox, enableRow, btnRow, line2, notes);
+        card.setOnMouseClicked(javafx.event.Event::consume);
+        StackPane.setAlignment(card, Pos.CENTER);
+        layer.getChildren().add(card);
+        root.getChildren().add(layer);
+
+        Runnable refresh = () -> {
+            boolean ins = com.jwh.launcher.plugin.AutoCommandPlugin.installed();
+            boolean on = app.config.autoCmdInstalled && app.config.autoCmdEnabled;
+            if (!ins || !app.config.autoCmdInstalled) {
+                status.setText("未安装");
+                stateText.setText("点「下载安装」装到本机，装完可随时开关或卸载");
+                actionLabel.setText("下载安装");
+                uninstallBtn.setVisible(false);
+                uninstallBtn.setManaged(false);
+                enableSwitch.setOn(false);
+                enableSwitch.setDisable(true);
+                enableRow.setOpacity(0.45);
+            } else {
+                status.setText(on ? "已安装 · 已启用" : "已安装 · 已停用");
+                stateText.setText("下次启动游戏时生效；游戏已在运行时请重开游戏");
+                actionLabel.setText("重新安装");
+                uninstallBtn.setVisible(true);
+                uninstallBtn.setManaged(true);
+                enableSwitch.setDisable(false);
+                enableRow.setOpacity(1);
+                enableSwitch.setOn(on);
+            }
+        };
+        refresh.run();
+
+        actionBtn.setOnMouseClicked(e -> {
+            actionLabel.setText("安装中…");
+            Ui.async(() -> {
+                try {
+                    com.jwh.launcher.plugin.AutoCommandPlugin.install();
+                } catch (IOException ex) {
+                    throw new RuntimeException(ex);
+                }
+                return null;
+            }, ok -> {
+                app.config.autoCmdInstalled = true;
+                if (!app.config.autoCmdEnabled) {
+                    app.config.autoCmdEnabled = true;
+                }
+                ConfigManager.save(app.config);
+                refresh.run();
+                app.showToast("自动指令 v" + com.jwh.launcher.plugin.AutoCommandPlugin.VERSION + " 已安装");
+            }, ex -> {
+                actionLabel.setText("下载安装");
+                Ui.error("安装失败", ex);
+            });
+        });
+
+        uninstallBtn.setOnMouseClicked(e -> {
+            if (!Ui.confirm("卸载自动指令", "卸载后游戏内不再出现「指令」悬浮球，配置会一起清掉。")) {
+                return;
+            }
+            Ui.async(() -> {
+                try {
+                    com.jwh.launcher.plugin.AutoCommandPlugin.uninstall();
+                } catch (IOException ex) {
+                    throw new RuntimeException(ex);
+                }
+                return null;
+            }, ok -> {
+                app.config.autoCmdInstalled = false;
+                app.config.autoCmdEnabled = false;
+                ConfigManager.save(app.config);
+                com.jwh.launcher.plugin.AutoCommandPlugin.onGameExited();
+                refresh.run();
+                app.showToast("自动指令已卸载");
+            }, ex -> Ui.error("卸载失败", ex));
+        });
+
+        enableSwitch.setOnAction(() -> {
+            app.config.autoCmdEnabled = enableSwitch.isOn();
+            ConfigManager.save(app.config);
+            refresh.run();
+            app.showToast(enableSwitch.isOn() ? "自动指令已启用" : "自动指令已停用");
+        });
+    }
+
+    private static Label noteText(String text) {
+        Label l = new Label("· " + text);
+        l.setWrapText(true);
+        l.setMaxWidth(500);
+        l.setStyle("-fx-font-size:12px; -fx-text-fill:" + DETAIL_COLOR + ";");
+        return l;
     }
 
     // ------------------------------------------------------------------ 图标（粉色线稿）

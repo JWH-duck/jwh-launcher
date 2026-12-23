@@ -122,6 +122,80 @@ public final class LittleSkinAuth {
         }
     }
 
+    /** 令牌预检结论。 */
+    public enum TokenState {
+        /** 站点确认令牌可用。 */
+        VALID,
+        /** 站点明确回「访问令牌无效」。 */
+        DEAD,
+        /** 连不上 / 5xx / 请求异常：判断不了，不能当成失效。 */
+        UNKNOWN
+    }
+
+    /** 令牌预检结果：状态 + 站点原文（DEAD 时是站点给的那句中文提示）。 */
+    public static final class TokenCheck {
+        public final TokenState state;
+        public final String message;
+
+        TokenCheck(TokenState state, String message) {
+            this.state = state;
+            this.message = message == null ? "" : message;
+        }
+
+        @Override
+        public String toString() {
+            return state + (message.isBlank() ? "" : ":" + message);
+        }
+    }
+
+    /**
+     * 启动前令牌预检（按状态码判断，不看响应体）。
+     *
+     * <p>Yggdrasil 规范里 {@code /authserver/validate} <b>成功返回 204 No Content</b>，响应体是空的；
+     * 旧实现走 {@code postJson + JSON 解析}，把 204 当成「皮肤站返回了空响应」→ 误判令牌已失效 →
+     * 每次启动都续期。续期会让站点把旧令牌作废，正在运行的游戏下次进服就被回
+     * {@code Invalid access token}，玩家看到的就是「无效会话（请尝试重启游戏及启动器）」。
+     * 整条故障链的源头就是这个「204 被当异常」。</p>
+     *
+     * <p>因此这里只认状态码：2xx = 有效；401/403 + ForbiddenOperationException = 失效；
+     * 其余（连不上、5xx、400 请求异常）一律 {@link TokenState#UNKNOWN}，按现有令牌继续启动，
+     * 绝不因为一次网络抖动让玩家去重新登录。</p>
+     */
+    public static TokenCheck checkToken(String apiRoot, String accessToken, String clientToken) {
+        JSONObject body = new JSONObject();
+        body.put("accessToken", accessToken == null ? "" : accessToken);
+        if (clientToken != null && !clientToken.isBlank()) body.put("clientToken", clientToken);
+        Http.HttpResult r;
+        try {
+            r = Http.postJsonRaw(apiRoot + "/authserver/validate", body.toString());
+        } catch (Exception e) {
+            return new TokenCheck(TokenState.UNKNOWN, "校验请求没发出去：" + oneLine(e));
+        }
+        if (r.status >= 200 && r.status < 300) return new TokenCheck(TokenState.VALID, "");
+        String em = errorMessageOf(r.body);
+        if (r.status == 401 || r.status == 403) {
+            return new TokenCheck(TokenState.DEAD, em.isBlank() ? "站点判定令牌无效（HTTP " + r.status + "）" : em);
+        }
+        return new TokenCheck(TokenState.UNKNOWN, "令牌校验返回 HTTP " + r.status
+                + (em.isBlank() ? "" : "：" + em));
+    }
+
+    /** 从站点错误响应体里取 errorMessage（拿不到返回空串，不抛）。 */
+    static String errorMessageOf(String body) {
+        if (body == null || body.isBlank()) return "";
+        try {
+            return Json.obj(body).optString("errorMessage", "");
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String oneLine(Exception e) {
+        String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        m = m.replace('\n', ' ').trim();
+        return m.length() > 80 ? m.substring(0, 80) + "…" : m;
+    }
+
     /** 皮肤/披风纹理。 */
     public static final class Textures {
         public String skinUrl = "";
