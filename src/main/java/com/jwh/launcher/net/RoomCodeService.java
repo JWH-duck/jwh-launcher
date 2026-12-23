@@ -628,6 +628,7 @@ public final class RoomCodeService {
         vipNumber = 0;
         vipLatch = null;
         vipPrefer = 0;
+        memberNames = java.util.List.of();
         if (c.isEmpty() || m.isEmpty() || !configured()) return;
         Thread bg = new Thread(() -> {
             try {
@@ -676,6 +677,8 @@ public final class RoomCodeService {
                     // 发号成功后固定用这个号续报，别让服务端每轮都重新挑（挑到别的号等于白换）。
                     vipPrefer = v;
                 }
+                // 顺手把这一屋子的人记下来：插件在房客端要靠它补玩家名（进服日志里没有已在线的人）
+                refreshMemberNames(presenceCode);
             } catch (Exception ignored) {
                 // 网络抖动不打断上报：下一轮再试
             }
@@ -727,8 +730,7 @@ public final class RoomCodeService {
     }
 
     /** 拉一次房间在线名单。服务不可用时抛 IOException，由界面决定要不要退回「只有自己」。 */
-    public static Roster members(String code) throws IOException, InterruptedException {
-        String c = canonical(code);
+    public static Roster members(String code) throws IOException, InterruptedException {        String c = canonical(code);
         if (!configured() || c.isEmpty()) return new Roster(java.util.List.of(), java.util.List.of());
         JSONObject r = get("/api/members?code=" + java.net.URLEncoder.encode(c, StandardCharsets.UTF_8));
         java.util.List<Member> out = new java.util.ArrayList<>();
@@ -755,6 +757,35 @@ public final class RoomCodeService {
             }
         }
         return new Roster(out, events);
+    }
+
+    /**
+     * 最近一次拉到的房间在线成员昵称。
+     *
+     * <p>给「自动指令」插件补玩家名用：房客端的客户端不会为已经在线的人打 join 日志，
+     * 只靠游戏日志那一栏永远是空的，而房间后台本来就知道这一屋子都有谁。</p>
+     */
+    private static volatile java.util.List<String> memberNames = java.util.List.of();
+
+    /** 最近一次房间成员昵称（只读快照；不在房间里时是空表）。 */
+    public static java.util.List<String> memberNames() {
+        return memberNames;
+    }
+
+    /** 顺手把最近一次成员昵称记下来；失败就保持上一次的，不影响报到。 */
+    private static void refreshMemberNames(String code) {
+        try {
+            Roster r = members(code);
+            java.util.List<String> names = new java.util.ArrayList<>();
+            for (Member m : r.members) {
+                if (m == null || m.player == null) continue;
+                String n = m.player.trim();
+                if (!n.isEmpty()) names.add(n);
+            }
+            memberNames = names;
+        } catch (Exception ignored) {
+            // 网络抖动不影响房间本身
+        }
     }
 
     /**

@@ -219,6 +219,9 @@ public class AuthService {
         LittleSkinAuth.TokenCheck chk = null;
         if (!nearExpiry) {
             chk = LittleSkinAuth.checkToken(apiRoot, token, acc.refreshToken);
+            // 预检结论写进日志：玩家报「一直让我重新登录」时，看这一行就知道站点到底回了什么
+            System.err.println("[JWH] 皮肤站令牌预检：" + chk.state + "（" + apiRoot
+                    + "，令牌指纹 " + tokenFp(token) + "）" + (chk.message.isBlank() ? "" : " " + chk.message));
             if (chk.state == LittleSkinAuth.TokenState.VALID) return acc;
             if (chk.state == LittleSkinAuth.TokenState.UNKNOWN) {
                 lastWarning = "皮肤站令牌预检没连上（" + chk.message + "），已按现有令牌直接启动；"
@@ -299,8 +302,13 @@ public class AuthService {
         return false;
     }
 
-    private static String brief(Exception e) {
-        String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+    /** 令牌指纹（写日志用）：只出声一个短哈希，永远不把令牌本身写进日志。 */
+    private static String tokenFp(String token) {
+        if (token == null || token.isBlank()) return "空";
+        return Integer.toHexString(token.hashCode()) + "/" + token.length();
+    }
+
+    private static String brief(Exception e) {        String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         m = m.replace('\n', ' ').trim();
         return m.length() > 90 ? m.substring(0, 90) + "…" : m;
     }

@@ -43,10 +43,14 @@ public final class AutoCommandPlugin {
             cfg.autoCmdDockPos = pos;
             com.jwh.launcher.config.ConfigManager.save(cfg);
         };
+        // 房客端靠房间成员名单补玩家名：它的客户端不会为「已经在线的人」打进服日志，
+        // 只靠日志/聊天行那一栏永远是空的。房主端本来就正常，并进来只是去重。
+        AutoCommandOverlay.memberSource = com.jwh.launcher.net.RoomCodeService::memberNames;
         AutoCommandOverlay.attach(pid, cfg.autoCmdDockSide, cfg.autoCmdDockPos, gameDir);
     }
 
     public static void onGameExited() {
+        AutoCommandOverlay.memberSource = null;
         AutoCommandOverlay.detach();
     }
 

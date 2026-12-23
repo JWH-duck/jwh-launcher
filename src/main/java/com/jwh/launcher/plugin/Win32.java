@@ -93,6 +93,8 @@ public final class Win32 {
 
     public static final int SWP_NOSIZE = 0x0001;
     public static final int SWP_NOMOVE = 0x0002;
+    public static final int SWP_NOZORDER = 0x0004;
+    public static final int SWP_NOOWNERZORDER = 0x0200;
     public static final int SWP_NOACTIVATE = 0x0010;
     public static final int SWP_FRAMECHANGED = 0x0020;
 
@@ -237,6 +239,55 @@ public final class Win32 {
     }
 
     // ---------------- 悬浮窗样式 ----------------
+
+    /** 读窗口当前在屏幕上的物理像素矩形（左、上、宽、高）。 */
+    public static int[] windowRect(long hwnd) {
+        if (hwnd == 0L) {
+            return null;
+        }
+        try {
+            WinDef.HWND h = new WinDef.HWND(Pointer.createConstant(hwnd));
+            WinDef.RECT rc = new WinDef.RECT();
+            if (!User32.INSTANCE.GetWindowRect(h, rc)) {
+                return null;
+            }
+            return new int[] {rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top};
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 按物理像素直接摆窗口。
+     *
+     * <p>AWT 在「副屏原点为负 + 小数缩放」的机器上会把 setBounds 摆偏（实测偏出上百像素，
+     * 悬浮球就跑到游戏窗口外面去了）。这里用 SetWindowPos 按真实像素钉一次，不动层级也不抢焦点。</p>
+     */
+    public static boolean setWindowRect(long hwnd, int x, int y, int w, int hh) {
+        if (hwnd == 0L) {
+            return false;
+        }
+        try {
+            WinDef.HWND win = new WinDef.HWND(Pointer.createConstant(hwnd));
+            return User32.INSTANCE.SetWindowPos(win, null, x, y, w, hh,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 读鼠标当前位置（物理像素）。 */
+    public static int[] cursorPos() {
+        try {
+            WinDef.POINT p = new WinDef.POINT();
+            if (!User32.INSTANCE.GetCursorPos(p)) {
+                return null;
+            }
+            return new int[] {p.x, p.y};
+        } catch (Throwable t) {
+            return null;
+        }
+    }
 
     /** 让窗口置顶、不出现在任务栏、点击不抢焦点（游戏保持焦点，才能往里敲字）。 */
     public static void makeOverlay(long hwnd) {
@@ -530,13 +581,16 @@ public final class Win32 {
             return false;
         }
         String cmd = command.startsWith("/") ? command.substring(1) : command;
+        String full = "/" + cmd;
         boolean front = foreground() == hwnd;
+        // 界面（物品栏/背包/菜单）开着时 T 是打不开聊天框的，先 Esc 关掉。
         if (front && cursorVisible()) {
             tapPost(hwnd, VK_ESCAPE);
-            sleep(110);
+            // 等界面真的关掉、游戏把鼠标抓回去再按 T：大整合包一帧上百毫秒，
+            // 固定等 110ms 会抢在关闭动画里按键，T 被界面吃掉。
+            waitCursorVisible(false, 600);
         }
         boolean posted = postKey(hwnd, VK_T, true) & postKey(hwnd, VK_T, false);
-        String full = "/" + cmd;
         if (!posted) {
             // 退路：老的手动路径（要求窗口在前台）
             tap(VK_T);
@@ -548,14 +602,8 @@ public final class Win32 {
         // 聊天框是「按键→下一帧才打开」的，所以先等它真的打开（最多 400ms），
         // 一打开就立刻把文字和回车一起塞进去：打开→输入→关闭压在最少帧里，
         // 玩家最多看到一两帧的残影，而不是盯着聊天框自己打一串字。
-        long deadline = System.currentTimeMillis() + 400;
         if (front) {
-            while (System.currentTimeMillis() < deadline) {
-                if (cursorVisible()) {
-                    break;
-                }
-                sleep(4);
-            }
+            waitCursorVisible(true, 400);
         } else {
             sleep(150);
         }
@@ -564,14 +612,31 @@ public final class Win32 {
         }
         postKey(hwnd, VK_RETURN, true);
         postKey(hwnd, VK_RETURN, false);
-        // 兜底：万一游戏没吞掉这组按键、聊天框还赖在屏幕上，补一个 Esc 关掉
-        if (front) {
-            sleep(80);
-            if (cursorVisible()) {
-                tapPost(hwnd, VK_ESCAPE);
-            }
+        // 兜底：万一游戏没吞掉这组按键、聊天框还赖在屏幕上，补一个 Esc 关掉。
+        //
+        // 这里必须「等鼠标被游戏收回去」再判断，不能像以前那样固定等 80ms：
+        // 帧率一低，回车之后鼠标还没被抓回去，这一下 Esc 就会把暂停菜单顶开——
+        // 玩家看到的就是「操作完了鼠标指针卡在屏幕正中间、视角也转不动」。
+        if (front && !waitCursorVisible(false, 900)) {
+            tapPost(hwnd, VK_ESCAPE);
         }
         return true;
+    }
+
+    /**
+     * 等鼠标状态变成「游戏抓回去了（隐藏）」或「有界面挡着（显示）」。
+     *
+     * @return 是否等到了想要的状态；超时返回 false，调用方自己决定兜底
+     */
+    public static boolean waitCursorVisible(boolean visible, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+        while (System.currentTimeMillis() < deadline) {
+            if (cursorVisible() == visible) {
+                return true;
+            }
+            sleep(6);
+        }
+        return cursorVisible() == visible;
     }
 
     // ---------------- 文本投递 ----------------

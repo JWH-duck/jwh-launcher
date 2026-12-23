@@ -31,11 +31,73 @@ public final class OverlayProbe {
             r.acceptLine("[09:27:04] [Server thread/INFO] [minecraft/MinecraftServer]: alex加入了游戏");
             r.acceptLine("[09:27:05] [Server thread/INFO] [minecraft/MinecraftServer]: Steve lost connection: Disconnected");
             System.out.println("live=" + r.snapshot());
+            // 房间成员名单补名字：合法名字进候选表，带空格/怪字符的必须被丢掉
+            r.addKnown(java.util.List.of("Notch", "a b", "Herobrine", "x".repeat(17)));
+            System.out.println("known=" + r.snapshot());
             r.stop();
             return;
         }
+        if (args.length >= 2 && "--geom".equals(args[0])) {
+            long pid = Long.parseLong(args[1]);
+            long hwnd = Win32.findMainWindow(pid);
+            System.out.println("pid=" + pid + " hwnd=" + hwnd);
+            if (hwnd == 0L) {
+                return;
+            }
+            com.sun.jna.platform.win32.WinDef.HWND h =
+                    new com.sun.jna.platform.win32.WinDef.HWND(com.sun.jna.Pointer.createConstant(hwnd));
+            com.sun.jna.platform.win32.WinDef.RECT wr = new com.sun.jna.platform.win32.WinDef.RECT();
+            com.sun.jna.platform.win32.User32.INSTANCE.GetWindowRect(h, wr);
+            com.sun.jna.platform.win32.WinDef.RECT cr = new com.sun.jna.platform.win32.WinDef.RECT();
+            com.sun.jna.platform.win32.User32.INSTANCE.GetClientRect(h, cr);
+            System.out.println("windowRect=" + wr.left + "," + wr.top + "," + wr.right + "," + wr.bottom
+                    + " (" + (wr.right - wr.left) + "x" + (wr.bottom - wr.top) + ")");
+            System.out.println("clientRect=" + cr.left + "," + cr.top + "," + cr.right + "," + cr.bottom
+                    + " (" + (cr.right - cr.left) + "x" + (cr.bottom - cr.top) + ")");
+            int[] on = Win32.clientRectOnScreen(hwnd);
+            System.out.println("clientOnScreen=" + (on == null ? "null" : on[0] + "," + on[1] + " " + on[2] + "x" + on[3]));
+            double sc = 1.0;
+            try {
+                sc = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                        .getDefaultScreenDevice().getDefaultConfiguration()
+                        .getDefaultTransform().getScaleX();
+            } catch (Throwable t) {
+                // 取不到缩放就按 1.0
+            }
+            System.out.println("javaScale=" + sc);
+            if (on != null) {
+                int cx = (int) Math.round(on[0] / sc);
+                int cy = (int) Math.round(on[1] / sc);
+                int cw = (int) Math.round(on[2] / sc);
+                int ch = (int) Math.round(on[3] / sc);
+                System.out.println("logical=" + cx + "," + cy + " " + cw + "x" + ch);
+                System.out.println("dockBottomY(edge=8,tab=64)=" + (cy + ch - 64 - 8)
+                        + " dockPos788Y=" + (cy + 788));
+            }
+            return;
+        }
+        if (args.length >= 2 && "--win".equals(args[0])) {
+            // 强制显示悬浮窗并打印落位：核对悬浮球/面板有没有探出游戏窗口
+            long pid = Long.parseLong(args[1]);
+            long hold = args.length > 2 ? Long.parseLong(args[2]) : 4000L;
+            boolean expand = has(args, "--expand");
+            AutoCommandOverlay.attach(pid, 0, 788, null);
+            AutoCommandOverlay.probeForceShow();
+            System.out.println("ball " + AutoCommandOverlay.probeGeom());
+            if (expand) {
+                AutoCommandOverlay.probeExpand();
+                AutoCommandOverlay.probePin();
+                AutoCommandOverlay.probeForceShow();
+                Thread.sleep(600);
+                System.out.println("panel " + AutoCommandOverlay.probeGeom());
+            }
+            Thread.sleep(hold);
+            AutoCommandOverlay.detach();
+            System.out.println("detached");
+            return;
+        }
         if (args.length < 2) {
-            System.out.println("用法: OverlayProbe <进程号> <存活毫秒> [动作...]");
+            System.out.println("用法: OverlayProbe <进程号> <存活毫秒> [动作...] / --roster <游戏目录> / --geom <进程号>");
             return;
         }
         long pid = Long.parseLong(args[0]);

@@ -149,16 +149,20 @@ public final class LittleSkinAuth {
     }
 
     /**
-     * 启动前令牌预检（按状态码判断，不看响应体）。
+     * 启动前令牌预检（按状态码 + 响应体判断）。
      *
      * <p>Yggdrasil 规范里 {@code /authserver/validate} <b>成功返回 204 No Content</b>，响应体是空的；
      * 旧实现走 {@code postJson + JSON 解析}，把 204 当成「皮肤站返回了空响应」→ 误判令牌已失效 →
      * 每次启动都续期。续期会让站点把旧令牌作废，正在运行的游戏下次进服就被回
-     * {@code Invalid access token}，玩家看到的就是「无效会话（请尝试重启游戏及启动器）」。
-     * 整条故障链的源头就是这个「204 被当异常」。</p>
+     * {@code Invalid access token}，玩家看到的就是「无效会话（请尝试重启游戏及启动器）」。</p>
      *
-     * <p>因此这里只认状态码：2xx = 有效；401/403 + ForbiddenOperationException = 失效；
-     * 其余（连不上、5xx、400 请求异常）一律 {@link TokenState#UNKNOWN}，按现有令牌继续启动，
+     * <p>2xx = 有效。401/403 <b>还要看响应体</b>：只有站点按 Yggdrasil 规范回了
+     * {@code ForbiddenOperationException}（错误说明里带 invalid token / 请重新登录那一类）才算
+     * 令牌真死；被限流、被中间层挡下来、CDN 回了一张 403 页面时响应体不是这个东西，
+     * 一律按 {@link TokenState#UNKNOWN} 处理——否则玩家会陷入
+     * 「弹窗让重新登录 → 登录完再启动还是同一个弹窗」的死循环，重登多少次都好不了。</p>
+     *
+     * <p>其余（连不上、5xx、400 请求异常）同样 {@link TokenState#UNKNOWN}，按现有令牌继续启动，
      * 绝不因为一次网络抖动让玩家去重新登录。</p>
      */
     public static TokenCheck checkToken(String apiRoot, String accessToken, String clientToken) {
@@ -174,10 +178,38 @@ public final class LittleSkinAuth {
         if (r.status >= 200 && r.status < 300) return new TokenCheck(TokenState.VALID, "");
         String em = errorMessageOf(r.body);
         if (r.status == 401 || r.status == 403) {
-            return new TokenCheck(TokenState.DEAD, em.isBlank() ? "站点判定令牌无效（HTTP " + r.status + "）" : em);
+            if (isYggdrasilTokenError(r.body)) {
+                return new TokenCheck(TokenState.DEAD,
+                        em.isBlank() ? "站点判定令牌无效（HTTP " + r.status + "）" : em);
+            }
+            // 没有 Yggdrasil 的错误体：不是「令牌无效」这句话，判断不了，别拦启动
+            return new TokenCheck(TokenState.UNKNOWN, "令牌校验返回 HTTP " + r.status
+                    + "，但响应不是皮肤站的令牌错误（可能被限流/拦截）"
+                    + (em.isBlank() ? "" : "：" + em));
         }
         return new TokenCheck(TokenState.UNKNOWN, "令牌校验返回 HTTP " + r.status
                 + (em.isBlank() ? "" : "：" + em));
+    }
+
+    /**
+     * 这个 401/403 响应体是不是皮肤站按 Yggdrasil 规范回的「令牌无效」。
+     *
+     * <p>认 error 字段是 ForbiddenOperationException，或错误说明里出现 invalid token /
+     * 访问令牌无效 / 重新登录 这类关键词。拿不到 JSON 就当不是。</p>
+     */
+    private static boolean isYggdrasilTokenError(String body) {
+        if (body == null || body.isBlank()) return false;
+        try {
+            JSONObject o = Json.obj(body);
+            String err = o.optString("error", "");
+            String msg = o.optString("errorMessage", "");
+            if ("ForbiddenOperationException".equalsIgnoreCase(err)) return true;
+            String all = (err + " " + msg).toLowerCase(java.util.Locale.ROOT);
+            return all.contains("invalid token") || all.contains("invalid access token")
+                    || all.contains("访问令牌无效") || all.contains("重新登录");
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 从站点错误响应体里取 errorMessage（拿不到返回空串，不抛）。 */

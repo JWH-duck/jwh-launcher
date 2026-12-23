@@ -109,6 +109,17 @@ public final class AutoCommandOverlay {
     /** 停靠位置变化时的回调（由插件层写回配置）。 */
     static volatile java.util.function.BiConsumer<Integer, Integer> dockSaver;
 
+    /**
+     * 房间成员名单来源（联机大厅的房间后台）。
+     *
+     * <p>房客端的客户端不会为「已经在线的人」打进服日志，只靠日志这一栏是空的；
+     * 房主本来就正常，并进来只是去重。不在房间里时这个来源返回空表，行为跟以前一样。</p>
+     */
+    static volatile java.util.function.Supplier<java.util.List<String>> memberSource;
+
+    /** 上次从房间名单补名字的时间（不用每帧都问）。 */
+    private long lastMemberPull;
+
     public static synchronized void detach() {
         if (active != null) {
             active.stop();
@@ -153,6 +164,47 @@ public final class AutoCommandOverlay {
         }
     }
 
+    /** 自测用：忽略「游戏在前台」的判定，固定把悬浮窗摆出来（截图核对用）。 */
+    static void probeForceShow() {
+        AutoCommandOverlay o = active;
+        if (o != null) {
+            o.forceShow = true;
+            o.layoutWindow();
+        }
+    }
+
+    /** 自测用：打印当前窗口实际落位与期望落位，核对有没有探出游戏窗口。 */
+    static String probeGeom() {
+        AutoCommandOverlay o = active;
+        if (o == null) {
+            return "no-overlay";
+        }
+        int[] cr = o.clientRectLogical();
+        if (cr == null) {
+            return "no-client";
+        }
+        java.awt.Rectangle b = o.window.getBounds();
+        int w = o.winW();
+        int h = o.winH();
+        int[] real = Win32.windowRect(o.overlayHwnd);
+        int[] phys = Win32.clientRectOnScreen(o.gameHwnd);
+        boolean insidePhys = false;
+        if (real != null && phys != null) {
+            insidePhys = real[0] >= phys[0] - 1 && real[1] >= phys[1] - 1
+                    && real[0] + real[2] <= phys[0] + phys[2] + 1
+                    && real[1] + real[3] <= phys[1] + phys[3] + 1;
+        }
+        return "expanded=" + o.expanded + " scale=" + o.panelScale + " logicalClient=" + cr[0] + "," + cr[1] + " " + cr[2] + "x" + cr[3]
+                + " target=" + o.logicalX + "," + o.logicalY
+                + " bounds=" + b.x + "," + b.y + " " + b.width + "x" + b.height
+                + " want=" + w + "x" + h
+                + " insideX=" + (b.x >= cr[0] && b.x + b.width <= cr[0] + cr[2])
+                + " insideY=" + (b.y >= cr[1] && b.y + b.height <= cr[1] + cr[3])
+                + " nativeRect=" + (real == null ? "null" : real[0] + "," + real[1] + " " + real[2] + "x" + real[3])
+                + " physClient=" + (phys == null ? "null" : phys[0] + "," + phys[1] + " " + phys[2] + "x" + phys[3])
+                + " insidePhys=" + insidePhys;
+    }
+
     /** 自测用：等价于点进某个输入框并把文字敲进去（不经过系统键盘）。 */
     static void probeType(String id, String text) {
         AutoCommandOverlay o = active;
@@ -187,6 +239,14 @@ public final class AutoCommandOverlay {
     private final Canvas canvas;
 
     private boolean expanded;
+    /** 自测专用：忽略前台判定强行显示（正常运行时永远 false）。 */
+    private boolean forceShow;
+    /** 悬浮窗目标位置（逻辑像素）——这是唯一真源，AWT 自己的位置不可信（小数缩放会摆偏）。 */
+    private int logicalX;
+    private int logicalY;
+    /** 拖动时鼠标在窗口内的物理像素偏移（配合原生 SetWindowPos 拖动）。 */
+    private int dragOffPhysX;
+    private int dragOffPhysY;
     private int dockSide;
     private int dockPos = -1;
     /** 当前放大倍数：窗口够大时是 PANEL_SCALE，窗口变窄会自动缩下来保证左右不溢出。 */
@@ -397,7 +457,7 @@ public final class AutoCommandOverlay {
         }
         // 只有游戏自己在最前面才显示悬浮球：切到启动器 / 别的程序立刻藏起来，
         // 否则球会浮在启动器界面上（玩家看到的应该是「进了游戏才有球」）。
-        if (!gameInFront()) {
+        if (!forceShow && !gameInFront()) {
             if (window.isVisible()) {
                 window.setVisible(false);
             }
@@ -405,6 +465,8 @@ public final class AutoCommandOverlay {
         }
         if (!window.isVisible()) {
             window.setVisible(true);
+            // 重新显示时系统可能给窗口套回普通样式：再抹一次，保证点它不抢游戏激活
+            restyleOverlay();
         }
         if (dragging) {
             return;
@@ -460,10 +522,41 @@ public final class AutoCommandOverlay {
         }
         x = Math.max(cx + 2, Math.min(x, cx + cw - w - 2));
         y = Math.max(cy + 2, Math.min(y, cy + ch - h - 2));
-        java.awt.Rectangle cur = window.getBounds();
-        if (cur.x != x || cur.y != y || cur.width != w || cur.height != h) {
-            window.setBounds(x, y, w, h);
+        if (window.getWidth() != w || window.getHeight() != h) {
+            window.setSize(w, h);
+            canvas.setSize(w, h);
         }
+        logicalX = x;
+        logicalY = y;
+        pinNative();
+    }
+
+    /**
+     * 把窗口按「物理像素」钉到目标逻辑坐标该在的位置。
+     *
+     * <p>实测（副屏原点为负 + 109% 小数缩放）AWT 会把窗口整体摆偏上百像素，
+     * 悬浮球/面板因此跑到游戏窗口外面去，而且 setBounds 之后 AWT 还会按错误映射把模型位置改回来。
+     * 所以这里不再依赖 AWT 的位置：位置只认 {@link #logicalX}/{@link #logicalY}，
+     * 用 SetWindowPos 按物理像素钉；摆得正的时候什么都不做，100% 缩放的单屏不受影响。</p>
+     */
+    private void pinNative() {
+        if (overlayHwnd == 0L) {
+            return;
+        }
+        int[] real = Win32.windowRect(overlayHwnd);
+        if (real == null) {
+            return;
+        }
+        double s = scale <= 0.0 ? 1.0 : scale;
+        int wantX = (int) Math.round(logicalX * s);
+        int wantY = (int) Math.round(logicalY * s);
+        int wantW = (int) Math.round(window.getWidth() * s);
+        int wantH = (int) Math.round(window.getHeight() * s);
+        if (Math.abs(real[0] - wantX) <= 1 && Math.abs(real[1] - wantY) <= 1
+                && Math.abs(real[2] - wantW) <= 1 && Math.abs(real[3] - wantH) <= 1) {
+            return;
+        }
+        Win32.setWindowRect(overlayHwnd, wantX, wantY, wantW, wantH);
     }
 
     private void tick() {
@@ -474,6 +567,21 @@ public final class AutoCommandOverlay {
             gameHwnd = 0L;
         }
         layoutWindow();
+        // 房客端补玩家名：房间后台知道这一屋子都有谁，日志里没有已在线玩家的进服行
+        if (roster != null) {
+            long nowMs = System.currentTimeMillis();
+            if (nowMs - lastMemberPull > 2000L) {
+                lastMemberPull = nowMs;
+                java.util.function.Supplier<java.util.List<String>> src = memberSource;
+                if (src != null) {
+                    try {
+                        roster.addKnown(src.get());
+                    } catch (Throwable ignored) {
+                        // 房间后台连不上就继续用日志里的名字
+                    }
+                }
+            }
+        }
         if (editId != null) {
             // 输入期间游戏必须还在前台，否则键会被我们吞掉、玩家在别的窗口就打不了字。
             // 只认「持续」离开前台：窗口切换的瞬间闪一下不该把正在敲的内容清掉。
@@ -539,10 +647,21 @@ public final class AutoCommandOverlay {
         canvas.setSize(w, h);
         window.validate();
         // 缩放后系统会给窗口重新套上 1 像素边框，这里再抹一次（否则球边上会冒细线）
-        if (overlayHwnd != 0L) {
+        restyleOverlay();
+    }
+
+    /** 去边框 + 圆角裁切 + WS_EX_NOACTIVATE（点了不夺走游戏的激活，鼠标不会被顶到屏幕中间）。 */
+    private void restyleOverlay() {
+        if (overlayHwnd == 0L) {
+            return;
+        }
+        try {
             Win32.makeOverlay(overlayHwnd);
             Win32.clipOverlay(overlayHwnd, cornerRadius());
+        } catch (Throwable ignored) {
+            // 窗口还没建好/正在销毁：下一帧再来
         }
+        pinNative();
     }
 
     private void repaintAll() {
@@ -602,15 +721,30 @@ public final class AutoCommandOverlay {
         if (pendingDrag && !dragging) {
             if (Math.abs(e.getX() - pressX) + Math.abs(e.getY() - pressY) > 3) {
                 dragging = true;
+                int[] cur0 = Win32.cursorPos();
+                int[] real0 = Win32.windowRect(overlayHwnd);
+                if (cur0 != null && real0 != null) {
+                    dragOffPhysX = cur0[0] - real0[0];
+                    dragOffPhysY = cur0[1] - real0[1];
+                } else {
+                    dragOffPhysX = Math.round(e.getX() * (float) scale);
+                    dragOffPhysY = Math.round(e.getY() * (float) scale);
+                }
             }
         }
         if (!dragging) {
             return;
         }
-        Point p = window.getLocationOnScreen();
-        int nx = p.x + e.getX() - dragOffX;
-        int ny = p.y + e.getY() - dragOffY;
-        window.setLocation(nx, ny);
+        // 位置只按物理像素算：AWT 在小数缩放下会把窗口摆偏，跟着它有偏移感
+        int[] cur = Win32.cursorPos();
+        if (cur == null) {
+            return;
+        }
+        double s = scale <= 0.0 ? 1.0 : scale;
+        logicalX = (int) Math.round((cur[0] - dragOffPhysX) / s);
+        logicalY = (int) Math.round((cur[1] - dragOffPhysY) / s);
+        pinNative();
+        canvas.repaint();
     }
 
     private void onRelease(MouseEvent e) {
@@ -631,6 +765,12 @@ public final class AutoCommandOverlay {
             return;
         }
         java.awt.Rectangle b = window.getBounds();
+        int[] real = Win32.windowRect(overlayHwnd);
+        if (real != null) {
+            double s = scale <= 0.0 ? 1.0 : scale;
+            b = new java.awt.Rectangle((int) Math.round(real[0] / s), (int) Math.round(real[1] / s),
+                    (int) Math.round(real[2] / s), (int) Math.round(real[3] / s));
+        }
         int left = b.x - cr[0];
         int right = (cr[0] + cr[2]) - (b.x + b.width);
         int top = b.y - cr[1];
@@ -939,21 +1079,11 @@ public final class AutoCommandOverlay {
                     warn("没找到游戏窗口");
                     return;
                 }
-                // 投递式按键不要求前台；万一游戏在后台且消息投递被拒，再退到切前台的手动路径
+                // 投递式按键不要求前台。这里绝不去「切前台」：
+                // 抢一次前台会让游戏丢掉鼠标抓取，玩家看到的就是指针卡在屏幕正中、视角转不动。
                 if (!Win32.sendCommand(gameHwnd, cmd)) {
-                    if (Win32.foreground() != gameHwnd) {
-                        Win32.focus(gameHwnd);
-                        Win32.sleep(180);
-                    }
-                    if (Win32.cursorVisible()) {
-                        Win32.tap(Win32.VK_ESCAPE);
-                        Win32.sleep(90);
-                    }
-                    Win32.tap(Win32.VK_T);
-                    Win32.sleep(120);
-                    Win32.typeText(gameHwnd, "/" + cmd);
-                    Win32.sleep(90);
-                    Win32.tap(Win32.VK_RETURN);
+                    warn("这条指令没送进游戏，切回游戏窗口再点一次");
+                    return;
                 }
                 flash = "已执行 /" + cmd;
                 flashUntil = System.currentTimeMillis() + 2600;

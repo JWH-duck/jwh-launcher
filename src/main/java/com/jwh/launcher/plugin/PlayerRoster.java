@@ -43,6 +43,9 @@ final class PlayerRoster {
 
     private static final int MAX_NAMES = 12;
 
+    /** 外部塞进来的名字也要过一遍白名单：这些字会直接拼进指令，不能有空格/怪字符。 */
+    private static final Pattern NAME_OK = Pattern.compile("[A-Za-z0-9_]{1,16}");
+
     private final Path log;
     private final Path usercache;
 
@@ -132,8 +135,38 @@ final class PlayerRoster {
         }
     }
 
-    private static String matchName(Pattern[] patterns, String line) {
-        for (Pattern p : patterns) {
+    /**
+     * 从外部来源补名字（联机大厅房间后台的在线成员）。
+     *
+     * <p>房客端的客户端不会为「已经在线的人」打 join 日志，光靠日志这一栏永远是空的——
+     * 只有把自己所在房间的成员名单并进来，传送面板才会跟房主看到的一样。</p>
+     *
+     * <p>这些名字按「在线」处理（排在候选表前面），非法字符一律丢掉，免得拼进指令出怪事。</p>
+     */
+    synchronized void addKnown(java.util.Collection<String> names) {
+        if (names == null || names.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (String raw : names) {
+            if (raw == null) {
+                continue;
+            }
+            String n = raw.trim();
+            if (!NAME_OK.matcher(n).matches()) {
+                continue;
+            }
+            if (online.add(n)) {
+                changed = true;
+            }
+            known.add(n);
+        }
+        if (changed) {
+            refresh();
+        }
+    }
+
+    private static String matchName(Pattern[] patterns, String line) {        for (Pattern p : patterns) {
             Matcher m = p.matcher(line);
             if (m.find()) {
                 return m.group(1);
