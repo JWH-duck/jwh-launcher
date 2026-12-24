@@ -14,6 +14,7 @@ import java.awt.Graphics2D;
 import java.awt.GraphicsConfiguration;
 import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
+import java.awt.Image;
 import java.awt.MouseInfo;
 import java.awt.Point;
 import java.awt.PointerInfo;
@@ -285,6 +286,14 @@ public final class AutoCommandOverlay {
     private boolean pinned;
     /** 游戏掉出前台的起始时间（用于过滤窗口切换瞬间的抖动）。 */
     private long fgLostSince = -1;
+
+    /**
+     * 需要点两次才执行的操作（目前只有「清除掉落物」）。
+     * 清掉落物是不可逆的，误触一次背包前的箱子掉落就全没了，所以先武装、再执行。
+     */
+    private static final long CONFIRM_MS = 3000;
+    private String confirmId;
+    private long confirmAt;
 
     private final List<Hit> hits = new ArrayList<>();
     private final Timer ticker;
@@ -907,9 +916,35 @@ public final class AutoCommandOverlay {
             case "keep.off" -> send("gamerule keepInventory false");
             case "spawn.self" -> send("spawnpoint @s");
             case "spawn.all" -> send("execute as @a at @s run spawnpoint @s ~ ~ ~");
+            // 永久固定当前时间：关掉昼夜循环，时间就停在这一刻；存档里持久，重进游戏仍然固定
+            case "time.freeze" -> send("gamerule doDaylightCycle false");
+            case "time.unfreeze" -> send("gamerule doDaylightCycle true");
+            case "drop.clear" -> {
+                if (confirmNow("drop.clear")) {
+                    confirmId = null;
+                    send("kill @e[type=item]");
+                } else {
+                    confirmId = "drop.clear";
+                    confirmAt = System.currentTimeMillis();
+                    warn("再点一次「清除掉落物」确认");
+                }
+            }
             default -> {
             }
         }
+    }
+
+    /** 这个操作是不是正处在「已武装、等第二次点击」的窗口里。 */
+    private boolean confirmNow(String id) {
+        return id.equals(confirmId) && System.currentTimeMillis() - confirmAt <= CONFIRM_MS;
+    }
+
+    /** 面板角标只显示主次版本，如 1.1.0 → v1.1，避免小面板里挤一长串。 */
+    private static String shortVersion() {
+        String v = AutoCommandPlugin.VERSION;
+        int i = v.indexOf('.');
+        int j = i < 0 ? -1 : v.indexOf('.', i + 1);
+        return j > 0 ? v.substring(0, j) : v;
     }
 
     // ---------- 输入框 ----------
@@ -1113,6 +1148,27 @@ public final class AutoCommandOverlay {
     private static final Color C_WARN = new Color(255, 184, 107);
     private static final Color C_PRIMARY = new Color(46, 36, 80);
 
+    // ---------- 悬浮球图标 ----------
+
+    /** 收起态悬浮球用的图标（src/main/resources/ball.png，透明圆形 PNG）。 */
+    private static Image ballIcon;
+    private static boolean ballIconLoaded;
+
+    /** 读一次就缓存；读不到（资源缺失）返回 null，由绘制端退回手绘球。 */
+    private static synchronized Image ballIcon() {
+        if (!ballIconLoaded) {
+            ballIconLoaded = true;
+            try (java.io.InputStream in = AutoCommandOverlay.class.getResourceAsStream("/ball.png")) {
+                if (in != null) {
+                    ballIcon = javax.imageio.ImageIO.read(in);
+                }
+            } catch (Throwable t) {
+                System.err.println("[JWH] 悬浮球图标读取失败：" + t);
+            }
+        }
+        return ballIcon;
+    }
+
     private final class Canvas extends JPanel {
         private Font base = new Font("Microsoft YaHei UI", Font.PLAIN, 12);
         private Font small = new Font("Microsoft YaHei UI", Font.PLAIN, 11);
@@ -1140,44 +1196,54 @@ public final class AutoCommandOverlay {
             int d = TAB_W;
             int cx = d / 2;
             int cy = d / 2;
-            int r = d / 2 - 8;
+            // 图标是满幅圆形：内缩 4px，外面留一圈发光，贴到游戏画面上才看得清
+            int r = d / 2 - 4;
             boolean hover = mx >= 0 && my >= 0 && mx <= d && my <= d;
 
-            // 外发光圈：让球在花花绿绿的游戏画面上也能一眼看到
-            g.setPaint(new java.awt.RadialGradientPaint(new java.awt.geom.Point2D.Float(cx, cy), r + 7f,
-                    new float[] {0.72f, 1f},
-                    new Color[] {new Color(169, 139, 255, hover ? 130 : 78), new Color(169, 139, 255, 0)}));
-            g.fillOval(cx - r - 7, cy - r - 7, (r + 7) * 2, (r + 7) * 2);
+            // 外发光圈：让球在花花绿绿的游戏画面上也能一眼看到（跟着图标用蓝色）
+            g.setPaint(new java.awt.RadialGradientPaint(new java.awt.geom.Point2D.Float(cx, cy), r + 4f,
+                    new float[] {0.86f, 1f},
+                    new Color[] {new Color(46, 102, 177, hover ? 170 : 108), new Color(46, 102, 177, 0)}));
+            g.fillOval(cx - r - 4, cy - r - 4, (r + 4) * 2, (r + 4) * 2);
 
-            // 球体：紫色渐变
-            g.setPaint(new java.awt.GradientPaint(0, 2,
-                    hover ? new Color(84, 62, 140, 248) : new Color(64, 47, 108, 245),
-                    0, d,
-                    hover ? new Color(38, 28, 64, 248) : new Color(26, 19, 44, 245)));
-            g.fillOval(cx - r, cy - r, r * 2, r * 2);
+            Image icon = ballIcon();
+            if (icon != null) {
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                g.drawImage(icon, cx - r, cy - r, r * 2, r * 2, null);
+                if (hover) {
+                    // hover：内侧描一圈浅蓝高光，当作「可以点」的反馈
+                    g.setStroke(new BasicStroke(1.5f));
+                    g.setColor(new Color(214, 232, 255, 140));
+                    g.drawOval(cx - r + 1, cy - r + 1, (r - 1) * 2, (r - 1) * 2);
+                }
+            } else {
+                // 图标读不到时的兜底：还是原来那颗手绘紫球，功能不受影响
+                g.setPaint(new java.awt.GradientPaint(0, 2,
+                        hover ? new Color(84, 62, 140, 248) : new Color(64, 47, 108, 245),
+                        0, d,
+                        hover ? new Color(38, 28, 64, 248) : new Color(26, 19, 44, 245)));
+                g.fillOval(cx - r, cy - r, r * 2, r * 2);
 
-            // 描边
-            g.setStroke(new BasicStroke(hover ? 2.2f : 1.7f));
-            g.setColor(hover ? new Color(203, 181, 255) : new Color(169, 139, 255, 216));
-            g.drawOval(cx - r, cy - r, r * 2, r * 2);
+                g.setStroke(new BasicStroke(hover ? 2.2f : 1.7f));
+                g.setColor(hover ? new Color(203, 181, 255) : new Color(169, 139, 255, 216));
+                g.drawOval(cx - r, cy - r, r * 2, r * 2);
 
-            // 内圈淡边，增加层次
-            g.setStroke(new BasicStroke(1f));
-            g.setColor(new Color(255, 255, 255, hover ? 46 : 26));
-            g.drawOval(cx - r + 3, cy - r + 3, (r - 3) * 2, (r - 3) * 2);
+                g.setStroke(new BasicStroke(1f));
+                g.setColor(new Color(255, 255, 255, hover ? 46 : 26));
+                g.drawOval(cx - r + 3, cy - r + 3, (r - 3) * 2, (r - 3) * 2);
 
-            // 文字「指令」+ 下方小箭头
-            Font f = new Font("Microsoft YaHei UI", Font.BOLD, 14);
-            g.setFont(f);
-            FontMetrics fmF = g.getFontMetrics(f);
-            String label = "指令";
-            int tw = fmF.stringWidth(label);
-            g.setColor(hover ? Color.WHITE : new Color(240, 235, 255));
-            g.drawString(label, cx - tw / 2, cy + 1);
+                Font f = new Font("Microsoft YaHei UI", Font.BOLD, 14);
+                g.setFont(f);
+                FontMetrics fmF = g.getFontMetrics(f);
+                String label = "指令";
+                int tw = fmF.stringWidth(label);
+                g.setColor(hover ? Color.WHITE : new Color(240, 235, 255));
+                g.drawString(label, cx - tw / 2, cy + 1);
 
-            g.setColor(new Color(186, 160, 255, hover ? 255 : 220));
-            int ay = cy + 13;
-            g.fillPolygon(new int[] {cx - 4, cx + 4, cx}, new int[] {ay, ay, ay + 4}, 3);
+                g.setColor(new Color(186, 160, 255, hover ? 255 : 220));
+                int ay = cy + 13;
+                g.fillPolygon(new int[] {cx - 4, cx + 4, cx}, new int[] {ay, ay, ay + 4}, 3);
+            }
 
             hits.add(new Hit(0, 0, d, d, "expand"));
         }
@@ -1197,7 +1263,7 @@ public final class AutoCommandOverlay {
             g.setColor(C_ACCENT);
             g.drawString("指令", PAD + 8, 18);
             g.setFont(small);
-            String ver = "v1.0";
+            String ver = "v" + shortVersion();
             g.setColor(new Color(110, 102, 136));
             g.drawString(ver, W - PAD - fm(small, ver), 18);
 
@@ -1308,7 +1374,9 @@ public final class AutoCommandOverlay {
             g.drawString("自定义", x, y + 14);
             fieldBox(g, "time", "0–24000", x + 36, 76, y);
             chip(g, "应用", x + 36 + 76 + 5, y, "time.apply", false);
-            y += FH + 6;
+            y += FH + 4;
+            // 冻结昼夜循环：时间停在点下去的那一刻，gamerule 存在世界数据里，重进游戏也保持
+            y = row(g, x, w, y, "固定当前时间", "time.freeze", "恢复流逝", "time.unfreeze") + 6;
 
             // 天气
             y = sep(g, x, w, y);
@@ -1339,6 +1407,11 @@ public final class AutoCommandOverlay {
             y = head(g, x, y, "重生点", null);
             y = row(g, x, w, y, "设我为重生点", "spawn.self",
                     "所有玩家各自位置", "spawn.all") + 6;
+
+            // 清理
+            y = sep(g, x, w, y);
+            y = head(g, x, y, "清理", null);
+            y = row(g, x, w, y, confirmNow("drop.clear") ? "再点确认" : "清除掉落物", "drop.clear") + 6;
             return y;
         }
 

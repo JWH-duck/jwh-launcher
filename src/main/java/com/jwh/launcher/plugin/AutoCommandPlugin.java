@@ -11,7 +11,7 @@ import com.jwh.launcher.config.LauncherConfig;
 public final class AutoCommandPlugin {
 
     public static final String NAME = "自动指令";
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "1.1.0";
 
     private AutoCommandPlugin() {
     }
