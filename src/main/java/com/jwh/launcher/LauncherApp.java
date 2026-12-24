@@ -23,6 +23,7 @@ import com.jwh.launcher.ui.LoginView;
 import com.jwh.launcher.ui.MultiplayerView;
 import com.jwh.launcher.ui.MoreView;
 import com.jwh.launcher.ui.SettingsView;
+import com.jwh.launcher.ui.ThanksView;
 import com.jwh.launcher.ui.SkinsView;
 import com.jwh.launcher.ui.Ui;
 import com.jwh.launcher.util.ModpackImporter;
@@ -2243,6 +2244,7 @@ public class LauncherApp extends Application {
         return content.getChildren().size() == 1 && content.getChildren().get(0) == moreRoot;
     }
 
+    /** 当前是否停留在「团队鸣谢」子页：该页同样沿用主页的动态夜景，内容区不铺深灰底。 */
     /**
      * 根背景样式：default 模式下主页透明透出动态夜景，其余页面铺不透明深色；
      * image / transparent 维持原全局行为。
@@ -2839,17 +2841,29 @@ public class LauncherApp extends Application {
         if (moreNavBtn != null) setNavActive(moreNavBtn);
     }
 
+    /** 「更多」页里的「团队鸣谢」入口：进入鸣谢页，左上角返回键回到「更多」。 */
+    public void showThanksFromMore() {
+        ThanksView v = ensureThanks();
+        showSubPage("团队鸣谢", v.root(), this::showMore);
+        v.scrollToTop();
+        if (moreNavBtn != null) setNavActive(moreNavBtn);
+    }
+
     private void openAccountSettings() {
         showSettings(true);
     }
 
     /** 纯页面名清单：页面名已由标题栏显示，右下角状态位不再重复贴一次（实测角标遮挡内容）。 */
     private static final java.util.Set<String> PAGE_NAME_STATUS = java.util.Set.of(
-            "主页", "下载中心", "社区", "皮肤库", "联机大厅", "设置", "设置 · 日志", "关于", "更多");
+            "主页", "下载中心", "社区", "皮肤库", "联机大厅", "设置", "设置 · 日志", "关于", "更多", "团队鸣谢");
 
     public void setStatus(String s) {
         String text = s == null ? "" : s;
-        statusLabel.setText(PAGE_NAME_STATUS.contains(text.trim()) ? "" : text);
+        String key = text.trim();
+        // 标题栏左侧的页名跟着当前页面走：只认纯页面名清单，像「实例管理 - xxx」这种长标题不动，
+        // 避免把标题栏挤变形。
+        if (PAGE_NAME_STATUS.contains(key)) setNavTitle(key);
+        statusLabel.setText(PAGE_NAME_STATUS.contains(key) ? "" : text);
     }
 
     public void refreshAll() {
@@ -2921,6 +2935,13 @@ public class LauncherApp extends Application {
     private AboutView ensureAbout() {
         if (aboutView == null) aboutView = new AboutView(this);
         return aboutView;
+    }
+
+    private ThanksView thanksView;
+
+    private ThanksView ensureThanks() {
+        if (thanksView == null) thanksView = new ThanksView(this);
+        return thanksView;
     }
 
     private AuthLoginView authLoginView;

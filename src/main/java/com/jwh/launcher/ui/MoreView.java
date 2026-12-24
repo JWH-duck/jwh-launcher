@@ -167,7 +167,7 @@ public class MoreView {
         GridPane actions = grid();
         add(actions, actionCard("about", "关于", () -> app.showAboutFromMore()), 0, 0);
         add(actions, actionCard("command", "自动指令", this::openAutoCommands), 1, 0);
-        add(actions, actionCard("thanks", "团队鸣谢", () -> app.showToast("团队鸣谢内容还在整理中")), 2, 0);
+        add(actions, actionCard("thanks", "团队鸣谢", () -> app.showThanksFromMore()), 2, 0);
         add(actions, emptyCard(), 3, 0);
         add(actions, emptyCard(EMPTY_H), 0, 1);
         add(actions, emptyCard(EMPTY_H), 1, 1);

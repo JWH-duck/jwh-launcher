@@ -51,6 +51,10 @@ public final class UiSelfShot {
             runMore(app, stage, out);
             return;
         }
+        if ("thanks".equalsIgnoreCase(scene)) {
+            runThanks(app, stage, out);
+            return;
+        }
         if ("home".equalsIgnoreCase(scene)) {
             runHome(app, stage, out);
             return;
@@ -362,7 +366,7 @@ public final class UiSelfShot {
                     rooms.add(mockRoom("907741", "小北", "public", 0, "新手生存服"));
                     rooms.add(mockRoom("465230", "NineTails", "password", 0,
                             "九尾狐护航内部测试房间（超长名字用来验证省略号显示是否截断）"));
-                    rooms.add(mockRoom("120933", "ZBW", "public", 25723, "创造建筑服"));
+                    rooms.add(mockRoom("120933", "duck", "public", 25723, "创造建筑服"));
                     render.invoke(view, rooms);
                     Object finalView = view;
                     Object finalRender = render;
@@ -711,9 +715,78 @@ public final class UiSelfShot {
         });
     }
 
-    /** 设置页：切到设置页后依次截四个标签，并打印内容高度 / 视口高度。 */
-    private static void runSettings(Object app, Stage stage, File out) {
+    /**
+     * 「团队鸣谢」子页面：按目标稿窗口 1233×794 渲染，先截首屏，再把内容滚到底截一次，
+     * 用来核对卡片间距与开源致谢换行（内容高度超过视口时第二张才拍得到底部）。
+     */
+    private static void runThanks(Object app, Stage stage, File out) {
         after(1500, () -> {
+            stage.setWidth(1233);
+            stage.setHeight(794);
+            try {
+                app.getClass().getMethod("showMore").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开更多页失败: " + t);
+            }
+            // 走真实点击链路：找到「更多」页上那张带「团队鸣谢」文字的入口卡并派发点击。
+            after(1800, () -> {
+                boolean clicked = fireCardByLabel(stage, "团队鸣谢");
+                System.out.println("[uishot] click-thanks-card=" + clicked);
+                after(900, () -> {
+                    snap(stage, new File(out, "01-thanks.png"));
+                    final boolean scrollable = scrollThanksToBottom(app);
+                    after(scrollable ? 500 : 0, () -> {
+                        if (scrollable) snap(stage, new File(out, "02-thanks-bottom.png"));
+                        // 返回键回「更多」：确认子页面能退回，不是死路。
+                        try {
+                            app.getClass().getMethod("goBack").invoke(app);
+                        } catch (Throwable t) {
+                            System.err.println("[uishot] 返回失败: " + t);
+                        }
+                        after(900, () -> {
+                            snap(stage, new File(out, "03-back-more.png"));
+                            System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                            after(300, Platform::exit);
+                        });
+                    });
+                });
+            });
+        });
+    }
+
+    /** 打印鸣谢页滚动诊断；内容高于视口时滚到底并返回 true。 */
+    private static boolean scrollThanksToBottom(Object app) {
+        Object tv = field(app, "thanksView");
+        Object scroll = tv == null ? null : field(tv, "scroll");
+        if (!(scroll instanceof ScrollPane sp) || sp.getContent() == null) return false;
+        double contentH = sp.getContent().getBoundsInLocal().getHeight();
+        double viewH = sp.getViewportBounds().getHeight();
+        System.out.printf(Locale.ROOT, "[uishot] thanks contentH=%.1f viewportH=%.1f viewportW=%.1f%n",
+                contentH, viewH, sp.getViewportBounds().getWidth());
+        if (contentH <= viewH + 1) return false;
+        sp.setVvalue(1);
+        return true;
+    }
+
+    /** 在「更多」页里按文字找入口卡（VBox：图标 + 文字 Label）并派发一次点击。 */
+    private static boolean fireCardByLabel(Stage stage, String text) {
+        javafx.scene.Scene scene = stage.getScene();
+        if (scene == null) return false;
+        java.util.List<javafx.scene.Node> all = new java.util.ArrayList<>();
+        collectNodes(scene.getRoot(), all);
+        for (javafx.scene.Node n : all) {
+            if (!(n instanceof javafx.scene.layout.VBox v) || v.getChildren().isEmpty()) continue;
+            javafx.scene.Node last = v.getChildren().get(v.getChildren().size() - 1);
+            if (last instanceof javafx.scene.control.Label l && text.equals(l.getText())) {
+                fireClick(v);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 设置页：切到设置页后依次截四个标签，并打印内容高度 / 视口高度。 */
+    private static void runSettings(Object app, Stage stage, File out) {        after(1500, () -> {
             try {
                 app.getClass().getMethod("showSettings").invoke(app);
             } catch (Throwable t) {
