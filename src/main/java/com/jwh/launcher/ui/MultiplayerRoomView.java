@@ -484,7 +484,7 @@ public class MultiplayerRoomView {
         String code = s.room;
         Ui.async2(() -> {
             // 先补「这是源里的哪个项目、哪一版、从哪儿下」，房客才能按清单直下
-            com.jwh.launcher.util.RoomEnv e = RoomEnvEnricher.enrich(
+            com.jwh.launcher.util.RoomEnv e = RoomEnvEnricher.enrich(app.config,
                     com.jwh.launcher.util.RoomEnv.of(app.config, ver), null);
             e.hostStarted = hostStarted;
             e.permissions = hostPerms;

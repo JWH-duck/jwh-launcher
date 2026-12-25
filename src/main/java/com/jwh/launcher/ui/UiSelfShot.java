@@ -83,6 +83,18 @@ public final class UiSelfShot {
             runAnnounceMock(app, stage, out);
             return;
         }
+        if ("login".equalsIgnoreCase(scene)) {
+            runLogin(app, stage, out);
+            return;
+        }
+        if ("mods".equalsIgnoreCase(scene)) {
+            runMods(app, stage, out);
+            return;
+        }
+        if ("memslider".equalsIgnoreCase(scene)) {
+            runMemSliderProbe(app, stage, out);
+            return;
+        }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
         after(1200, () -> {
             try {
@@ -115,11 +127,175 @@ public final class UiSelfShot {
                             System.err.println("[uishot] 创建房间失败: " + t);
                         }
                     }
-                    after(4500, () -> {
+                    // 建房后等多久再截房内页：默认 4500ms；-Djwh.uishot.roomdelay=14000
+                    // 可等到「虚拟网」就绪，避免截到准备中的中间态（仅影响自检截图）。
+                    int roomDelay = 4500;
+                    try {
+                        roomDelay = Integer.parseInt(
+                                System.getProperty("jwh.uishot.roomdelay", "4500").trim());
+                    } catch (NumberFormatException ignore) {
+                        roomDelay = 4500;
+                    }
+                    after(Math.max(500, roomDelay), () -> {
                         snap(stage, new File(out, "03-room.png"));
                         System.out.println("[uishot] done -> " + out.getAbsolutePath());
                         after(500, Platform::exit);
                     });
+                });
+            });
+        });
+    }
+
+    /** 登录页三标签：离线登录 / 微软正版 / LittleSkin 各截一张（营销图与对齐自检用）。 */
+    private static void runLogin(Object app, Stage stage, File out) {
+        after(1400, () -> {
+            try {
+                app.getClass().getMethod("showLogin").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开登录页失败: " + t);
+            }
+            after(1800, () -> {
+                snap(stage, new File(out, "60-login-offline.png"));
+                switchLoginTab(app, 1);
+                after(900, () -> {
+                    snap(stage, new File(out, "61-login-microsoft.png"));
+                    switchLoginTab(app, 2);
+                    after(900, () -> {
+                        snap(stage, new File(out, "62-login-littleskin.png"));
+                        System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                        after(400, Platform::exit);
+                    });
+                });
+            });
+        });
+    }
+
+    /** 切到登录页的第 idx 个标签（0 离线 / 1 微软正版 / 2 LittleSkin）。 */
+    private static void switchLoginTab(Object app, int idx) {
+        Object v = field(app, "authLoginView");
+        if (v == null) {
+            System.err.println("[uishot] authLoginView 为空，无法切换登录标签");
+            return;
+        }
+        try {
+            Method m = v.getClass().getDeclaredMethod("switchTab", int.class);
+            m.setAccessible(true);
+            m.invoke(v, idx);
+        } catch (Throwable t) {
+            System.err.println("[uishot] 切换登录标签失败: " + t);
+        }
+    }
+
+    /**
+     * 自定义内存滑条自检：切到自定义模式后，在滑条上合成「按下 → 拖动 → 松开」鼠标事件，
+     * 把每个落点的期望值与实际值写文件；拖完截一张图；结束时把内存设置恢复原状。
+     * 走的是设置页真实的事件处理器，不动真实鼠标。
+     */
+    private static void runMemSliderProbe(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            try {
+                app.getClass().getMethod("showSettings", boolean.class).invoke(app, true);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开设置页失败: " + t);
+            }
+            after(1400, () -> {
+                Object sv = field(app, "settingsView");
+                Object sw = sv == null ? null : field(sv, "memAutoSwitch");
+                Object slider = sv == null ? null : field(sv, "maxMemSlider");
+                Object stackNode = sv == null ? null : field(sv, "memSliderStack");
+                if (!(slider instanceof javafx.scene.control.Slider sl)
+                        || !(stackNode instanceof javafx.scene.layout.Region stack) || sw == null) {
+                    System.err.println("[uishot] 内存滑条节点缺失");
+                    Platform.exit();
+                    return;
+                }
+                com.jwh.launcher.config.LauncherConfig cfg =
+                        (com.jwh.launcher.config.LauncherConfig) field(app, "config");
+                final String origMode = cfg.memoryMode;
+                final int origMax = cfg.maxMemory;
+                final int origMin = cfg.minMemory;
+                boolean origAuto = "auto".equals(origMode);
+
+                try {
+                    sw.getClass().getMethod("setOn", boolean.class).invoke(sw, false);
+                    Method ui = sv.getClass().getDeclaredMethod("applyMemModeUI");
+                    ui.setAccessible(true);
+                    ui.invoke(sv);
+                } catch (Throwable t) {
+                    System.err.println("[uishot] 切换自定义内存失败: " + t);
+                }
+
+                after(400, () -> {
+                    StringBuilder sb = new StringBuilder();
+                    double w = stack.getWidth();
+                    sb.append("stack width=").append(w).append('\n');
+                    double[] fracs = {0.0, 0.25, 0.5, 1.0, 0.35};
+                    for (double f : fracs) {
+                        dragMem(stack, 8 + (w - 16) * f);
+                        double expected = Math.round((512 + f * (16384 - 512)) / 64.0) * 64.0;
+                        expected = Math.max(512, Math.min(16384, expected));
+                        double actual = sl.getValue();
+                        sb.append(String.format("frac=%.2f expected=%.0f actual=%.0f %s%n",
+                                f, expected, actual, Math.abs(expected - actual) <= 64.5 ? "OK" : "MISMATCH"));
+                    }
+                    dragMem(stack, 8 + (w - 16) * 0.4);
+                    sb.append("final value=").append(Math.round(sl.getValue())).append('\n');
+                    double thumbX = 8 + (w - 16) * ((sl.getValue() - 512) / (16384 - 512)) - 8;
+                    sb.append("thumb x=").append(String.format("%.1f", thumbX)).append('\n');
+                    try {
+                        Files.writeString(new File(out, "memslider.txt").toPath(), sb.toString());
+                    } catch (Exception ignored) {
+                    }
+                    snap(stage, new File(out, "80-memory.png"));
+
+                    // 恢复原设置：否则这次自检会把玩家自己的内存分配改成自定义值
+                    cfg.memoryMode = origMode;
+                    cfg.maxMemory = origMax;
+                    cfg.minMemory = origMin;
+                    try {
+                        Method refresh = sv.getClass().getMethod("refreshMemoryControls");
+                        refresh.invoke(sv);
+                    } catch (Throwable t) {
+                        System.err.println("[uishot] 恢复内存设置失败: " + t);
+                    }
+                    after(1200, Platform::exit);
+                });
+            });
+        });
+    }
+
+    /** 在内存滑条本地坐标 localX 处合成一次按下 → 拖动 → 松开。 */
+    private static void dragMem(javafx.scene.layout.Region stack, double localX) {
+        javafx.geometry.Point2D p = stack.localToScene(localX, stack.getHeight() / 2);
+        fireMouse(stack, javafx.scene.input.MouseEvent.MOUSE_PRESSED, p, false);
+        fireMouse(stack, javafx.scene.input.MouseEvent.MOUSE_DRAGGED, p, true);
+        fireMouse(stack, javafx.scene.input.MouseEvent.MOUSE_RELEASED, p, false);
+    }
+
+    private static void fireMouse(javafx.scene.Node node,
+                                  javafx.event.EventType<javafx.scene.input.MouseEvent> type,
+                                  javafx.geometry.Point2D scene, boolean dragging) {
+        javafx.scene.input.MouseEvent ev = new javafx.scene.input.MouseEvent(
+                type, scene.getX(), scene.getY(), scene.getX(), scene.getY(),
+                javafx.scene.input.MouseButton.PRIMARY, 1,
+                false, false, false, false, dragging, false, false, false, false, false, null);
+        node.fireEvent(ev);
+    }
+
+    /** 内容下载 · Mod 页：打开下载中心、切到 Mod 标签，等联网列表回来只截这一张（营销图用）。 */
+    private static void runMods(Object app, Stage stage, File out) {
+        after(2200, () -> {
+            try {
+                app.getClass().getMethod("showDownload").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开下载中心失败: " + t);
+            }
+            after(1200, () -> {
+                selectDownloadTab(app, 1);
+                after(7000, () -> {
+                    snap(stage, new File(out, "70-mods.png"));
+                    System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                    after(400, Platform::exit);
                 });
             });
         });

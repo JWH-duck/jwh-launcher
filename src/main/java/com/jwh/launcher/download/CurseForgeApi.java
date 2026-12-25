@@ -72,6 +72,26 @@ public class CurseForgeApi {
         return out;
     }
 
+    /**
+     * 项目的文件表原始 JSON（pageSize 上限 200）。
+     *
+     * <p>「按文件名认文件」的场景（房间环境里只有文件名 + 大小）不能靠「最近一个适配版本」蒙，
+     * 必须把文件表拿到手逐条比对，所以单独开一个返回原始条目的入口。</p>
+     */
+    public JSONArray filesOf(String projectId, String mc, String loader, int pageSize) throws Exception {
+        StringBuilder u = new StringBuilder("/mods/" + projectId + "/files?index=0&pageSize="
+                + Math.max(1, Math.min(pageSize, 200)));
+        if (mc != null && !mc.isBlank()) {
+            u.append("&gameVersion=").append(URLEncoder.encode(mc, StandardCharsets.UTF_8));
+        }
+        if (loader != null && !loader.isBlank()) {
+            u.append("&modLoaderType=").append(loaderType(loader));
+        }
+        JSONObject body = get(u.toString());
+        JSONArray data = body.optJSONArray("data");
+        return data == null ? new JSONArray() : data;
+    }
+
     /** 取适配 MC 版本与加载器的文件，并解析出直接下载地址。 */
     public File pickFile(String projectId, String mc, String loader) throws Exception {
         StringBuilder u = new StringBuilder("/mods/" + projectId + "/files?pageSize=50&index=0");

@@ -628,10 +628,11 @@ public class GameLauncher {
             cmd.add("-XX:StackShadowPages=32");
         }
 
-        // JVM 内存
-        cmd.add("-Xms" + Math.max(512, config.minMemory) + "M");
-        cmd.add("-Xmx" + Math.max(1024, config.maxMemory) + "M");
-        // NeoForge/Forge 加载器版本：开放 JDK 模块，允许反射访问内部 API（否则 UnionFileSystem 初始化崩溃）
+        // JVM 内存：最小内存若被设得比最大内存还高，JVM 会直接拒绝启动（Initial heap size > maximum），
+        // 因此 -Xms 必须夹在 -Xmx 之内。
+        int xmx = Math.max(1024, config.maxMemory);
+        cmd.add("-Xms" + Math.max(512, Math.min(config.minMemory, xmx)) + "M");
+        cmd.add("-Xmx" + xmx + "M");
         if (versionId.startsWith("neoforge-") || versionId.startsWith("forge-")
                 || versionId.contains("-forge-") || versionId.contains("-neoforge-")) {
             cmd.addAll(List.of(LOADER_ADD_OPENS));

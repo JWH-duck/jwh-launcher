@@ -138,8 +138,14 @@ public final class RoomEnvInstaller {
         }
 
         // 2) 逐个对齐清单里的 Mod
+        // 房主只往房间后台传清单、不传 jar，所以「清单地址为空」时原来根本没有房主直传这条路。
+        // 房主端的房间环境服务本来就在虚拟网 10.144.144.1 上开着，这里探一次拿到真实地址，
+        // 只发在群里 / 自己改过的 Mod 才能像以前设计的那样直接从房主机器上拉。探不到就算了。
+        String hostBase = probe == null ? "" : probe.baseUrl();
+        if (hostBase.isBlank()) hostBase = probeHostShare();
         int downloaded = 0;
         int skipped = 0;
+        List<String> failed = new ArrayList<>();
         for (int i = 0; i < env.mods.size(); i++) {
             if (cancelled.getAsBoolean()) throw new Canceled();
             RoomEnv.ModFile m = env.mods.get(i);
@@ -174,31 +180,27 @@ public final class RoomEnvInstaller {
             } catch (Exception ignored) {
             }
             // 按内容清单下载：清单里带了源地址就直接下（房主传到房间后台的那一份），
-            // 没带就用 SHA-1 反查；两者都拿不到时，房主如果恰好开着本地共享再试一次。全部静默。
-            boolean done = fromSource(m, dst, p, cancelled);
+            // 没带就 SHA-1 反查 → 内容站按文件名找 → 房主本地直传。全部静默。
+            boolean done = fromSource(m, dst, p, cancelled, env.mcVersion, env.loader);
             if (cancelled.getAsBoolean()) throw new Canceled();
-            if (!done && probe != null && !probe.baseUrl().isBlank()) {
-                try {
-                    Files.deleteIfExists(dst);
-                } catch (Exception ignored) {
-                }
-                try {
-                    RoomEnvClient.download(probe.baseUrl(), m, dst, (b, total, name) -> {
-                        if (p != null) p.modBytes(b, total, name);
-                    });
-                    done = sha1Equals(dst, m.sha1()) && RoomEnvClient.sizeOk(dst, m);
-                } catch (Exception e) {
-                    done = false;
-                }
+            if (!done && !hostBase.isBlank()) {
+                done = fromHost(hostBase, m, dst, p);
             }
             if (!done) {
                 if (cancelled.getAsBoolean()) throw new Canceled();
-                throw new IOException("Mod「" + m.name() + "」下载失败：内容源里没有这一版，请让房主把它发给你。");
+                // 单个 Mod 找不到不该把整次安装打死：先记下来继续装别的，
+                // 装完再统一报，已经装好的 Mod 不会白下。
+                failed.add(m.name());
+                continue;
             }
             if (!sha1Equals(dst, m.sha1()) || !RoomEnvClient.sizeOk(dst, m)) {
                 throw new IOException("Mod「" + m.name() + "」下载不完整，请重试。");
             }
             downloaded++;
+        }
+
+        if (!failed.isEmpty()) {
+            throw new IOException(failedNotice(failed));
         }
 
         // 3) 记录来源房间：下次进同一间房不必重新比对
@@ -210,27 +212,72 @@ public final class RoomEnvInstaller {
     }
 
     /**
-     * 按内容清单取同款文件：清单自带源地址就直接下，没有地址再用 SHA-1 反查内容源。
+     * 按内容清单取同款文件：清单自带源地址就直接下，没有地址先用 SHA-1 反查内容源，反查不到再按文件名
+     * 去公开内容站找同名文件（CurseForge / Modrinth）。
      *
      * <p>只认哈希完全一致的文件：同一版 Mod 在不同发布渠道可能有不同打包，字节不一致就等于
      * 房客和房主装的不是同一个东西，宁可回落房主直传，也不拿相似版本凑数。</p>
      *
      * @return 文件已落盘且哈希匹配时 true；源不可达、未收录、哈希不符均返回 false（不抛异常）
      */
-    private static boolean fromSource(RoomEnv.ModFile m, Path dst, Progress p, BooleanSupplier cancelled) {
+    static boolean fromSource(RoomEnv.ModFile m, Path dst, Progress p, BooleanSupplier cancelled,
+                              String mcVersion, String loader) {
         if (m.sha1() == null || m.sha1().length() != 40) return false;
         Path part = dst.resolveSibling(dst.getFileName() + ".part");
         try {
-            String resolved = m.hasUrl() ? m.url() : null;
+            List<String> cands = new ArrayList<>();
             long declared = m.size();
-            if (resolved == null) {
-                ModrinthApi.File f = new ModrinthApi().versionByHash(m.sha1()).primaryFile();
-                if (f == null || f.url() == null || f.url().isBlank()) return false;
-                resolved = f.url();
-                declared = f.size() > 0 ? f.size() : m.size();
+            boolean webTried = false;
+            if (m.hasUrl()) cands.add(m.url());
+            else {
+                try {
+                    ModrinthApi.File f = new ModrinthApi().versionByHash(m.sha1()).primaryFile();
+                    if (f != null && f.url() != null && !f.url().isBlank()) {
+                        cands.add(f.url());
+                        if (f.size() > 0) declared = f.size();
+                    }
+                } catch (Exception ignored) {
+                    // 哈希没收录（只发在 CurseForge / 被重新打包过）：往下走去内容站按文件名找
+                }
+                if (cands.isEmpty()) {
+                    webTried = true;
+                    declared = addWebCandidates(m, p, mcVersion, loader, cands, declared);
+                }
             }
-            final String url = resolved;
-            final long total = declared;
+            long total = declared;
+            if (!cands.isEmpty() && tryCandidates(m, dst, part, p, cancelled, cands, total)) return true;
+            // 清单里带的地址（旧房间 / 已经失效的 CDN 入口）下不动时，仍按文件名去公开内容站找一次，
+            // 不让房客停在一句「下载失败」上。
+            if (!webTried) {
+                cands.clear();
+                long d2 = addWebCandidates(m, p, mcVersion, loader, cands, m.size());
+                if (!cands.isEmpty() && tryCandidates(m, dst, part, p, cancelled, cands, d2)) return true;
+            }
+            return false;
+        } catch (Exception e) {
+            try {
+                Files.deleteIfExists(part);
+            } catch (Exception ignored) {
+            }
+            return false;
+        }
+    }
+
+    /** 去公开内容站按文件名找同名文件，命中就把入口（首选 + 备用）塞进 cands，返回用于进度的总字节。 */
+    private static long addWebCandidates(RoomEnv.ModFile m, Progress p, String mcVersion, String loader,
+                                         List<String> cands, long declared) {
+        if (p != null) p.step("查找内容源 " + m.name());
+        ModWebFallback.Hit hit = ModWebFallback.resolve(m.name(), m.size(), mcVersion, loader);
+        if (hit == null) return declared;
+        if (hit.url() != null && !hit.url().isBlank()) cands.add(hit.url());
+        if (hit.altUrl() != null && !hit.altUrl().isBlank()) cands.add(hit.altUrl());
+        return hit.size() > 0 ? hit.size() : declared;
+    }
+
+    /** 逐个入口试着下；任意一个拿到哈希对得上的文件就落盘返回 true。 */
+    private static boolean tryCandidates(RoomEnv.ModFile m, Path dst, Path part, Progress p,
+                                         BooleanSupplier cancelled, List<String> cands, long total) {
+        for (String url : cands) {
             if (cancelled.getAsBoolean()) return false;
             if (p != null) p.step("下载 " + m.name() + (m.version().isBlank() ? "" : " " + m.version()));
             boolean ok = Http.download(url, part, new Http.DownloadControl() {
@@ -244,23 +291,65 @@ public final class RoomEnvInstaller {
                     return cancelled.getAsBoolean();
                 }
             });
-            if (!ok || cancelled.getAsBoolean()) {
-                Files.deleteIfExists(part);
-                return false;
+            if (ok && !cancelled.getAsBoolean()
+                    && sha1Equals(part, m.sha1()) && RoomEnvClient.sizeOk(part, m)) {
+                try {
+                    Files.move(part, dst, StandardCopyOption.REPLACE_EXISTING);
+                    return true;
+                } catch (Exception e) {
+                    return false;
+                }
             }
-            if (!sha1Equals(part, m.sha1()) || !RoomEnvClient.sizeOk(part, m)) {
-                Files.deleteIfExists(part);
-                return false;
-            }
-            Files.move(part, dst, StandardCopyOption.REPLACE_EXISTING);
-            return true;
-        } catch (Exception e) {
+            // 这个入口给的不是这一份文件（404 / 内容不符）：换下一个入口
             try {
                 Files.deleteIfExists(part);
             } catch (Exception ignored) {
             }
+        }
+        return false;
+    }
+
+    /** 探房主的房间环境服务（虚拟网内 10.144.144.1:25599–25604），拿不到返回空串。 */
+    private static String probeHostShare() {
+        try {
+            com.jwh.launcher.net.RelayService.State s = com.jwh.launcher.net.RelayService.state();
+            if (s == null || !s.isGuest()) return "";
+            RoomEnvClient.Probe pr = RoomEnvClient.probe(com.jwh.launcher.net.RelayService.HOST_IP, 1500);
+            return pr == null || pr.baseUrl() == null ? "" : pr.baseUrl();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 从房主机器上直传一个 Mod（只发在群里 / 自己改过的 Mod 只能走这条）。 */
+    private static boolean fromHost(String base, RoomEnv.ModFile m, Path dst, Progress p) {
+        try {
+            Files.deleteIfExists(dst);
+        } catch (Exception ignored) {
+        }
+        try {
+            RoomEnvClient.download(base, m, dst, (b, total, name) -> {
+                if (p != null) p.modBytes(b, total, name);
+            });
+            return sha1Equals(dst, m.sha1()) && RoomEnvClient.sizeOk(dst, m);
+        } catch (Exception e) {
             return false;
         }
+    }
+
+    /** 装完仍有 Mod 没拿到时的说明：点名 + 下一步怎么做，不把整次安装说成「失败」。 */
+    private static String failedNotice(List<String> failed) {
+        StringBuilder sb = new StringBuilder();
+        int shown = Math.min(failed.size(), 3);
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) sb.append("、");
+            sb.append(failed.get(i));
+        }
+        if (failed.size() > shown) sb.append(" 等 ").append(failed.size()).append(" 个");
+        else sb.append(" 这 ").append(failed.size()).append(" 个");
+        return "还有 " + sb + " 没取到：公开内容源里没有这一版，房主那边也没开着共享。"
+                + "它们不影响已经下好的部分，请让房主停在房间页（不要退出联机），再点一次「对齐环境」重试；"
+                + "仍然不行就让房主把文件单独发给你。";
     }
 
     private static boolean sha1Equals(Path p, String expect) {

@@ -1,0 +1,2 @@
+﻿FAIL size=0 723ms failure=Failure[kind=HTTP_404, status=404, detail=HTTP 404] https://edge.forgecdn.net/files/7854/442/appleskin-neoforge-mc1.21-3.0.9.jar
+OK   size=75804 291ms failure=Failure[kind=NONE, status=0, detail=] https://mediafilez.forgecdn.net/files/7854/442/appleskin-neoforge-mc1.21-3.0.9.jar

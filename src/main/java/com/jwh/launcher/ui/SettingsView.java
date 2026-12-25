@@ -49,6 +49,10 @@ public class SettingsView {
     private final CheckBox isolation = new CheckBox("开启版本隔离（每个版本独立的 saves / mods / config）");
     private final Spinner<Integer> minMem = new Spinner<>(512, 8192, 1024, 256);
     private final Slider maxMemSlider = new Slider(512, 16384, 4096);
+    /** 自绘滑条：Slider 本体不进场景图，鼠标事件全接在这个 Pane 上。 */
+    private javafx.scene.layout.Pane memSliderStack;
+    /** 当前是否处于拖动中（拖动时不让防抖保存反复打断）。 */
+    private boolean memDragging;
     private final TextField maxMemField = new TextField("4096");
     private final Label memInfoLabel = new Label();
     private final SwitchBox memAutoSwitch = new SwitchBox(true);
@@ -225,6 +229,10 @@ public class SettingsView {
         maxMemSlider.setDisable(auto);
         maxMemField.setDisable(auto);
         minMem.setDisable(auto);
+        if (memSliderStack != null) {
+            memSliderStack.setOpacity(auto ? 0.45 : 1);
+            memSliderStack.setCursor(auto ? javafx.scene.Cursor.DEFAULT : javafx.scene.Cursor.HAND);
+        }
         if (auto) {
             memHintLabel.setText("自动值 = 物理内存的一半（上限 16GB、下限 2GB）。原版与轻量整合包 4–8GB 够用，"
                     + "大型整合包 8–12GB；分配过高不会让游戏更快，只会白占系统内存，需要时可关掉自动分配往下调。");
@@ -241,6 +249,22 @@ public class SettingsView {
         int alloc = (int) Math.round(maxMemSlider.getValue());
         memInfoLabel.setText("系统总内存 " + total + " · 当前分配 " + String.format("%.1f", alloc / 1024.0)
                 + " GB" + (totalMB > 0 ? "（占本机 " + Math.round(alloc * 100.0 / totalMB) + "%）" : ""));
+    }
+
+    /** 把鼠标位置换算成内存值：x 落在轨道内 → 512–16384 线性映射，按 64MB 取整。 */
+    private void seekMemValue(javafx.scene.layout.Region stack, javafx.scene.input.MouseEvent e) {
+        javafx.geometry.Point2D p = stack.sceneToLocal(e.getSceneX(), e.getSceneY());
+        double trackW = Math.max(1, stack.getWidth() - 16);
+        double frac = Math.min(1, Math.max(0, (p.getX() - 8) / trackW));
+        double span = maxMemSlider.getMax() - maxMemSlider.getMin();
+        setMemValue(maxMemSlider.getMin() + frac * span);
+    }
+
+    /** 写入滑块值：夹到 512–16384 之间并按 64MB 取整，避免出现 4123MB 这种数。 */
+    private void setMemValue(double raw) {
+        double snapped = Math.round(raw / 64.0) * 64.0;
+        snapped = Math.max(maxMemSlider.getMin(), Math.min(maxMemSlider.getMax(), snapped));
+        if (Math.abs(snapped - maxMemSlider.getValue()) > 0.01) maxMemSlider.setValue(snapped);
     }
 
     /** 外部（自动内存检测完成、保存设置后）刷新内存控件到当前配置。 */
@@ -500,15 +524,22 @@ public class SettingsView {
         memThumb.setArcHeight(16);
         javafx.scene.layout.Pane sliderStack = new javafx.scene.layout.Pane();
         sliderStack.setPrefWidth(320);
+        sliderStack.setMinWidth(220);
         sliderStack.setPrefHeight(22);
+        sliderStack.setMinHeight(22);
+        sliderStack.getStyleClass().add("jwh-mem-slider");
         sliderStack.getChildren().addAll(memTrack, memFill, memThumb);
+        memSliderStack = sliderStack;
         Runnable layoutFill = () -> {
             double span = maxMemSlider.getMax() - maxMemSlider.getMin();
             double frac = span > 0 ? (maxMemSlider.getValue() - maxMemSlider.getMin()) / span : 0;
-            double trackW = sliderStack.getWidth();
+            double trackW = sliderStack.getWidth() - 16;   // 两端各留 8px，圆点不出框
+            if (trackW < 1) trackW = 1;
+            memTrack.setX(8);
             memTrack.setWidth(trackW);
-            memFill.setWidth(Math.max(6, trackW * frac - 8));
-            memThumb.setTranslateX(trackW * frac - 16.0 / 2.0);
+            memFill.setX(8);
+            memFill.setWidth(Math.max(0, trackW * frac - 8));
+            memThumb.setTranslateX(8 + trackW * frac - 8);
             double cy = (sliderStack.getHeight() - 4) / 2.0;
             memTrack.setLayoutY(cy);
             memFill.setLayoutY(cy);
@@ -516,6 +547,43 @@ public class SettingsView {
         };
         maxMemSlider.valueProperty().addListener((o, a, b) -> layoutFill.run());
         sliderStack.widthProperty().addListener((o, a, b) -> layoutFill.run());
+        sliderStack.heightProperty().addListener((o, a, b) -> layoutFill.run());
+
+        // 拖拽 / 点击定位：Slider 本体是隐藏的，鼠标 x 由这里换算成内存值（64MB 取整）。
+        sliderStack.setCursor(javafx.scene.Cursor.HAND);
+        sliderStack.setFocusTraversable(true);
+        sliderStack.addEventHandler(javafx.scene.input.MouseEvent.MOUSE_PRESSED, e -> {
+            if (maxMemSlider.isDisable()) return;
+            sliderStack.requestFocus();
+            memDragging = true;
+            seekMemValue(sliderStack, e);
+            e.consume();
+        });
+        sliderStack.addEventHandler(javafx.scene.input.MouseEvent.MOUSE_DRAGGED, e -> {
+            if (maxMemSlider.isDisable()) return;
+            seekMemValue(sliderStack, e);
+            e.consume();
+        });
+        sliderStack.addEventHandler(javafx.scene.input.MouseEvent.MOUSE_RELEASED, e -> {
+            if (memDragging) {
+                memDragging = false;
+                scheduleAutoSave();
+            }
+            e.consume();
+        });
+        // 键盘：聚焦后左右方向键按 256MB 步进（鼠标拖不动的极端情况下也能调）。
+        sliderStack.addEventHandler(javafx.scene.input.KeyEvent.KEY_PRESSED, e -> {
+            if (maxMemSlider.isDisable()) return;
+            double step = 256;
+            if (e.getCode() == javafx.scene.input.KeyCode.LEFT) {
+                setMemValue(maxMemSlider.getValue() - step);
+                e.consume();
+            } else if (e.getCode() == javafx.scene.input.KeyCode.RIGHT) {
+                setMemValue(maxMemSlider.getValue() + step);
+                e.consume();
+            }
+        });
+        javafx.application.Platform.runLater(layoutFill);
         maxMemField.setPrefWidth(90);
         maxMemField.setEditable(false);
         maxMemField.setStyle("-fx-background-color:" + Ui.PANEL + "; -fx-text-fill:" + Ui.TEXT + ";"
@@ -532,7 +600,10 @@ public class SettingsView {
         HBox tickSpacer = new HBox();
         HBox.setHgrow(tickSpacer, Priority.ALWAYS);
         HBox ticks = new HBox(0, tickMin, tickSpacer, tickMax);
+        // 刻度必须和轨道同宽（320），否则在整行里被拉伸，右侧「16384 MB」会飘到页面最右边
         ticks.setPrefWidth(320);
+        ticks.setMinWidth(320);
+        ticks.setMaxWidth(320);
 
         memInfoLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
         Label autoLabel = new Label("自动分配内存");

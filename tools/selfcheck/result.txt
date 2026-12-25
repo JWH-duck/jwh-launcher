@@ -1,0 +1,36 @@
+﻿=== 1. 文件名 → slug 候选 ===
+  sodium-fabric-0.6.13+mc1.21.1.jar → [sodium-fabric, sodium, sodium-fabric-0-6-13-mc1-21-1] | 搜索词=sodium
+  jei-1.21.1-neoforge-19.76.1.484.jar → [jei, jei-1-21-1-neoforge-19-76-1-484] | 搜索词=jei
+  appleskin-forge-mc1.20.1-2.5.1.jar → [appleskin-forge, appleskin, appleskin-forge-mc1-20-1-2-5-1] | 搜索词=appleskin
+  ClothConfig-0.1.0.4.jar → [clothconfig, clothconfig-0-1-0-4] | 搜索词=ClothConfig
+  xaerominimap-forge-1.21.11-26.6.2.jar → [xaerominimap-forge, xaerominimap, xaerominimap-forge-1-21-11-26-6-2] | 搜索词=xaerominimap
+  fabric-api-0.141.7-1.21.11.jar → [fabric-api, fabric, fabric-api-0-141-7-1-21-11] | 搜索词=fabric api
+  [OK]   slug: sodium-fabric → sodium 在候选里
+  [OK]   slug: fabric-api 保留连字符
+
+=== 2. 真实文件名 + 大小 → 找回同一个文件 ===
+  [OK]   命中 sodium-fabric-0.8.15-mc1.21.1.jar → CurseForge 大小一致  (remote=1578370 expect=1578370 url=https://mediafilez.forgecdn.net/files/10139/634/sodium-fabric-0.8.15-mc1.21.1.jar (3956ms))
+  [OK]   命中 jei-1.21.1-neoforge-19.76.1.484.jar → CurseForge 大小一致  (remote=7104181 expect=7104181 url=https://mediafilez.forgecdn.net/files/9882/346/jei-1.21.1-neoforge-19.76.1.484.jar (3977ms))
+  [OK]   命中 appleskin-neoforge-mc1.21-3.0.9.jar → CurseForge 大小一致  (remote=75804 expect=75804 url=https://mediafilez.forgecdn.net/files/7854/442/appleskin-neoforge-mc1.21-3.0.9.jar (1790ms))
+  [OK]   Http.download 成功  (https://mediafilez.forgecdn.net/files/7854/442/appleskin-neoforge-mc1.21-3.0.9.jar)
+  [OK]   命中 create-1.21.1-6.0.10.jar → CurseForge 大小一致  (remote=19123767 expect=19123767 url=https://mediafilez.forgecdn.net/files/7963/363/create-1.21.1-6.0.10.jar (11015ms))
+  [OK]   命中 journeymap-neoforge-1.21.1-6.0.11.jar → CurseForge 大小一致  (remote=4343288 expect=4343288 url=https://mediafilez.forgecdn.net/files/10140/858/journeymap-neoforge-1.21.1-6.0.11.jar (3131ms))
+  [OK]   命中 modmenu-17.1.0-beta.2.jar → CurseForge 大小一致  (remote=957629 expect=957629 url=https://mediafilez.forgecdn.net/files/10184/544/modmenu-17.1.0-beta.2.jar (870ms))
+  [OK]   命中 fabric-api-0.141.7-1.21.11.jar → CurseForge 大小一致  (remote=2426111 expect=2426111 url=https://mediafilez.forgecdn.net/files/10034/493/fabric-api-0.141.7-1.21.11.jar (6648ms))
+  [OK]   命中 geckolib-neoforge-1.21.11-5.4.7.jar → CurseForge 大小一致  (remote=789717 expect=789717 url=https://mediafilez.forgecdn.net/files/10377/752/geckolib-neoforge-1.21.11-5.4.7.jar (2197ms))
+  [OK]   命中 ClothConfig-0.1.0.4.jar → CurseForge 大小一致  (remote=87787 expect=87787 url=https://mediafilez.forgecdn.net/files/2697/217/ClothConfig-0.1.0.4.jar (629ms))
+  [OK]   命中 xaerominimap-forge-1.21.11-26.6.2.jar → CurseForge 大小一致  (remote=2164571 expect=2164571 url=https://mediafilez.forgecdn.net/files/9323/135/xaerominimap-forge-1.21.11-26.6.2.jar (7606ms))
+  [OK]   负例 jwh-made-up-mod-1900-1.0.0.jar 应查不到  (null)
+
+=== 3. 真下载一个，验 SHA-1 与 ZIP 结构 ===
+  [OK]   下载产物大小 = 75804
+  [OK]   SHA-1 是 40 位（房客端就是拿它跟清单对）  (81cf0e668f991f83ac8820c386fbd6c9c3602246)
+  [OK]   ZIP 结构良好，条目数 = 78
+
+=== 4. 走房客端真实入口 RoomEnvInstaller.fromSource ===
+  [OK]   清单无地址 → 自动抓取成功  (1070ms)
+  [OK]   清单地址失效 → 回退内容站抓取成功  (1274ms)
+  [OK]   哈希不符的文件被拒绝落盘
+
+RESULT pass=20 fail=0
+TMP=C:\Users\33095\AppData\Local\Temp\jwh-selfcheck-11882358839361515363
