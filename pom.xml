@@ -12,6 +12,15 @@
     <name>JWH Launcher</name>
     <description>JWH Minecraft 启动器：正版+离线登录、版本隔离、版本/加载器/Mod/光影/材质包下载</description>
 
+    <licenses>
+        <license>
+            <name>GNU General Public License v3.0 only</name>
+            <url>https://www.gnu.org/licenses/gpl-3.0.txt</url>
+            <distribution>repo</distribution>
+            <comments>SPDX: GPL-3.0-only。许可证全文见仓库根目录 LICENSE 文件。</comments>
+        </license>
+    </licenses>
+
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>21</maven.compiler.source>
