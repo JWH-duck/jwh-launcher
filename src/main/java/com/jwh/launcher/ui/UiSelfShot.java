@@ -3,6 +3,7 @@ package com.jwh.launcher.ui;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.event.Event;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.image.PixelReader;
@@ -53,6 +54,10 @@ public final class UiSelfShot {
         }
         if ("thanks".equalsIgnoreCase(scene)) {
             runThanks(app, stage, out);
+            return;
+        }
+        if ("skinedit".equalsIgnoreCase(scene)) {
+            runSkinEditor(app, stage, out);
             return;
         }
         if ("home".equalsIgnoreCase(scene)) {
@@ -930,6 +935,44 @@ public final class UiSelfShot {
         });
     }
 
+    /**
+     * 「皮肤编辑器」入口自检：编辑器页面已改为用系统浏览器打开，启动器侧只负责
+     * ① 把页面原字节释放到本地磁盘 ② 第 4 张卡弹用法说明。
+     *
+     * <p>这里校验：资源字节数（必须与上游 282420 字节一致）、页面释放可用、「更多」页第 4 张卡在位。
+     * 不在这里点卡片：弹窗是模态 {@code showAndWait}，在自检的定时回调里点会撞上
+     * JavaFX「animation/layout processing 期间禁止 showAndWait」的限制；真机鼠标点击不受影响。
+     */
+    private static void runSkinEditor(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            stage.setWidth(1233);
+            stage.setHeight(794);
+            try {
+                app.getClass().getMethod("showMore").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开更多页失败: " + t);
+            }
+            after(1500, () -> {
+                System.out.println("[uishot] skinedit resourceBytes=" + SkinEditorView.resourceBytes()
+                        + " expect=282420");
+                try {
+                    File page = SkinEditorView.extractTo(out);
+                    System.out.println("[uishot] skinedit extract=" + page.getAbsolutePath()
+                            + " bytes=" + page.length() + " ok=" + (page.length() == 282420L));
+                } catch (Exception e) {
+                    System.out.println("[uishot] skinedit extract 失败: " + e);
+                }
+                snap(stage, new File(out, "01-more-card.png"));
+                System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                if (System.getProperty("jwh.uishot.hold") != null) {
+                    System.out.println("[uishot] hold: 窗口保留，等待外部截屏");
+                } else {
+                    after(300, Platform::exit);
+                }
+            });
+        });
+    }
+
     /** 打印鸣谢页滚动诊断；内容高于视口时滚到底并返回 true。 */
     private static boolean scrollThanksToBottom(Object app) {
         Object tv = field(app, "thanksView");
@@ -1091,6 +1134,10 @@ public final class UiSelfShot {
 
     private static void snap(Stage stage, File file) {
         try {
+            if (stage == null) {
+                System.err.println("[uishot] 窗口不存在，跳过 " + file.getName());
+                return;
+            }
             Scene scene = stage.getScene();
             if (scene == null) {
                 System.err.println("[uishot] scene 为空，跳过 " + file.getName());
@@ -1117,6 +1164,29 @@ public final class UiSelfShot {
             System.out.println(String.format(Locale.ROOT, "[uishot] %s %dx%d ok=%s", file.getName(), w, h, ok));
         } catch (Throwable t) {
             System.err.println("[uishot] 截图失败 " + file.getName() + ": " + t);
+        }
+    }
+
+    /** 单独截某个节点（用于对照 scene.snapshot 与 WebView 自身渲染是否一致）。 */
+    private static void snapNode(Node node, File file) {
+        try {
+            javafx.scene.image.WritableImage img = node.snapshot(null, null);
+            int w = (int) img.getWidth();
+            int h = (int) img.getHeight();
+            java.awt.image.BufferedImage bi = new java.awt.image.BufferedImage(w, h,
+                    java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            javafx.scene.image.PixelReader pr = img.getPixelReader();
+            int[] row = new int[w];
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    row[x] = pr.getArgb(x, y);
+                }
+                bi.setRGB(0, y, w, 1, row, 0, w);
+            }
+            boolean ok = javax.imageio.ImageIO.write(bi, "png", file);
+            System.out.println(String.format(Locale.ROOT, "[uishot] %s %dx%d ok=%s", file.getName(), w, h, ok));
+        } catch (Throwable t) {
+            System.err.println("[uishot] 节点截图失败 " + file.getName() + ": " + t);
         }
     }
 }

@@ -2872,6 +2872,11 @@ public class LauncherApp extends Application {
         refreshAccountButton();
     }
 
+    /** 主窗口句柄（弹独立窗口时用作 owner）。 */
+    public Stage window() {
+        return stage;
+    }
+
     /**
      * 自动分配模式：按本机物理内存推算安全值并写入配置（含持久化）。
      * 自定义模式不检测、保持玩家手动值。检测在后台进行，完成后刷新设置页控件。

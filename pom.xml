@@ -42,6 +42,7 @@
             <artifactId>javafx-media</artifactId>
             <version>${javafx.version}</version>
         </dependency>
+        <!-- 皮肤编辑器改为用系统浏览器打开页面（WebView 与编辑器 3D 渲染不兼容），不再引入 javafx-web -->
         <!-- JSON 解析（解析 version json / API 返回） -->
         <dependency>
             <groupId>org.json</groupId>

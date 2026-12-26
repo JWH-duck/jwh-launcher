@@ -45,7 +45,7 @@ import java.util.stream.Stream;
  *
  * <p>版式按目标稿：上方 4 列运行信息卡（已安装版本 / Mod / 账号 / 皮肤），
  * 第二行「游戏目录占用」占 1 列、「配置文件」跨 3 列；下方 4 列功能卡，
- * 首行三张入口（关于 / 自动指令 / 团队鸣谢）加一个虚线空位，第二行四个虚线空位。</p>
+ * 首行四张入口（关于 / 自动指令 / 团队鸣谢 / 皮肤编辑器），第二行四个虚线空位。</p>
  *
  * <p>页面本身透明，沿用主页那层动态夜景；卡片是半透明紫黑底 + 细边框 + 12px 圆角。
  * 数据只在进入页面时后台刷新一次，避免在 FX 线程递归统计整个游戏目录。</p>
@@ -168,7 +168,7 @@ public class MoreView {
         add(actions, actionCard("about", "关于", () -> app.showAboutFromMore()), 0, 0);
         add(actions, actionCard("command", "自动指令", this::openAutoCommands), 1, 0);
         add(actions, actionCard("thanks", "团队鸣谢", () -> app.showThanksFromMore()), 2, 0);
-        add(actions, emptyCard(), 3, 0);
+        add(actions, actionCard("skinedit", "皮肤编辑器", this::openSkinEditor), 3, 0);
         add(actions, emptyCard(EMPTY_H), 0, 1);
         add(actions, emptyCard(EMPTY_H), 1, 1);
         add(actions, emptyCard(EMPTY_H), 2, 1);
@@ -529,6 +529,7 @@ public class MoreView {
         Group g = switch (kind) {
             case "command" -> commandIcon();
             case "thanks" -> trophyIcon();
+            case "skinedit" -> brushIcon();
             default -> infoIcon();
         };
         StackPane box = new StackPane(g);
@@ -603,11 +604,46 @@ public class MoreView {
         return new Group(cup, leftHandle, rightHandle, stem, base);
     }
 
+    /** 皮肤编辑器入口：一支斜放的画笔，笔头带一点填充，和其它两张卡片同一套线稿。 */
+    private static Group brushIcon() {
+        Color pink = Color.web(PINK);
+
+        Line shaft = new Line(14, -20, 0, 2);
+        shaft.setStroke(pink);
+        shaft.setStrokeWidth(5);
+
+        SVGPath ferrule = new SVGPath();
+        ferrule.setContent("M -5 -3 L 5 7 L -1 13 L -11 3 Z");
+        ferrule.setFill(Color.TRANSPARENT);
+        ferrule.setStroke(pink);
+        ferrule.setStrokeWidth(3);
+        ferrule.setStrokeLineJoin(StrokeLineJoin.ROUND);
+
+        SVGPath tip = new SVGPath();
+        tip.setContent("M -13 1 C -21 4 -25 13 -22 22 C -13 21 -5 15 0 7 Z");
+        tip.setFill(Color.web(PINK, 0.20));
+        tip.setStroke(pink);
+        tip.setStrokeWidth(3);
+        tip.setStrokeLineJoin(StrokeLineJoin.ROUND);
+
+        Group g = new Group(shaft, ferrule, tip);
+        g.setRotate(-6);
+        return g;
+    }
+
+    /** 「更多」页第四张卡：皮肤编辑器（用系统浏览器打开现成编辑器页面）。 */
+    private void openSkinEditor() {
+        try {
+            SkinEditorView.open(app);
+        } catch (Exception e) {
+            Ui.error("皮肤编辑器打开失败", e);
+        }
+    }
+
     // ------------------------------------------------------------------ 数据
 
     private MoreStats snapshot() {
-        LauncherConfig cfg = app.config;
-        LocalVersions versions = new LocalVersions(cfg);
+        LauncherConfig cfg = app.config;        LocalVersions versions = new LocalVersions(cfg);
         List<LocalVersions.LocalVersion> visible = versions.scanVisible();
 
         LocalVersions.LocalVersion selected = null;
