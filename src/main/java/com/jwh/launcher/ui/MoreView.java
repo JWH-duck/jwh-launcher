@@ -529,7 +529,7 @@ public class MoreView {
         Group g = switch (kind) {
             case "command" -> commandIcon();
             case "thanks" -> trophyIcon();
-            case "skinedit" -> brushIcon();
+            case "skinedit" -> pencilIcon();
             default -> infoIcon();
         };
         StackPane box = new StackPane(g);
@@ -604,30 +604,39 @@ public class MoreView {
         return new Group(cup, leftHandle, rightHandle, stem, base);
     }
 
-    /** 皮肤编辑器入口：一支斜放的画笔，笔头带一点填充，和其它两张卡片同一套线稿。 */
-    private static Group brushIcon() {
+    /** 皮肤编辑器入口：一支斜落的像素铅笔，笔尖下方点着一个像素块，和其它三张卡同一套 3px 线稿。 */
+    private static Group pencilIcon() {
         Color pink = Color.web(PINK);
 
-        Line shaft = new Line(14, -20, 0, 2);
-        shaft.setStroke(pink);
-        shaft.setStrokeWidth(5);
-
-        SVGPath ferrule = new SVGPath();
-        ferrule.setContent("M -5 -3 L 5 7 L -1 13 L -11 3 Z");
-        ferrule.setFill(Color.TRANSPARENT);
-        ferrule.setStroke(pink);
-        ferrule.setStrokeWidth(3);
-        ferrule.setStrokeLineJoin(StrokeLineJoin.ROUND);
+        SVGPath body = new SVGPath();
+        body.setContent("M42 5 L51 14 L33 32 L24 23 Z");
+        body.setFill(Color.TRANSPARENT);
+        body.setStroke(pink);
+        body.setStrokeWidth(3);
+        body.setStrokeLineJoin(StrokeLineJoin.ROUND);
 
         SVGPath tip = new SVGPath();
-        tip.setContent("M -13 1 C -21 4 -25 13 -22 22 C -13 21 -5 15 0 7 Z");
+        tip.setContent("M24 23 L33 32 L22 34 Z");
         tip.setFill(Color.web(PINK, 0.20));
         tip.setStroke(pink);
         tip.setStrokeWidth(3);
         tip.setStrokeLineJoin(StrokeLineJoin.ROUND);
 
-        Group g = new Group(shaft, ferrule, tip);
-        g.setRotate(-6);
+        Rectangle px = new Rectangle(8, 36, 13, 13);
+        px.setArcWidth(4);
+        px.setArcHeight(4);
+        px.setFill(Color.TRANSPARENT);
+        px.setStroke(pink);
+        px.setStrokeWidth(3);
+
+        Rectangle dot = new Rectangle(12, 40, 5, 5);
+        dot.setFill(pink);
+        dot.setStroke(Color.TRANSPARENT);
+
+        // 铅笔本身的进深比圆形/方框类图标小，放大 10% 让四张卡的视觉重量对齐
+        Group g = new Group(body, tip, px, dot);
+        g.setScaleX(1.10);
+        g.setScaleY(1.10);
         return g;
     }
 
