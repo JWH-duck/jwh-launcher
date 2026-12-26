@@ -1,0 +1,28 @@
+﻿  OK   正版上传返回成功
+  OK   正版走 POST
+  OK   正版打到 /minecraft/profile/skins
+  OK   正版带 Bearer 令牌
+  OK   multipart 含 variant=classic
+  OK   multipart 文件字段名为 file
+  OK   文件名以 .png 结尾
+  OK   PNG 字节原样发出
+  OK   slim 选择透传
+  OK   401 判失败
+  OK   401 提示重新登录
+  OK   皮肤站方言兜底后成功
+  OK   皮肤站先试规范接口
+  OK   规范接口 404 后回落旧方言
+  OK   皮肤站走 PUT
+  OK   皮肤站路径含 uuid 去横线
+  OK   皮肤站带 Bearer 令牌
+  OK   皮肤站最终用 steve
+  OK   无接口时不谎报成功
+  OK   无接口时给出材质页地址
+  OK   无接口时提示去衣柜上传
+  OK   皮肤站 401 判失败
+  OK   离线换肤直接成功
+  OK   离线不发上传请求
+  OK   needsRemoteUpload: 离线=false
+  OK   needsRemoteUpload: 正版=true
+  OK   needsRemoteUpload: 皮肤站=true
+RESULT pass=27 fail=0

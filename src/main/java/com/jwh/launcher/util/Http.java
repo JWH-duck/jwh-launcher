@@ -545,6 +545,58 @@ public final class Http {
         return new HttpResult(resp.statusCode(), resp.body());
     }
 
+    /**
+     * multipart/form-data 请求（皮肤上传用：正版 api.minecraftservices.com、皮肤站 Yggdrasil）。
+     * 返回原始状态码 + 响应体，4xx 不抛异常——调用方要按状态码区分「令牌失效」和「图不合规」。
+     *
+     * @param method    请求方法（POST / PUT）
+     * @param url       目标地址
+     * @param headers   额外请求头（如 Authorization: Bearer xxx）
+     * @param fields    普通文本字段（variant / model 等）
+     * @param fileField 文件字段名（正版和皮肤站都是 file）
+     * @param fileName  文件名（服务器会按扩展名判类型，必须带 .png）
+     * @param fileBytes 文件内容
+     */
+    public static HttpResult sendMultipart(String method, String url, Map<String, String> headers,
+                                          Map<String, String> fields, String fileField,
+                                          String fileName, byte[] fileBytes)
+            throws IOException, InterruptedException {
+        String boundary = "----JWHMultipart" + Long.toHexString(System.nanoTime());
+        java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+        if (fields != null) {
+            for (Map.Entry<String, String> e : fields.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null) continue;
+                writeAscii(body, "--" + boundary + "\r\n");
+                writeAscii(body, "Content-Disposition: form-data; name=\"" + e.getKey() + "\"\r\n\r\n");
+                body.write(e.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                writeAscii(body, "\r\n");
+            }
+        }
+        writeAscii(body, "--" + boundary + "\r\n");
+        writeAscii(body, "Content-Disposition: form-data; name=\"" + fileField + "\"; filename=\""
+                + (fileName == null ? "skin.png" : fileName.replace("\"", "")) + "\"\r\n");
+        writeAscii(body, "Content-Type: image/png\r\n\r\n");
+        body.write(fileBytes);
+        writeAscii(body, "\r\n--" + boundary + "--\r\n");
+
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(90))
+                .header("User-Agent", UA)
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .method(method, HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()));
+        if (headers != null) {
+            for (Map.Entry<String, String> e : headers.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) b.header(e.getKey(), e.getValue());
+            }
+        }
+        HttpResponse<String> resp = CLIENT.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        return new HttpResult(resp.statusCode(), resp.body());
+    }
+
+    private static void writeAscii(java.io.ByteArrayOutputStream out, String s) throws IOException {
+        out.write(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
     private static String buildForm(Map<String, String> form) {
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, String> e : form.entrySet()) {

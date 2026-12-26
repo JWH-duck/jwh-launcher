@@ -1,0 +1,12 @@
+﻿  OK   meta 有 skinDomains
+  OK   profile 返回 textures
+  OK   SKIN URL 指向本地皮肤服务
+  OK   SKIN URL 文件名是账号 uuid
+  OK   下载到的贴图与写入一致
+  OK   hasJoined 也给出同一张贴图
+  OK   自定义 uuid 的账号也返回 textures
+  OK   账号对象 uuid 与文件一致
+  OK   不存在的 uuid 不返回 SKIN 贴图
+  OK   无皮肤账号的 profileName 用账号名
+account_display=TestDuck
+RESULT pass=10 fail=0

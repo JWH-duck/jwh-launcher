@@ -815,17 +815,72 @@ public class SkinsView {
             Files.copy(from, skinsDir.resolve(fn), StandardCopyOption.REPLACE_EXISTING);
             skinsDir.resolve(fn).toFile().setWritable(true); // 生效皮肤也要保持可写，下次换肤才能覆盖
             acc.skinFile = fn;
-            // 手动选的本地图：以后站点同步不再抢这个选择
+            // 手动选的本地图：以后站点同步不再抢这个选择（正版/皮肤站上传成功后会改回站点来源）
             acc.skinSource = "local";
             com.jwh.launcher.config.ConfigManager.save(this.app.config);
             this.previewSkin(from);
             this.refresh();
             this.app.refreshAll();
-            this.app.showToast("已切换到皮肤：" + String.valueOf(from.getFileName()) + "，下次启动游戏生效。");
+            // 正版 / 皮肤站账号的皮肤由服务端下发，只写本地文件游戏里是不会变的：
+            // 必须把这张图提交到账号所属服务端，否则就是玩家反馈的「换完进游戏还是老皮肤」。
+            if (com.jwh.launcher.auth.SkinUploader.needsRemoteUpload(acc)) {
+                this.app.showToast(acc.type == LauncherConfig.Account.Type.MICROSOFT
+                        ? "正在提交到正版账号…" : "正在提交到皮肤站…");
+                this.uploadSkinAsync(acc, from);
+            } else {
+                this.app.showToast("已切换到皮肤：" + String.valueOf(from.getFileName()) + "，下次启动游戏生效。");
+            }
         }
         catch (Exception ex) {
             Ui.error((String)"切换皮肤失败", (Exception)ex);
         }
+    }
+
+    /**
+     * 后台把刚选的皮肤提交到账号所属服务端（正版 → Mojang，皮肤站 → 站点 Yggdrasil）。
+     * 成功后就地刷新：主页小人 / 账号卡 / 皮肤库预览一起换成站点确认后的那张。
+     */
+    private void uploadSkinAsync(LauncherConfig.Account acc, Path from) {
+        final Boolean slim = acc.skinSlim;
+        final String owner = acc.displayName;
+        Thread t = new Thread(() -> {
+            com.jwh.launcher.auth.SkinUploader.Result r =
+                    com.jwh.launcher.auth.SkinUploader.upload(this.app.auth, acc, from, slim);
+            if (r.ok) {
+                com.jwh.launcher.auth.SkinUploader.mirrorToEffective(this.app.config, acc, from);
+                com.jwh.launcher.auth.SkinUploader.markSource(this.app.config, acc);
+                if (acc.type == LauncherConfig.Account.Type.LITTLESKIN) {
+                    // 站点材质已变，下一次同步要放行，否则会命中 60s 保鲜期拿到旧图
+                    com.jwh.launcher.auth.LittleSkinSync.force(acc);
+                }
+            }
+            final boolean ok = r.ok;
+            final String msg = r.message;
+            Platform.runLater(() -> {
+                if (ok) {
+                    this.app.showToast(msg);
+                    if (acc.type == LauncherConfig.Account.Type.LITTLESKIN) {
+                        // 皮肤站材质已经确认换成新的，立刻回拉一次保证预览与站点一致
+                        this.syncLittleSkin(acc);
+                    }
+                    // 正版这边不做立即回拉：Mojang 的 sessionserver 换肤后有几十秒缓存，
+                    // 马上拉会拿到旧图把刚选的皮肤盖回去，交给 10 分钟后的常规同步更稳。
+                    this.app.refreshAll();
+                } else if (r.openUrl != null) {
+                    // 站点没开放换肤接口（如 LittleSkin）：直接把玩家送到站点材质页，
+                    // 而不是让他在启动器里反复点、以为软件坏了。
+                    this.app.openUrl(r.openUrl);
+                    this.app.showToast("已打开皮肤站材质页：上传后回来点「同步」");
+                    Ui.error("需要到皮肤站上传", (owner == null ? "当前账号" : owner) + "：" + msg);
+                } else {
+                    Ui.error("换肤未完成", (owner == null ? "当前账号" : owner) + "：" + msg);
+                }
+                this.refresh();
+                this.updateActionState();
+            });
+        });
+        t.setDaemon(true);
+        t.start();
     }
 
     private void deleteSelected() {
