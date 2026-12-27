@@ -1,6 +1,9 @@
 package com.jwh.launcher.ui;
 
+import javafx.animation.AnimationTimer;
+import javafx.animation.KeyFrame;
 import javafx.animation.PauseTransition;
+import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.event.Event;
 import javafx.scene.Node;
@@ -17,6 +20,8 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -66,6 +71,30 @@ public final class UiSelfShot {
         }
         if ("navhistory3".equalsIgnoreCase(scene)) {
             runNavProbe3(app, stage, out);
+            return;
+        }
+        if ("navperf".equalsIgnoreCase(scene)) {
+            runNavPerf(app, stage, out);
+            return;
+        }
+        if ("navflood".equalsIgnoreCase(scene)) {
+            runNavFlood(app, stage, out);
+            return;
+        }
+        if ("navperf2".equalsIgnoreCase(scene)) {
+            runNavPerf2(app, stage, out);
+            return;
+        }
+        if ("navmid".equalsIgnoreCase(scene)) {
+            runNavMid(app, stage, out);
+            return;
+        }
+        if ("navperf3".equalsIgnoreCase(scene)) {
+            runNavPerf3(app, stage, out);
+            return;
+        }
+        if ("navjitter".equalsIgnoreCase(scene)) {
+            runNavJitter(app, stage, out);
             return;
         }
         if ("skinedit".equalsIgnoreCase(scene)) {
@@ -1073,6 +1102,266 @@ public final class UiSelfShot {
             }
             nav3Step(app, stage, out, i + 1);
         });
+    }
+
+    /**
+     * 导航栏悬停展开的掉帧测量：下载中心 vs 主页各跑三轮展开/收起，
+     * 用 AnimationTimer 记录相邻两帧间隔（ms），打印 p50 / p95 / 最大 / 超 20ms 帧数。
+     */
+    private static void runNavPerf(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            try {
+                app.getClass().getMethod("showDownload").invoke(app);
+            } catch (Exception e) {
+                System.err.println("[navperf] showDownload 失败: " + e);
+            }
+            after(1600, () -> measureNavToggle(app, "download", () -> {
+                try {
+                    app.getClass().getMethod("showHome").invoke(app);
+                } catch (Exception e) {
+                    System.err.println("[navperf] showHome 失败: " + e);
+                }
+                after(1600, () -> measureNavToggle(app, "home", () -> after(300, Platform::exit)));
+            }));
+        });
+    }
+
+    private static void measureNavToggle(Object app, String tag, Runnable done) {
+        List<Double> gaps = new ArrayList<>();
+        long[] last = {0L};
+        AnimationTimer timer = new AnimationTimer() {
+            @Override
+            public void handle(long now) {
+                if (last[0] != 0L) gaps.add((now - last[0]) / 1_000_000.0);
+                last[0] = now;
+            }
+        };
+        timer.start();
+        Timeline drive = new Timeline(
+                new KeyFrame(Duration.millis(1), e -> toggleNav(app, true)),
+                new KeyFrame(Duration.millis(500), e -> toggleNav(app, false)),
+                new KeyFrame(Duration.millis(700), e -> toggleNav(app, true)),
+                new KeyFrame(Duration.millis(1200), e -> toggleNav(app, false)),
+                new KeyFrame(Duration.millis(1400), e -> toggleNav(app, true)),
+                new KeyFrame(Duration.millis(1900), e -> toggleNav(app, false)));
+        drive.play();
+        after(2300, () -> {
+            timer.stop();
+            if (gaps.isEmpty()) {
+                System.out.println("[navperf] " + tag + " 无帧数据");
+                done.run();
+                return;
+            }
+            List<Double> sorted = new ArrayList<>(gaps);
+            sorted.sort(null);
+            double p50 = sorted.get((int) Math.floor(sorted.size() * 0.5));
+            double p95 = sorted.get(Math.min(sorted.size() - 1, (int) Math.floor(sorted.size() * 0.95)));
+            double max = sorted.get(sorted.size() - 1);
+            long over20 = sorted.stream().filter(g -> g > 20.0).count();
+            long over33 = sorted.stream().filter(g -> g > 33.0).count();
+            System.out.println(String.format(Locale.ROOT,
+                    "[navperf] %s frames=%d p50=%.1fms p95=%.1fms max=%.1fms over20=%d over33=%d",
+                    tag, sorted.size(), p50, p95, max, over20, over33));
+            done.run();
+        });
+    }
+
+    private static void toggleNav(Object app, boolean open) {
+        try {
+            Method m = app.getClass().getDeclaredMethod("setNavExpanded", boolean.class);
+            m.setAccessible(true);
+            m.invoke(app, open);
+        } catch (Throwable t) {
+            System.err.println("[navperf] setNavExpanded(" + open + ") 失败: " + t);
+        }
+    }
+
+    /**
+     * 下载进度洪泛下的掉帧测量：模拟 Http 每 8KB 回调一次进度（1 万次），
+     * 同期驱动导航展开 / 收起，比较「无洪泛」与「有洪泛」两种帧间隔。
+     */
+    private static void runNavFlood(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            try {
+                app.getClass().getMethod("showDownload").invoke(app);
+            } catch (Exception e) {
+                System.err.println("[navflood] showDownload 失败: " + e);
+            }
+            after(1600, () -> measureNavToggle(app, "download-quiet", () -> {
+                Thread flood = new Thread(() -> {
+                    Object sink = null;
+                    try {
+                        Object view = field(app, "downloadView");
+                        sink = field(view, "sink");
+                        Method m = sink.getClass().getMethod("progress", double.class);
+                        for (int i = 0; i < 12000; i++) {
+                            m.invoke(sink, (i % 100) / 100.0);
+                            Thread.sleep(1);
+                        }
+                    } catch (Throwable t) {
+                        System.err.println("[navflood] 进度洪泛失败: " + t);
+                    }
+                }, "navflood-progress");
+                flood.setDaemon(true);
+                flood.start();
+                after(200, () -> measureNavToggle(app, "download-flood", () -> {
+                    try {
+                        flood.interrupt();
+                    } catch (Exception ignored) {
+                    }
+                    after(300, Platform::exit);
+                }));
+            }));
+        });
+    }
+
+    /** 整合包页签静置 6s（等图片下载完）后连测 3 轮，排除图片异步到达造成的偶发大帧。 */
+    private static void runNavPerf3(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            try {
+                app.getClass().getMethod("showDownload").invoke(app);
+            } catch (Exception e) {
+                System.err.println("[navperf3] showDownload 失败: " + e);
+            }
+            after(1200, () -> {
+                try {
+                    javafx.scene.control.TabPane tp = (javafx.scene.control.TabPane)
+                            field(field(app, "downloadView"), "tabs");
+                    tp.getSelectionModel().select(5);
+                } catch (Throwable t) {
+                    System.err.println("[navperf3] 切页签失败: " + t);
+                }
+                after(6000, () -> round(app, 1));
+            });
+        });
+    }
+
+    private static void round(Object app, int n) {
+        if (n > 3) {
+            after(200, Platform::exit);
+            return;
+        }
+        measureNavToggle(app, "r" + n, () -> after(700, () -> round(app, n + 1)));
+    }
+
+    /** 快速进出（抖动）自检：动画未结束就反向，检查最终是否停在正确位置、无残留平移。 */
+    private static void runNavJitter(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            try {
+                app.getClass().getMethod("showDownload").invoke(app);
+            } catch (Exception e) {
+                System.err.println("[navjitter] showDownload 失败: " + e);
+            }
+            after(2200, () -> {
+                toggleNav(app, true);
+                after(50, () -> toggleNav(app, false));
+                after(100, () -> toggleNav(app, true));
+                after(150, () -> toggleNav(app, false));
+                after(190, () -> toggleNav(app, true));
+                after(600, () -> {
+                    printNavGeometry(app, "jitter-expanded-final");
+                    snap(stage, new File(out, "navjitter-01-expanded.png"));
+                    toggleNav(app, false);
+                });
+                after(1200, () -> {
+                    printNavGeometry(app, "jitter-collapsed-final");
+                    snap(stage, new File(out, "navjitter-02-collapsed.png"));
+                    after(200, Platform::exit);
+                });
+            });
+        });
+    }
+
+    /** 打印导航宽度 / 内容区左避让 / 内容平移量，验证 content 左边缘始终贴着导航右边缘。 */
+    private static void printNavGeometry(Object app, String tag) {
+        try {
+            javafx.scene.layout.Region content = (javafx.scene.layout.Region) field(app, "content");
+            javafx.beans.value.ObservableValue<?> navW =
+                    (javafx.beans.value.ObservableValue<?>) field(app, "navWidth");
+            double pad = content.getPadding() == null ? 0 : content.getPadding().getLeft();
+            System.out.println("[navgeo] " + tag
+                    + " navW=" + String.format(java.util.Locale.ROOT, "%.1f", ((Number) navW.getValue()).doubleValue())
+                    + " padLeft=" + String.format(java.util.Locale.ROOT, "%.1f", pad)
+                    + " translateX=" + String.format(java.util.Locale.ROOT, "%.1f", content.getTranslateX())
+                    + " visualLeft=" + String.format(java.util.Locale.ROOT, "%.1f", pad + content.getTranslateX())
+                    + " w=" + String.format(java.util.Locale.ROOT, "%.1f", content.getLayoutBounds().getWidth()));
+        } catch (Throwable t) {
+            System.err.println("[navgeo] " + tag + " 读取失败: " + t);
+        }
+    }
+
+    /** 动画中间帧自检：截展开中、展开完成、收起中、收起完成四张，检查内容区是否跳变/缺块。 */
+    private static void runNavMid(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            try {
+                app.getClass().getMethod("showDownload").invoke(app);
+            } catch (Exception e) {
+                System.err.println("[navmid] showDownload 失败: " + e);
+            }
+            after(2200, () -> {
+                try {
+                    Object view = field(app, "downloadView");
+                    javafx.scene.control.TabPane tp =
+                            (javafx.scene.control.TabPane) field(view, "tabs");
+                    tp.getSelectionModel().select(5);
+                } catch (Throwable t) {
+                    System.err.println("[navmid] 切整合包页签失败: " + t);
+                }
+                after(1200, () -> {
+                    toggleNav(app, true);
+                    for (int ms : new int[]{0, 20, 40, 60, 80, 100, 120, 140, 200, 400}) {
+                        after(ms, () -> printNavGeometry(app, "expand@" + ms));
+                    }
+                    after(80, () -> snap(stage, new File(out, "navmid-01-expanding.png")));
+                    after(420, () -> snap(stage, new File(out, "navmid-02-expanded.png")));
+                    after(520, () -> toggleNav(app, false));
+                    after(600, () -> snap(stage, new File(out, "navmid-03-collapsing.png")));
+                    after(940, () -> {
+                        snap(stage, new File(out, "navmid-04-collapsed.png"));
+                        after(200, Platform::exit);
+                    });
+                });
+            });
+        });
+    }
+
+    /** 逐页签测量：下载中心 6 个页签分别切过去，各自测一轮导航展开/收起的帧间隔。 */
+    private static void runNavPerf2(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            try {
+                app.getClass().getMethod("showDownload").invoke(app);
+            } catch (Exception e) {
+                System.err.println("[navperf2] showDownload 失败: " + e);
+            }
+            after(2000, () -> tabStep(app, 0));
+        });
+    }
+
+    private static void tabStep(Object app, int idx) {
+        final Object[] tabsHolder = {null};
+        try {
+            Object view = field(app, "downloadView");
+            tabsHolder[0] = field(view, "tabs");
+            javafx.scene.control.TabPane tp = (javafx.scene.control.TabPane) tabsHolder[0];
+            if (idx < tp.getTabs().size()) {
+                tp.getSelectionModel().select(idx);
+            }
+        } catch (Throwable t) {
+            System.err.println("[navperf2] 切页签 " + idx + " 失败: " + t);
+        }
+        String tag = "tab" + idx;
+        after(1200, () -> measureNavToggle(app, tag, () -> {
+            int next = idx + 1;
+            int count = 1;
+            if (tabsHolder[0] instanceof javafx.scene.control.TabPane tp) {
+                count = tp.getTabs().size();
+            }
+            if (next >= count) {
+                after(200, Platform::exit);
+            } else {
+                tabStep(app, next);
+            }
+        }));
     }
 
     /**

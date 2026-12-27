@@ -2491,7 +2491,13 @@ public class LauncherApp extends Application {
      */
     private void applyContentInset() {
         if (content == null) return;
-        double left = Math.max(64.0, navWidth.get());
+        if (navAnimating) return;
+        applyContentInsetTo(Math.max(64.0, navWidth.get()));
+    }
+
+    /** 把内容区左侧避让一次性设成 left（只在动画起止各调一次，避免逐帧整页重排）。 */
+    private void applyContentInsetTo(double left) {
+        if (content == null) return;
         javafx.geometry.Insets pad = content.getPadding();
         if (pad != null && Math.abs(pad.getLeft() - left) < 0.5) return;
         content.setPadding(new Insets(0, 0, 0, left));
@@ -2918,11 +2924,48 @@ public class LauncherApp extends Application {
         return b;
     }
 
+    /** 导航展开/收起动画进行中：内容区避让改为动画结束一次性生效（见 setNavExpanded）。 */
+    private boolean navAnimating;
+    /** 当前导航宽度动画：鼠标快速进出时先停旧的，避免两条时间线抢写 navWidth 造成抖动。 */
+    private Timeline navTl;
+
     /** 导航栏收起 / 悬停展开动画，同步显隐文字标签。 */
     private void setNavExpanded(boolean open) {
         double target = open ? 190 : 64;
+        if ("frame".equals(System.getProperty("jwh.perf.navInset", ""))) {
+            // 旧的逐帧排版路径，保留仅用于性能对比自检（-Djwh.perf.navInset=frame）
+            Timeline tlOld = new Timeline(new KeyFrame(Duration.millis(160),
+                    new KeyValue(navWidth, target)));
+            tlOld.play();
+            for (Label l : navItemLabels) {
+                l.setVisible(open);
+                l.setManaged(open);
+            }
+            return;
+        }
+        final double fromLeft = Math.max(64.0, navWidth.get());
+        final double targetLeft = Math.max(64.0, target);
+        // 先停旧时间线：stop() 可能同步回调上一轮的 onFinished（会重置 translateX 与 navAnimating），
+        // 因此停完再置 navAnimating=true，避免新动画期间又退回逐帧排版。
+        if (navTl != null) navTl.stop();
+        navAnimating = true;
         Timeline tl = new Timeline(new KeyFrame(Duration.millis(160),
                 new KeyValue(navWidth, target)));
+        if (content != null) {
+            // 一次性把内容区排版到目标宽度，再用 translateX 反向补偿回当前位置：
+            // 视觉上内容仍随导航同步右推，但 160ms 内只重排这一次，
+            // 不再每帧改 padding 让整页（下载页的卡片网格、列表）反复重排重绘。
+            applyContentInsetTo(targetLeft);
+            content.setTranslateX(fromLeft - targetLeft);
+            tl.getKeyFrames().add(new KeyFrame(Duration.millis(160),
+                    new KeyValue(content.translateXProperty(), 0.0)));
+        }
+        tl.setOnFinished(e -> {
+            navAnimating = false;
+            if (content != null) content.setTranslateX(0);
+            applyContentInset();
+        });
+        navTl = tl;
         tl.play();
         for (Label l : navItemLabels) {
             l.setVisible(open);
