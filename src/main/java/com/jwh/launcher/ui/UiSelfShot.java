@@ -56,6 +56,18 @@ public final class UiSelfShot {
             runThanks(app, stage, out);
             return;
         }
+        if ("navhistory".equalsIgnoreCase(scene)) {
+            runNavProbe(app, stage, out);
+            return;
+        }
+        if ("navhistory2".equalsIgnoreCase(scene)) {
+            runNavProbe2(app, stage, out);
+            return;
+        }
+        if ("navhistory3".equalsIgnoreCase(scene)) {
+            runNavProbe3(app, stage, out);
+            return;
+        }
         if ("skinedit".equalsIgnoreCase(scene)) {
             runSkinEditor(app, stage, out);
             return;
@@ -932,6 +944,134 @@ public final class UiSelfShot {
                     });
                 });
             });
+        });
+    }
+
+    /**
+     * 标题栏「‹ / ›」页面历史自检：按真实顺序切页 -> 后退 -> 前进，
+     * 每步打印页名与两个按钮的可用态，最后一张截图留在「前进后可再后退」的状态。
+     */
+    private static void runNavProbe(Object app, Stage stage, File out) {
+        after(1600, () -> navStep(app, stage, out, 0));
+    }
+
+    /** 第 i 步动作；每步之间留 1.1s 让页面动画与懒加载走完。 */
+    private static void navStep(Object app, Stage stage, File out, int i) {
+        try {
+            switch (i) {
+                case 0 -> app.getClass().getMethod("showDownload").invoke(app);
+                case 1 -> app.getClass().getMethod("showSkins").invoke(app);
+                case 2 -> app.getClass().getMethod("goBack").invoke(app);
+                case 3 -> app.getClass().getMethod("goBack").invoke(app);
+                case 4 -> app.getClass().getMethod("goForward").invoke(app);
+                case 5 -> app.getClass().getMethod("goForward").invoke(app);
+                case 6 -> app.getClass().getMethod("showCommunity").invoke(app);
+                case 7 -> app.getClass().getMethod("goBack").invoke(app);
+                default -> { }
+            }
+        } catch (Throwable t) {
+            System.err.println("[navprobe] step" + i + " 失败: " + t);
+        }
+        after(1100, () -> {
+            reportNav(app, "step" + i);
+            if (i == 4) snap(stage, new File(out, "01-nav-forward.png"));
+            if (i >= 7) {
+                after(300, Platform::exit);
+                return;
+            }
+            navStep(app, stage, out, i + 1);
+        });
+    }
+
+    /** 打印当前页名与「‹ / ›」的可用态。 */
+    private static void reportNav(Object app, String tag) {
+        try {
+            Object titleObj = field(app, "navTitleLabel");
+            Object backObj = field(app, "navBackBtn");
+            Object fwdObj = field(app, "navFwdBtn");
+            String title = titleObj instanceof javafx.scene.control.Label l ? l.getText() : "?";
+            boolean back = backObj instanceof javafx.scene.control.Button b && !b.isDisabled();
+            boolean fwd = fwdObj instanceof javafx.scene.control.Button f && !f.isDisabled();
+            Object cur = field(app, "navCurrent");
+            Object bs = field(app, "navBackStack");
+            Object fs = field(app, "navFwdStack");
+            String curKey = "null";
+            if (cur != null) {
+                Object k = cur.getClass().getDeclaredField("key");
+                ((java.lang.reflect.Field) k).setAccessible(true);
+                curKey = String.valueOf(((java.lang.reflect.Field) k).get(cur));
+            }
+            int backSize = bs instanceof java.util.ArrayDeque<?> q ? q.size() : -1;
+            int fwdSize = fs instanceof java.util.ArrayDeque<?> q ? q.size() : -1;
+            Object contentBox = field(app, "content");
+            String shown = "?";
+            if (contentBox instanceof javafx.scene.layout.Pane p && !p.getChildren().isEmpty()) {
+                shown = p.getChildren().get(0).getClass().getSimpleName();
+            }
+            System.out.println("[navprobe] " + tag + " title=" + title + " back=" + back + " fwd=" + fwd
+                    + " cur=" + curKey + " b=" + backSize + " f=" + fwdSize + " shown=" + shown);
+        } catch (Throwable t) {
+            System.err.println("[navprobe] " + tag + " 读取状态失败: " + t);
+        }
+    }
+
+    /** 第二组：设置 / 更多 / 关于 / 账号登录 的进入与回退。 */
+    private static void runNavProbe2(Object app, Stage stage, File out) {
+        after(1600, () -> nav2Step(app, stage, out, 0));
+    }
+
+    private static void nav2Step(Object app, Stage stage, File out, int i) {
+        try {
+            switch (i) {
+                case 0 -> app.getClass().getMethod("showSettings", boolean.class).invoke(app, false);
+                case 1 -> app.getClass().getMethod("showMore").invoke(app);
+                case 2 -> app.getClass().getMethod("goBack").invoke(app);
+                case 3 -> app.getClass().getMethod("showAboutFromMore").invoke(app);
+                case 4 -> app.getClass().getMethod("goBack").invoke(app);
+                case 5 -> app.getClass().getMethod("goForward").invoke(app);
+                case 6 -> app.getClass().getMethod("showLogin").invoke(app);
+                case 7 -> app.getClass().getMethod("goBack").invoke(app);
+                default -> { }
+            }
+        } catch (Throwable t) {
+            System.err.println("[navprobe2] step" + i + " 失败: " + t);
+        }
+        after(1100, () -> {
+            reportNav(app, "s" + i);
+            if (i == 6) snap(stage, new File(out, "02-nav-login.png"));
+            if (i >= 7) {
+                snap(stage, new File(out, "03-nav-back-about.png"));
+                after(300, Platform::exit);
+                return;
+            }
+            nav2Step(app, stage, out, i + 1);
+        });
+    }
+
+    /** 第三组：联机大厅 / 设置·日志 的进入与回退。 */
+    private static void runNavProbe3(Object app, Stage stage, File out) {
+        after(1600, () -> nav3Step(app, stage, out, 0));
+    }
+
+    private static void nav3Step(Object app, Stage stage, File out, int i) {
+        try {
+            switch (i) {
+                case 0 -> app.getClass().getMethod("showMultiplayerLobby").invoke(app);
+                case 1 -> app.getClass().getMethod("goBack").invoke(app);
+                case 2 -> app.getClass().getMethod("showSettingsLog").invoke(app);
+                case 3 -> app.getClass().getMethod("goBack").invoke(app);
+                default -> { }
+            }
+        } catch (Throwable t) {
+            System.err.println("[navprobe3] step" + i + " 失败: " + t);
+        }
+        after(1400, () -> {
+            reportNav(app, "t" + i);
+            if (i >= 3) {
+                after(300, Platform::exit);
+                return;
+            }
+            nav3Step(app, stage, out, i + 1);
         });
     }
 

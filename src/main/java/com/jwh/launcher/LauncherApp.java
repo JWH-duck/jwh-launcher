@@ -1296,6 +1296,7 @@ public class LauncherApp extends Application {
         content.setMaxSize(1000, 650);
         content.getChildren().add(homeView.root());
         root.setCenter(content);
+        seedNav("home");
 
         // 状态文字：右下角浮动叠加，不占底部独立状态行（底部由内容背景铺满，对标设计稿）
         statusLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:13px;");
@@ -1739,8 +1740,9 @@ public class LauncherApp extends Application {
         backRound.setOnAction(e -> goBack());
         navBackBtn = backRound;
         Button fwdRound = frameRoundButton("›");
-        fwdRound.setDisable(true);
+        fwdRound.setOnAction(e -> goForward());
         navFwdBtn = fwdRound;
+        refreshNavArrows();
 
         centerTitleLabel = new Label("当前暂无游戏版本");
         centerTitleLabel.setStyle("-fx-text-fill:#ffffff; -fx-opacity:.85; -fx-font-size:13px;");
@@ -1922,6 +1924,7 @@ public class LauncherApp extends Application {
         v.refresh();
         if (downloadNavBtn != null) setNavActive(downloadNavBtn);
         setStatus("下载中心");
+        pushRoute("download", this::showDownload);
     }
 
     /** 切换到社区页（百科入口 / 地图 / 事实面板）。 */
@@ -1933,6 +1936,7 @@ public class LauncherApp extends Application {
         v.refresh();
         if (communityNavBtn != null) setNavActive(communityNavBtn);
         setStatus("社区");
+        pushRoute("community", this::showCommunity);
     }
 
     private CommunityView ensureCommunity() {
@@ -1953,6 +1957,7 @@ public class LauncherApp extends Application {
             v.refresh();
             if (skinsNavBtn != null) setNavActive(skinsNavBtn);
             setStatus("皮肤库");
+            pushRoute("skins", this::showSkins);
         } catch (Exception e) {
             // 页面构造/刷新失败时给出明确提示，不再表现为「点了没反应」
             Ui.error("皮肤库页面打开失败", e);
@@ -2000,6 +2005,7 @@ public class LauncherApp extends Application {
         setContent(multiplayerLobbyView.root());
         multiplayerLobbyView.refresh();
         setStatus("联机大厅");
+        pushRoute("lobby", this::showMultiplayerLobby);
     }
 
     /**
@@ -2015,6 +2021,7 @@ public class LauncherApp extends Application {
         setContent(multiplayerRoomView.root());
         multiplayerRoomView.refresh();
         setStatus("联机大厅");
+        pushRoute("room", this::showMultiplayerRoom);
     }
 
     /**
@@ -2074,6 +2081,7 @@ public class LauncherApp extends Application {
         setNavActiveFor(settingsView);
         setStatus("设置 · 日志");
         javafx.application.Platform.runLater(() -> ensureSettings().openLogTab());
+        pushRoute("settings-log", this::showSettingsLog);
     }
 
     /** 切换到设置页；atMemory=true 时自动滚动到「内存分配」区块（主页 Java/内存 按钮用）。 */
@@ -2096,6 +2104,7 @@ public class LauncherApp extends Application {
                 scrollToMemory(mem, 0);
             });
         }
+        pushRoute("settings", () -> showSettings(atMemory));
     }
 
     /**
@@ -2170,6 +2179,113 @@ public class LauncherApp extends Application {
     private Button backBtn;
     private Runnable subBack = null;
 
+    // ---- 页面历史：标题栏「‹ / ›」按浏览顺序前进后退，覆盖所有主页面与子页面 ----
+
+    /** 一条历史记录：key 用于去重（同一页面重复进入不叠加），reopen 用于重现该页面。 */
+    private static final class NavRoute {
+        final String key;
+        final Runnable reopen;
+
+        NavRoute(String key, Runnable reopen) {
+            this.key = key;
+            this.reopen = reopen;
+        }
+    }
+
+    private final java.util.ArrayDeque<NavRoute> navBackStack = new java.util.ArrayDeque<>();
+    private final java.util.ArrayDeque<NavRoute> navFwdStack = new java.util.ArrayDeque<>();
+    private NavRoute navCurrent;
+    /** 历史回放期间置位：页面方法照常切换，但不再写入历史（否则后退会被立刻抵消）。 */
+    private boolean navSuppress;
+    private static final int NAV_HISTORY_MAX = 40;
+
+    /**
+     * 记录一次页面切换。所有 showXxx 页面方法入口都调它：
+     * 当前页入后退栈、清空前进栈；同一 key 重复进入只刷新重现方式，不产生历史。
+     */
+    private void pushRoute(String key, Runnable reopen) {
+        if (key == null) return;
+        if (navSuppress) {
+            if (navCurrent != null && navCurrent.key.equals(key)) navCurrent = new NavRoute(key, reopen);
+            return;
+        }
+        if (navCurrent != null && navCurrent.key.equals(key)) {
+            navCurrent = new NavRoute(key, reopen);
+            refreshNavArrows();
+            return;
+        }
+        if (navCurrent != null) {
+            navBackStack.push(navCurrent);
+            while (navBackStack.size() > NAV_HISTORY_MAX) navBackStack.removeLast();
+        }
+        navCurrent = new NavRoute(key, reopen);
+        navFwdStack.clear();
+        refreshNavArrows();
+    }
+
+    /** 首屏直接铺内容（没走 showHome）时种下当前页，保证第一次「‹」能退回主页。 */
+    private void seedNav(String key) {
+        navBackStack.clear();
+        navFwdStack.clear();
+        navCurrent = new NavRoute(key, "home".equals(key) ? this::showHome : () -> { });
+        refreshNavArrows();
+    }
+
+    /** 后退 / 前进圆钮的可用态与视觉：没有历史时压暗且不可点。 */
+    private void refreshNavArrows() {
+        boolean canBack = !navBackStack.isEmpty();
+        boolean canFwd = !navFwdStack.isEmpty();
+        if (navBackBtn != null) {
+            navBackBtn.setDisable(!canBack);
+            navBackBtn.setOpacity(canBack ? 1.0 : 0.35);
+        }
+        if (navFwdBtn != null) {
+            navFwdBtn.setDisable(!canFwd);
+            navFwdBtn.setOpacity(canFwd ? 1.0 : 0.35);
+        }
+    }
+
+    /** 历史回放：期间禁用历史写入，避免「后退」把刚退回的页面又压回栈里。 */
+    private void activateRoute(NavRoute route) {
+        navSuppress = true;
+        try {
+            route.reopen.run();
+        } catch (Exception e) {
+            Ui.error("页面切换失败", e);
+        } finally {
+            navSuppress = false;
+        }
+        refreshNavArrows();
+    }
+
+    /** 标题栏「‹」：优先走页面历史；没有历史时退回子页面机制（兼容旧入口）。 */
+    public void goBack() {
+        if (!navBackStack.isEmpty()) {
+            NavRoute target = navBackStack.pop();
+            if (navCurrent != null) navFwdStack.push(navCurrent);
+            navCurrent = target;
+            activateRoute(target);
+            return;
+        }
+        if (subBack == null) return;
+        Runnable r = subBack;
+        subBack = null;
+        if (backBtn != null) {
+            backBtn.setVisible(false);
+            backBtn.setManaged(false);
+        }
+        r.run();
+    }
+
+    /** 标题栏「›」：前进到被后退掉的页面。 */
+    public void goForward() {
+        if (navFwdStack.isEmpty()) return;
+        NavRoute target = navFwdStack.pop();
+        if (navCurrent != null) navBackStack.push(navCurrent);
+        navCurrent = target;
+        activateRoute(target);
+    }
+
     /** 进入子页面：内容区切换为该页面，左上角显示「< 返回」。 */
     public void showSubPage(String status, javafx.scene.Node page, Runnable onBack) {
         subBack = onBack;
@@ -2180,18 +2296,8 @@ public class LauncherApp extends Application {
             backBtn.setManaged(true);
         }
         setStatus(status);
-    }
-
-    /** 点击左上角返回键：回到上一页（仅子页面时有效）。 */
-    public void goBack() {
-        if (subBack == null) return;
-        Runnable r = subBack;
-        subBack = null;
-        if (backBtn != null) {
-            backBtn.setVisible(false);
-            backBtn.setManaged(false);
-        }
-        r.run();
+        pushRoute("sub:" + status + "#" + System.identityHashCode(page),
+                () -> showSubPage(status, page, onBack));
     }
 
     /** 切换到主页面时清除子页面状态（不执行返回回调）。 */
@@ -2426,6 +2532,7 @@ public class LauncherApp extends Application {
         loginView = null;
         hideFullPage();
         setContent(homeView.root());
+        seedNav("home");
         setStatus("外观已应用");
     }
 
@@ -2767,6 +2874,7 @@ public class LauncherApp extends Application {
         homeView.refresh();
         if (homeNavBtn != null) setNavActive(homeNavBtn);
         setStatus("主页");
+        pushRoute("home", this::showHome);
     }
 
     private void setNavActive(Button active) {
@@ -2833,6 +2941,7 @@ public class LauncherApp extends Application {
         setStatus("更多");
         moreView.refresh();
         moreView.scrollToTop();
+        pushRoute("more", this::showMore);
     }
 
     /** 「更多」页里的「关于」入口：进入关于页，左上角返回键回到「更多」。 */
@@ -2855,7 +2964,7 @@ public class LauncherApp extends Application {
 
     /** 纯页面名清单：页面名已由标题栏显示，右下角状态位不再重复贴一次（实测角标遮挡内容）。 */
     private static final java.util.Set<String> PAGE_NAME_STATUS = java.util.Set.of(
-            "主页", "下载中心", "社区", "皮肤库", "联机大厅", "设置", "设置 · 日志", "关于", "更多", "团队鸣谢");
+            "主页", "下载中心", "社区", "皮肤库", "联机大厅", "设置", "设置 · 日志", "关于", "更多", "团队鸣谢", "账号登录");
 
     public void setStatus(String s) {
         String text = s == null ? "" : s;
