@@ -99,6 +99,8 @@ public class MultiplayerRoomView {
     private boolean envMetaLoading = false;
     private boolean hostAutoLaunched = false;
     private String permRoom = "";
+    /** 头像缓存当前对应的房间码：换房时清空，避免把上一间房的人脸贴到新人身上。 */
+    private String headRoom = "";
     private VBox root;
 
     /** 最近一次拉到的在线名单（房主在前）与最近进出记录。 */
@@ -695,6 +697,8 @@ public class MultiplayerRoomView {
         final String code = s.room;
         lastPollAt = now;
         polling = true;
+        // 顺带把本机当前皮肤传上去：房里其他人据此显示同一张脸（换肤后也会重传）。
+        publishOwnSkin(code);
         Ui.async2(() -> RoomCodeService.members(code), r -> {
             polling = false;
             roster.clear();
@@ -715,6 +719,15 @@ public class MultiplayerRoomView {
 
     private void renderRoster() {
         if (playerGrid == null) return;
+        // 换到别的房间：上一间房的头像缓存与上传指纹都要作废，别拿旧图贴新人。
+        String code = currentFullCode();
+        if (!code.equals(headRoom)) {
+            headRoom = code;
+            otherHeads.clear();
+            otherHeadAt.clear();
+            otherHeadLoading.clear();
+            RoomCodeService.resetSkinCache();
+        }
         playerGrid.getChildren().clear();
         String myId = RoomCodeService.clientId();
         boolean selfInRoster = false;
@@ -780,8 +793,10 @@ public class MultiplayerRoomView {
     }
 
     private String currentFullCode() {
-        String full = RelayService.state().room;
-        return full == null || full.isEmpty() ? MultiplayerView.expectedCode : full;
+        RelayService.State s = RelayService.state();
+        String full = s == null ? null : s.room;
+        if (full == null || full.isEmpty()) full = MultiplayerView.expectedCode;
+        return full == null ? "" : full;
     }
 
     private static String statusText(RelayService.State s) {
@@ -896,6 +911,11 @@ public class MultiplayerRoomView {
         if (avatar.getImage() == null && fallback != null) {
             avatar.setImage(fallback);
         }
+        // 房里其他人：先看本地缓存，没有就按「房间码 + 成员 id」去房间后台取他自己的皮肤裁脸。
+        // 只靠名单里的 avatar 字段是不够的——离线 / 皮肤站账号没有可分享的网址，那里永远是空串。
+        if (localAcc == null && !isSelf && memberKey != null && !memberKey.isBlank()) {
+            applyOtherHead(currentFullCode(), memberKey, avatar);
+        }
 
         Label nameLabel = new Label(name);
         nameLabel.setStyle("-fx-text-fill:" + TITLE + "; -fx-font-size:14px; -fx-font-weight:bold;");
@@ -945,6 +965,62 @@ public class MultiplayerRoomView {
             card.setOnMouseClicked(e -> toggleMember(memberKey));
         }
         return card;
+    }
+
+    // ---------------------------------------------------------------- 房内换肤头像
+
+    /** 头像边长，和卡片的 56 保持一致。 */
+    private static final int HEAD_PX = 56;
+    private static final long HEAD_TTL_MS = 60_000L;
+    /** 「对方还没上传皮肤」也要记一下，但只记几秒：他传完我们下一轮就能看到。 */
+    private static final long HEAD_MISS_TTL_MS = 3_000L;
+
+    /** 别人皮肤裁好的脸：key = 房间码|成员id。 */
+    private final java.util.Map<String, Image> otherHeads = new java.util.HashMap<>();
+    /** 上面那张脸（或「没有」这个结论）是什么时候拿到的。 */
+    private final java.util.Map<String, Long> otherHeadAt = new java.util.HashMap<>();
+    /** 正在拉的 key：名单每 2.5 秒重建一次卡片，别为同一个人排队发一串请求。 */
+    private final Set<String> otherHeadLoading = new HashSet<>();
+
+    /** 把本机当前皮肤传到房间后台，让房里其他人也能看到这张脸。 */
+    private void publishOwnSkin(String code) {
+        com.jwh.launcher.config.LauncherConfig.Account acc = selfAccount();
+        if (acc == null) return;
+        java.nio.file.Path skin = app.currentSkinPath(acc);
+        if (skin != null) RoomCodeService.publishLocalSkin(code, skin);
+    }
+
+    /**
+     * 给「别人」那张卡贴他共享的皮肤脸。
+     *
+     * <p>有缓存就直接贴；没有就先留着默认头，后台按房间码 + 成员 id 从房间后台取回来再替换。
+     * 皮肤换了之后最多 1 分钟（缓存有效期）会自动换成新的。</p>
+     */
+    private void applyOtherHead(String code, String mid, ImageView target) {
+        if (code == null || code.isBlank() || mid == null || mid.isBlank()) return;
+        String key = code + "|" + mid;
+        Image cached = otherHeads.get(key);
+        Long at = otherHeadAt.get(key);
+        if (cached != null) {
+            target.setImage(cached);
+            if (at != null && System.currentTimeMillis() - at < HEAD_TTL_MS) return;
+        } else if (at != null && System.currentTimeMillis() - at < HEAD_MISS_TTL_MS) {
+            return;
+        }
+        if (!otherHeadLoading.add(key)) return;
+        Ui.async2(() -> RoomCodeService.sharedSkin(code, mid), skin -> {
+            otherHeadLoading.remove(key);
+            otherHeadAt.put(key, System.currentTimeMillis());
+            if (skin == null) return;
+            Image head = LauncherApp.headImage(skin.png, HEAD_PX);
+            if (head == null) return;
+            otherHeads.put(key, head);
+            // 卡片可能已经被下一次刷新重建掉了：只有还挂在界面上才直接替换。
+            if (target.getScene() != null) target.setImage(head);
+        }, err -> {
+            otherHeadLoading.remove(key);
+            otherHeadAt.put(key, System.currentTimeMillis());
+        });
     }
 
     /** 默认 Steve 头像：整页复用同一张，别每张卡都读一次资源。 */

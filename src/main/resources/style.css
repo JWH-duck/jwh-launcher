@@ -630,3 +630,42 @@
 .jwh-settings-page .scroll-bar .thumb {
     -fx-background-color: rgba(255, 255, 255, 0.18);
 }
+
+
+/* ---------- 下载详情页「官网图片介绍」轮播小图条 ---------- */
+/* 小图条横向滚动条的默认灰底在深色页面上很扎眼：压成 8px 细条、深色轨道、紫色滑块。 */
+.jwh-gallery-strip {
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-padding: 0;
+}
+.jwh-gallery-strip > .viewport {
+    -fx-background-color: transparent;
+}
+.jwh-gallery-strip .scroll-bar:horizontal {
+    -fx-background-color: transparent;
+    -fx-pref-height: 8px;
+    -fx-padding: 0;
+}
+.jwh-gallery-strip .scroll-bar:horizontal .track {
+    -fx-background-color: rgba(255, 255, 255, 0.06);
+    -fx-background-radius: 4;
+    -fx-background-insets: 0 2 0 2;
+}
+.jwh-gallery-strip .scroll-bar:horizontal .thumb {
+    -fx-background-color: rgba(217, 130, 194, 0.55);
+    -fx-background-radius: 4;
+    -fx-background-insets: 0 2 0 2;
+}
+.jwh-gallery-strip .scroll-bar:horizontal .increment-button,
+.jwh-gallery-strip .scroll-bar:horizontal .decrement-button {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+    -fx-pref-width: 0;
+    -fx-pref-height: 0;
+}
+.jwh-gallery-strip .scroll-bar:horizontal .increment-arrow,
+.jwh-gallery-strip .scroll-bar:horizontal .decrement-arrow {
+    -fx-shape: " ";
+    -fx-padding: 0;
+}

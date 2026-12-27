@@ -941,14 +941,16 @@ public class LauncherApp extends Application {
         });
         pinSize.play();
 
+        // 后台预握 CDN 连接：玩家打开下载中心时第一批图标不用再等 TLS 握手（失败静默）
+        com.jwh.launcher.download.IconCache.warmup();
+
         // 开发自检：-Djwh.uishot=<目录> 时把联机大厅与创建面板按真实渲染导成 PNG（默认关闭，不影响正常启动）
         String uiShotDir = System.getProperty("jwh.uishot", "").trim();
         if (!uiShotDir.isEmpty()) {
             com.jwh.launcher.ui.UiSelfShot.run(this, stage, uiShotDir);
         }
 
-        // 环境自检：缺 Java（jar 版）或缺游戏版本时弹窗引导去官网下载
-        showEnvironmentGuide(stage);
+        // 环境引导只在玩家主动点「启动游戏」且没有任何已安装实例时弹出（启动时不再打断进入）
 
         // 后台静默检查更新：发现新版本时弹窗询问（无网/更新源不可用时静默跳过）
         javafx.application.Platform.runLater(() -> Ui.async2(
@@ -1081,14 +1083,24 @@ public class LauncherApp extends Application {
     }
 
     /**
+     * 「启动游戏」拦截：玩家点了启动、但本机一个已安装游戏实例都没有时，弹出「缺少运行环境」引导，
+     * 提供「打开 Minecraft 官网下载」「去下载中心安装游戏」两个出口。
+     *
+     * @return 是否弹出了引导（false = 本机其实有实例，调用方按自己的提示走）
+     */
+    public boolean showMissingGameGuide() {
+        if (hasAnyGameVersion()) return false;
+        boolean packaged = System.getProperty("jpackage.app-path") != null;
+        boolean needJava = !packaged && !isJava17Plus(System.getProperty("java.version", ""));
+        showEnvironmentGuide(needJava, true);
+        return true;
+    }
+
+    /**
      * 环境自检引导：jar 版未装 Java 17+，或未检测到任何已安装游戏版本时，
      * 弹出引导窗并提供「打开官网下载」「去下载中心安装」入口。
      */
-    private void showEnvironmentGuide(Stage stage) {
-        boolean packaged = System.getProperty("jpackage.app-path") != null;
-        boolean needJava = !packaged && !isJava17Plus(System.getProperty("java.version", ""));
-        boolean noGame = !hasAnyGameVersion();
-
+    private void showEnvironmentGuide(boolean needJava, boolean noGame) {
         if (!needJava && !noGame) return;
 
         // 自绘透明 Stage：避免 JavaFX Dialog 自带的系统白色标题栏
@@ -2628,9 +2640,64 @@ public class LauncherApp extends Application {
         applyHead(skin, avatarView, 48);
     }
 
+    /**
+     * 从皮肤图里裁出脸部：自动识别「一个逻辑像素占几个物理像素」。
+     *
+     * <p>64×64 的原版皮肤 1:1，第 8 行第 8 列就是脸；128×128 / 256×256 的高清皮肤只是把同一套
+     * 64×64 布局等比放大，仍按 1:1 裁出来的只是左上角一块半张脸，放大后看着就像「人物模型不对」。
+     * 这里按宽度 /64 算出步长再裁，高清皮肤也能正确定位。</p>
+     */
+    private static javafx.scene.image.Image headFromSkin(javafx.scene.image.Image skin, int out) {
+        if (skin == null || skin.isError()) return null;
+        int w = (int) Math.round(skin.getWidth());
+        int step = 1;
+        if (w >= 128 && w % 64 == 0) step = w / 64;
+        return pixelHead(skin, 8 * step, 8 * step, step, out);
+    }
+
+    /**
+     * 把一段皮肤 PNG 字节裁成 size×size 的脸图（房间名单里显示别人头像用）。
+     * 必须在 FX 线程调用；图片无效时返回 null，由调用方回落到默认头。
+     */
+    public static javafx.scene.image.Image headImage(byte[] png, int size) {
+        if (png == null || png.length < 8) return null;
+        try {
+            javafx.scene.image.Image skin = new javafx.scene.image.Image(
+                    new java.io.ByteArrayInputStream(png));
+            if (skin.isError()) return null;
+            return headFromSkin(skin, size);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 当前账号此刻真正生效的皮肤文件：皮肤库里点过「使用这个皮肤」写的就是 skins/&lt;uuid&gt;.png，
+     * 皮肤站账号在本地没有 uuid 命名时退到 skins/library/皮肤站-&lt;名字&gt;.png。
+     *
+     * <p>房间内换肤头像按这张图上传，保证「别人看到的」和「自己看到的」是同一张。</p>
+     */
+    public Path currentSkinPath(LauncherConfig.Account acc) {
+        if (acc == null || acc.uuid == null || acc.uuid.isBlank()) return null;
+        String uuidNoDash = acc.uuid.replace("-", "");
+        Path dir = Path.of(config.minecraftDir).resolve("skins");
+        try {
+            if (acc.type == LauncherConfig.Account.Type.LITTLESKIN) {
+                Path p = dir.resolve(uuidNoDash + ".png");
+                if (Files.isRegularFile(p)) return p;
+                Path lib = dir.resolve("library").resolve("皮肤站-" + acc.displayName + ".png");
+                return Files.isRegularFile(lib) ? lib : null;
+            }
+            Path p = dir.resolve(uuidNoDash + ".png");
+            return Files.isRegularFile(p) ? p : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** 把整张皮肤的脸部铺到指定 ImageView，按 size 边长像素级放大，1:1 显示。 */
     private void applyHead(javafx.scene.image.Image skin, ImageView target, int size) {
-        javafx.scene.image.Image head = pixelHead(skin, 8, 8, 1, size);
+        javafx.scene.image.Image head = headFromSkin(skin, size);
         if (head == null) throw new IllegalStateException("skin too small");
         target.setImage(head);
         target.setViewport(null);

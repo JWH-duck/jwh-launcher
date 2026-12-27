@@ -4,6 +4,7 @@ import com.jwh.launcher.LauncherApp;
 import com.jwh.launcher.download.IconCache;
 import com.jwh.launcher.download.ModpackInstaller;
 import com.jwh.launcher.download.ModrinthApi;
+import com.jwh.launcher.util.ModNames;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -241,19 +242,19 @@ public class ModpackTab {
         iconView.setFitHeight(48);
         iconView.setPreserveRatio(true);
         iconView.setSmooth(true);
-        Label titleLabel = new Label(h.title());
+        Label titleLabel = new Label(ModNames.title(h.slug(), h.title(), "整合包"));
+        ModrinthTab.bindTitle(titleLabel, h.slug(), h.title(), "整合包");
         titleLabel.setStyle("-fx-text-fill:#ffffff; -fx-font-size:15px; -fx-font-weight:bold;");
         titleLabel.setMaxWidth(Double.MAX_VALUE);
         titleLabel.setMinHeight(22);
-        String descText = h.description() == null ? "" : h.description();
-        Label descLabel = new Label(descText);
+        Label descLabel = new Label();
         descLabel.setStyle("-fx-text-fill:#b9bfc7; -fx-font-size:12px;");
         descLabel.setWrapText(true);
         descLabel.setMaxWidth(Double.MAX_VALUE);
         descLabel.setPrefHeight(34);
         descLabel.setMaxHeight(34);
-        descLabel.widthProperty().addListener((o, a, b) ->
-                descLabel.setText(Ui.fitLines(descText, b.doubleValue(), 12, 2)));
+        ModrinthTab.bindDesc(descLabel, h.slug(), h.title(), h.description(),
+                ModNames.summaryZh(titleLabel.getText(), h.categories(), "整合包"), 12, 2);
 
         List<javafx.scene.Node> infoChildren = new ArrayList<>();
         infoChildren.add(titleLabel);
@@ -422,7 +423,8 @@ public class ModpackTab {
             }
         }
 
-        Label title = new Label(hit.title());
+        Label title = new Label(ModNames.title(hit.slug(), hit.title(), "整合包"));
+        ModrinthTab.bindTitle(title, hit.slug(), hit.title(), "整合包");
         title.setStyle("-fx-font-size:19px; -fx-font-weight:bold; -fx-text-fill:" + Ui.TEXT + ";");
         Label dlLabel = new Label("下载量 " + hit.downloads());
         dlLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
@@ -437,10 +439,15 @@ public class ModpackTab {
         head.setAlignment(Pos.CENTER_LEFT);
         head.getChildren().addAll(icon, titleBox, headSpacer, backBtn);
 
-        Label desc = new Label(hit.description());
+        Label desc = new Label();
         desc.setWrapText(true);
         desc.setMaxHeight(90);
         desc.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:13px;");
+        ModrinthTab.bindDesc(desc, hit.slug(), hit.title(), hit.description(),
+                ModNames.summaryZh(title.getText(), hit.categories(), "整合包"), 13, 4);
+
+        // 官网图片介绍（Modrinth gallery）：与项目官网同一组配图
+        VBox gallery = ProjectGallery.build(hit.projectId());
 
         Label sec = new Label("整合包版本（含对应游戏版本与加载器）");
         sec.setStyle("-fx-font-size:14px; -fx-font-weight:bold; -fx-text-fill:" + Ui.TEXT + ";");
@@ -495,16 +502,20 @@ public class ModpackTab {
         actionRow.setAlignment(Pos.CENTER_RIGHT);
         actionRow.getChildren().add(installBtn);
 
-        // 页面底部留白靠 Region 撑开，让安装按钮贴到页脚
-        javafx.scene.layout.Region footSpacer = new javafx.scene.layout.Region();
-        VBox.setVgrow(footSpacer, Priority.ALWAYS);
+        // 页面可滚动（图库/版本多时不再把安装按钮挤出窗口），安装按钮固定在底部
+        page.getChildren().addAll(head, desc, gallery, new Separator(), sec, verList, pickHint);
+        ScrollPane pageScroll = new ScrollPane(page);
+        pageScroll.setFitToWidth(true);
+        pageScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        pageScroll.setStyle("-fx-background-color:transparent; -fx-background:" + Ui.BG_LIGHT + ";");
+        VBox.setVgrow(pageScroll, Priority.ALWAYS);
+        VBox shell = new VBox(10, pageScroll, actionRow);
+        shell.setStyle("-fx-background-color:" + Ui.BG_LIGHT + "; -fx-background-radius:20;");
+        shell.setPadding(new Insets(8, 20, 16, 20));
 
-        page.getChildren().addAll(head, desc, new Separator(), sec, verList, pickHint,
-                new Separator(), footSpacer, actionRow);
-
-        javafx.scene.layout.StackPane wrap = new javafx.scene.layout.StackPane(page);
+        javafx.scene.layout.StackPane wrap = new javafx.scene.layout.StackPane(shell);
         wrap.setStyle("-fx-background-color:" + Ui.BG_LIGHT + ";");
-        app.showFullPage("安装整合包 " + hit.title(), wrap);
+        app.showFullPage("安装整合包 " + ModNames.title(hit.slug(), hit.title(), "整合包"), wrap);
 
         backBtn.setOnAction(e -> {
             app.showDownload();

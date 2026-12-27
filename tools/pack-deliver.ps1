@@ -23,6 +23,9 @@
 .PARAMETER RoomCloudflare
   配套 Cloudflare 目录。默认交付目录下 jwh-room-cloudflare；不存在则跳过。
 
+.PARAMETER RoomSkin
+  房间换肤头像 Worker 目录。默认交付目录下 jwh-room-skin；不存在则跳过。
+
 .EXAMPLE
   .\tools\pack-deliver.ps1
   .\tools\pack-deliver.ps1 -SkipBuild
@@ -33,7 +36,8 @@ param(
     [string]$OutDir,
     [string]$Jpackage,
     [string]$RoomService,
-    [string]$RoomCloudflare
+    [string]$RoomCloudflare,
+    [string]$RoomSkin
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,6 +52,7 @@ $projDir   = Split-Path -Parent $scriptDir
 if (-not $OutDir)          { $OutDir = Split-Path -Parent $projDir }
 if (-not $RoomService)     { $RoomService     = Join-Path $OutDir "jwh-room-service" }
 if (-not $RoomCloudflare)  { $RoomCloudflare  = Join-Path $OutDir "jwh-room-cloudflare" }
+if (-not $RoomSkin)        { $RoomSkin        = Join-Path $OutDir "jwh-room-skin" }
 if (-not $Jpackage)        { $Jpackage = "C:\Program Files\Microsoft\jdk-21.0.10.7-hotspot\bin\jpackage.exe" }
 
 # ---------- 版本号：单一来源 pom.xml ----------
@@ -239,6 +244,17 @@ if (Test-Path -LiteralPath $RoomService) {
 if (Test-Path -LiteralPath $RoomCloudflare) {
     robocopy $RoomCloudflare (Join-Path $srcStage "jwh-room-cloudflare") /E /NFL /NDL /NJH /NJS /NP /XD node_modules .wrangler .dev.vars | Out-Null
 }
+if (Test-Path -LiteralPath $RoomSkin) {
+    robocopy $RoomSkin (Join-Path $srcStage "jwh-room-skin") /E /NFL /NDL /NJH /NJS /NP /XD node_modules .wrangler .dev.vars | Out-Null
+}
+# 兜底：源码包不带房间服务口令
+foreach ($w in @("jwh-room-skin", "jwh-room-cloudflare")) {
+    $wt = Join-Path $srcStage "$w\wrangler.toml"
+    if (Test-Path -LiteralPath $wt) {
+        $t = [IO.File]::ReadAllText($wt) -replace '(?m)^\s*(JWH_ROOM_TOKEN|token)\s*=.*$', ''
+        [IO.File]::WriteAllText($wt, $t, (New-Object Text.UTF8Encoding($false)))
+    }
+}
 # 兜底：源码包绝不允许带出真实密钥文件
 foreach ($leak in @(Get-ChildItem -LiteralPath $srcStage -Recurse -Force -Filter ".dev.vars" -File)) { Remove-Item -LiteralPath $leak.FullName -Force }
 if (Test-Path -LiteralPath $srcZip) { Remove-Item -LiteralPath $srcZip -Force }
@@ -271,6 +287,9 @@ foreach ($k in @(
     "resources/authlib-injector.jar",
     "tools/release-upload.ps1",
     "tools/pack-deliver.ps1",
+    "jwh-room-skin/wrangler.toml",
+    "jwh-room-skin/src/index.js",
+    "jwh-room-skin/src/store.js",
     "RELEASE.md")) {
     $hit = @($sn | Where-Object { $_.EndsWith($k) }).Count
     Write-Output ("  SRC " + $k + " = " + $hit)

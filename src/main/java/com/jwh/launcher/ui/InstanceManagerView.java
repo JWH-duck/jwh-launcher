@@ -29,7 +29,12 @@ import java.awt.Desktop;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.ZipFile;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -58,10 +63,23 @@ public class InstanceManagerView {
     private record ModMeta(String display, String iconUrl) {
     }
 
-    /** 已解析的 Mod 元数据缓存（fileName → 元数据）；滑块/刷新重建列表后直接复用。 */
+    /** 已解析的 Mod 元数据缓存（缓存键 → 元数据）；滑块/刷新重建列表后直接复用。 */
     private static final Map<String, ModMeta> MOD_META = new ConcurrentHashMap<>();
-    /** 正在后台解析中的文件名（防止列表重建后重复发起查询）。 */
+    /** 正在后台解析中的缓存键（防止列表重建后重复发起查询）。 */
     private static final Set<String> MOD_META_INFLIGHT = ConcurrentHashMap.newKeySet();
+
+    /** Mod 元数据磁盘缓存：重启启动器后不必重新联网，进实例管理即秒显名字与图标。 */
+    private static final Path META_CACHE_FILE = Paths.get(System.getProperty("user.home"),
+            ".jwh-launcher", "meta", "mods.tsv");
+    /** 资源包/光影包图标磁盘缓存目录（zip 内 pack.png 抽出后落盘复用）。 */
+    private static final Path PACK_ICON_DIR = Paths.get(System.getProperty("user.home"),
+            ".jwh-launcher", "packicons");
+    /** 资源包/光影包「官网图标 URL」缓存（zip 无预览图时用 Modrinth 项目图标兜底）。 */
+    private static final Map<String, String> PACK_META_URL = new ConcurrentHashMap<>();
+    private static final Path PACK_META_FILE = Paths.get(System.getProperty("user.home"),
+            ".jwh-launcher", "meta", "packs.tsv");
+    private static volatile boolean packMetaLoaded;
+    private static volatile boolean metaCacheLoaded;
 
     private final LauncherApp app;
     private final String versionId;
@@ -449,39 +467,323 @@ public class InstanceManagerView {
         enrichMods(list, dir);
     }
 
-    /** 后台按 SHA1 → Modrinth 查询每个文件的汉化名与图标，结果回填对应行。 */
+    /** 后台按 SHA1 → Modrinth 查询每个文件的汉化名与图标，结果回填对应行。
+     *  分三层，保证「进来就有东西看」：
+     *  1）磁盘缓存命中 → 秒显（上次查过的结果落盘复用，重启不重查）；
+     *  2）本地 jar 元数据（fabric.mod.json / mods.toml / mcmod.info）→ 秒显真实名字，图标仍占位；
+     *  3）剩下的整批走 Modrinth 批量接口（一次 /version_files + 一次 /projects），不再逐个文件两跳。 */
     private static void enrichMods(ListView<HBox> list, Path dir) {
+        loadMetaCache();
+        Map<String, String> rowKeys = new LinkedHashMap<>();
+        List<String> need = new ArrayList<>();
         for (HBox row : list.getItems()) {
             Object ud = row.getUserData();
             if (!(ud instanceof String fn)) continue; // 占位行（目录未创建 / 暂无 Mod）
-            ModMeta meta = MOD_META.get(fn);
+            Path f = dir.resolve(fn);
+            String key = cacheKey(f, fn);
+            rowKeys.put(fn, key);
+            ModMeta meta = MOD_META.get(key);
             if (meta != null) {
                 applyMeta(row, meta);
                 continue;
             }
-            if (!MOD_META_INFLIGHT.add(fn)) continue; // 已在查询中
-            Ui.async2(() -> {
-                try {
-                    String sha1 = sha1(dir.resolve(fn));
-                    ModrinthApi api = new ModrinthApi();
-                    ModrinthApi.Version v = api.versionByHash(sha1);
-                    ModrinthApi.Project p = api.project(v.projectId());
-                    ModMeta m = new ModMeta(ModNames.display(p.slug(), p.title()), p.iconUrl());
-                    MOD_META.put(fn, m);
-                    return m;
-                } catch (Exception e) {
-                    return null; // 非 Modrinth 来源 / 网络失败：保持文件名 + 占位图标
+            ModMeta local = localMeta(f);
+            if (local != null) applyMeta(row, local);
+            need.add(fn);
+        }
+        if (need.isEmpty()) return;
+        List<String> batch = new ArrayList<>();
+        for (String fn : need) {
+            if (MOD_META_INFLIGHT.add(rowKeys.get(fn))) batch.add(fn);
+        }
+        if (batch.isEmpty()) return;
+        Ui.async2(() -> fetchMetaBatch(dir, batch, rowKeys), got -> {
+            if (got == null || got.isEmpty()) return;
+            for (HBox r : list.getItems()) {
+                Object ud = r.getUserData();
+                if (!(ud instanceof String fn)) continue;
+                ModMeta m = got.get(fn);
+                if (m != null) applyMeta(r, m);
+            }
+        }, err -> {
+        });
+    }
+
+    /** 批量解析：本地算 SHA1 → 一次查版本 → 一次查项目 → 落盘缓存。
+     *  非 Modrinth 来源的文件只是查不到，保持本地名字，不算失败。 */
+    private static Map<String, ModMeta> fetchMetaBatch(Path dir, List<String> files, Map<String, String> rowKeys) {
+        Map<String, ModMeta> out = new LinkedHashMap<>();
+        Map<String, String> hashToFile = new LinkedHashMap<>();
+        for (String fn : files) {
+            try {
+                hashToFile.put(sha1(dir.resolve(fn)), fn);
+            } catch (Exception ignored) {
+                // 读不了的文件（被占用/损坏）跳过
+            }
+        }
+        try {
+            if (!hashToFile.isEmpty()) {
+                ModrinthApi api = new ModrinthApi();
+                Map<String, ModrinthApi.Version> vers =
+                        api.versionsByHashes(new ArrayList<>(hashToFile.keySet()));
+                Set<String> pids = new java.util.LinkedHashSet<>();
+                Map<String, String> fileToProject = new LinkedHashMap<>();
+                for (var e : vers.entrySet()) {
+                    String fn = hashToFile.get(e.getKey());
+                    if (fn == null) continue;
+                    String pid = e.getValue().projectId();
+                    if (pid == null || pid.isBlank()) continue;
+                    fileToProject.put(fn, pid);
+                    pids.add(pid);
                 }
-            }, m -> {
-                if (m == null) return;
-                for (HBox r : list.getItems()) {
-                    if (fn.equals(r.getUserData())) {
-                        applyMeta(r, m);
+                if (!pids.isEmpty()) {
+                    Map<String, ModrinthApi.Project> projects = api.projects(new ArrayList<>(pids));
+                    for (var e : fileToProject.entrySet()) {
+                        ModrinthApi.Project p = projects.get(e.getValue());
+                        if (p == null) continue;
+                        ModMeta m = new ModMeta(ModNames.display(p.slug(), p.title()), p.iconUrl());
+                        out.put(e.getKey(), m);
+                        MOD_META.put(rowKeys.get(e.getKey()), m);
+                    }
+                    saveMetaCache();
+                }
+            }
+        } catch (Exception ignored) {
+            // 网络/接口失败：保留本地名字与占位图标，下次进页面再试
+        } finally {
+            for (String fn : files) MOD_META_INFLIGHT.remove(rowKeys.get(fn));
+        }
+        return out;
+    }
+
+    /** 缓存键：文件名 + 大小 + 修改时间。文件被替换/更新后自动失效，不会串用旧名字。 */
+    private static String cacheKey(Path f, String fallbackName) {
+        try {
+            return fallbackName + "|" + Files.size(f) + "|" + Files.getLastModifiedTime(f).toMillis();
+        } catch (Exception e) {
+            return fallbackName;
+        }
+    }
+
+    /** 从 jar 内元数据读真实名字 + 内嵌图标（不联网）：Fabric/Quilt → mods.toml(NeoForge/Forge) → mcmod.info(1.12)。 */
+    private static ModMeta localMeta(Path jar) {
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            for (String entry : new String[]{"fabric.mod.json", "quilt.mod.json"}) {
+                ZipEntry e = zip.getEntry(entry);
+                if (e == null) continue;
+                String json = new String(zip.getInputStream(e).readAllBytes(), StandardCharsets.UTF_8);
+                org.json.JSONObject o = new org.json.JSONObject(json);
+                String name = o.optString("name", "").trim();
+                if (name.isBlank()) {
+                    org.json.JSONObject q = o.optJSONObject("quilt_loader");
+                    if (q != null) {
+                        org.json.JSONObject md = q.optJSONObject("metadata");
+                        if (md != null) name = md.optString("name", "").trim();
+                    }
+                }
+                // 内嵌图标：Fabric 规范里 icon 是 jar 内路径，允许写成 {尺寸: 路径} 对象
+                String icon = jarIcon(zip, jar, iconPathFromJson(o));
+                if (icon == null) icon = jarIconAuto(zip, jar);
+                if (!name.isBlank() && !name.startsWith("${")) return new ModMeta(name, icon);
+                String id = o.optString("id", "").trim();
+                if (!id.isBlank()) return new ModMeta(id, icon);
+            }
+            for (String entry : new String[]{"META-INF/neoforge.mods.toml", "META-INF/mods.toml"}) {
+                ZipEntry e = zip.getEntry(entry);
+                if (e == null) continue;
+                String toml = new String(zip.getInputStream(e).readAllBytes(), StandardCharsets.UTF_8);
+                Matcher m = Pattern.compile("(?m)^\\s*displayName\\s*=\\s*[\"']([^\"']+)[\"']").matcher(toml);
+                Matcher logo = Pattern.compile("(?m)^\\s*logoFile\\s*=\\s*[\"']([^\"']+)[\"']").matcher(toml);
+                String icon = jarIcon(zip, jar, logo.find() ? logo.group(1) : null);
+                if (icon == null) icon = jarIconAuto(zip, jar);
+                if (m.find() && !m.group(1).startsWith("${")) return new ModMeta(m.group(1), icon);
+                if (icon != null) return new ModMeta(null, icon);
+            }
+            ZipEntry info = zip.getEntry("mcmod.info");
+            if (info != null) {
+                String s = new String(zip.getInputStream(info).readAllBytes(), StandardCharsets.UTF_8);
+                Matcher m = Pattern.compile("\"name\"\\s*:\\s*\"([^\"]+)\"").matcher(s);
+                Matcher logo = Pattern.compile("\"logoFile\"\\s*:\\s*\"([^\"]+)\"").matcher(s);
+                String icon = jarIcon(zip, jar, logo.find() ? logo.group(1) : null);
+                if (icon == null) icon = jarIconAuto(zip, jar);
+                if (m.find() && !m.group(1).startsWith("${")) return new ModMeta(m.group(1), icon);
+                if (icon != null) return new ModMeta(null, icon);
+            }
+        } catch (Exception ignored) {
+            // 非 zip / 无元数据：回落到文件名
+        }
+        return null;
+    }
+
+    /** 内嵌图标缓存目录（缩到 96px 存 PNG；行内只显示 36px，不必每次解原图）。 */
+    private static final Path MOD_ICON_DIR =
+            Paths.get(System.getProperty("user.home"), ".jwh-launcher", "modsicons");
+
+    /** fabric/quilt 的 icon 字段：字符串，或 {尺寸: 路径} 对象（取最大尺寸那项）。 */
+    private static String iconPathFromJson(org.json.JSONObject o) {
+        Object v = o.opt("icon");
+        if (v instanceof String s) return s.isBlank() ? null : s;
+        if (v instanceof org.json.JSONObject obj) {
+            String best = null;
+            int bestW = -1;
+            for (String k : obj.keySet()) {
+                String path = obj.optString(k, "");
+                if (path.isBlank()) continue;
+                int w = -1;
+                try {
+                    w = Integer.parseInt(k.replaceAll("[^0-9]", ""));
+                } catch (Exception ignored) {
+                }
+                if (w > bestW) {
+                    bestW = w;
+                    best = path;
+                }
+            }
+            return best;
+        }
+        return null;
+    }
+
+    /**
+     * 取出 jar 内嵌的图标并缓存成 PNG，返回 {@code file:} URL；没有可用图标返回 null。
+     * 走本地文件可以省掉「等 SHA1 + 两次 Modrinth 请求」的那一两秒，进页面即有头像。
+     */
+    private static String jarIcon(ZipFile zip, Path jar, String entryPath) {
+        String cached = jarIconPath(zip, jar, entryPath);
+        return cached;
+    }
+
+    /** 元数据没写图标时兜底：根目录下形如 {@code sodium-icon.png} / {@code logo.png} 的图，取最大那张。 */
+    private static String jarIconAuto(ZipFile zip, Path jar) {
+        String best = null;
+        long bestSize = -1;
+        var en = zip.entries();
+        while (en.hasMoreElements()) {
+            ZipEntry cur = en.nextElement();
+            String n = cur.getName();
+            if (n.indexOf('/') >= 0 || !n.toLowerCase(java.util.Locale.ROOT).matches(".*(icon|logo).*\\.(png|jpe?g)")) continue;
+            long sz = cur.getSize();
+            if (sz > bestSize) {
+                bestSize = sz;
+                best = n;
+            }
+        }
+        if (best == null) return null;
+        return jarIconPath(zip, jar, best);
+    }
+
+    private static String jarIconPath(ZipFile zip, Path jar, String entryPath) {
+        if (entryPath == null || entryPath.isBlank()) return null;
+        try {
+            String p = entryPath.replace('\\', '/');
+            while (p.startsWith("/")) p = p.substring(1);
+            ZipEntry e = zip.getEntry(p);
+            if (e == null) {
+                // 路径大小写/前缀不一致的包不少：按文件名兜底找一次
+                String base = p.substring(p.lastIndexOf('/') + 1).toLowerCase(java.util.Locale.ROOT);
+                var en = zip.entries();
+                while (en.hasMoreElements()) {
+                    ZipEntry cur = en.nextElement();
+                    String n = cur.getName().toLowerCase(java.util.Locale.ROOT);
+                    if (n.equals(base) || n.endsWith("/" + base)) {
+                        e = cur;
                         break;
                     }
                 }
-            }, err -> {
-            });
+            }
+            if (e == null) return null;
+            byte[] bytes = zip.getInputStream(e).readAllBytes();
+            if (bytes.length < 8) return null;
+            boolean png = (bytes[0] & 0xFF) == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G';
+            boolean jpg = (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8;
+            if (!png && !jpg) return null;
+            long size = Files.size(jar);
+            long mtime = Files.getLastModifiedTime(jar).toMillis();
+            String key = md5Hex(jar.toAbsolutePath() + "|" + size + "|" + mtime);
+            Path dst = MOD_ICON_DIR.resolve(key + ".png");
+            if (!Files.isRegularFile(dst)) {
+                Files.createDirectories(MOD_ICON_DIR);
+                Path tmp = MOD_ICON_DIR.resolve(key + ".tmp");
+                Files.write(tmp, bytes);
+                if (!writeSmallPng(tmp, dst, 96)) {
+                    Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING);
+                }
+                Files.deleteIfExists(tmp);
+            }
+            return dst.toUri().toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 缩到最长边 {@code max} 存 PNG；解不了（非常见格式）返回 false 由调用方原样落盘。 */
+    private static boolean writeSmallPng(Path src, Path dst, int max) {
+        try {
+            java.awt.image.BufferedImage bi = javax.imageio.ImageIO.read(src.toFile());
+            if (bi == null) return false;
+            int w = bi.getWidth();
+            int h = bi.getHeight();
+            if (Math.max(w, h) > max) {
+                double s = max / (double) Math.max(w, h);
+                int nw = Math.max(1, (int) Math.round(w * s));
+                int nh = Math.max(1, (int) Math.round(h * s));
+                int type = bi.getColorModel().hasAlpha()
+                        ? java.awt.image.BufferedImage.TYPE_INT_ARGB
+                        : java.awt.image.BufferedImage.TYPE_INT_RGB;
+                java.awt.image.BufferedImage out = new java.awt.image.BufferedImage(nw, nh, type);
+                java.awt.Graphics2D g = out.createGraphics();
+                g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                        java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g.drawImage(bi, 0, 0, nw, nh, null);
+                g.dispose();
+                bi = out;
+            }
+            return javax.imageio.ImageIO.write(bi, "png", dst.toFile());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String md5Hex(String s) {
+        try {
+            byte[] h = MessageDigest.getInstance("MD5").digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : h) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(s.hashCode());
+        }
+    }
+
+
+    /** 读磁盘缓存（只读一次）。格式：缓存键 \t 显示名 \t 图标URL。 */
+    private static synchronized void loadMetaCache() {
+        if (metaCacheLoaded) return;
+        metaCacheLoaded = true;
+        if (!Files.isRegularFile(META_CACHE_FILE)) return;
+        try {
+            for (String line : Files.readAllLines(META_CACHE_FILE, StandardCharsets.UTF_8)) {
+                String[] p = line.split("\t", -1);
+                if (p.length < 2 || p[0].isBlank()) continue;
+                MOD_META.put(p[0], new ModMeta(p[1], p.length > 2 ? p[2] : ""));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 落盘缓存（整体重写，行数在几百级别，代价可忽略）。 */
+    private static synchronized void saveMetaCache() {
+        try {
+            Files.createDirectories(META_CACHE_FILE.getParent());
+            StringBuilder sb = new StringBuilder();
+            for (var e : MOD_META.entrySet()) {
+                ModMeta m = e.getValue();
+                sb.append(e.getKey()).append('\t')
+                        .append(m.display() == null ? "" : m.display().replace('\t', ' ')).append('\t')
+                        .append(m.iconUrl() == null ? "" : m.iconUrl()).append('\n');
+            }
+            Files.writeString(META_CACHE_FILE, sb.toString(), StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
         }
     }
 
@@ -505,6 +807,28 @@ public class InstanceManagerView {
         }
         if (icon == null || m.iconUrl() == null || m.iconUrl().isBlank()) return;
         String url = m.iconUrl();
+        if (!url.startsWith("file:") && Boolean.TRUE.equals(row.getProperties().get("modIconLocal"))) {
+            // 已经有 jar 内嵌图标在显示：官网图只在下载完后静默换上（更清晰），中途不退回草方块
+            row.getProperties().put("modIconRemote", url);
+            ImageView iv = icon;
+            IconCache.ensure(url, img -> {
+                if (url.equals(row.getProperties().get("modIconRemote"))) iv.setImage(img);
+            });
+            return;
+        }
+        if (url.startsWith("file:")) {
+            // jar 内嵌图标（已缩到 96px 存本地）：同步读小图，几十微秒，不必走网络队列
+            try {
+                Image local = new Image(url, 36, 36, true, true);
+                if (!local.isError() && local.getWidth() > 0) {
+                    icon.setImage(local);
+                    row.getProperties().put("modIconLocal", Boolean.TRUE);
+                    row.getProperties().put("modIconUrl", url);
+                }
+            } catch (Exception ignored) {
+            }
+            return;
+        }
         row.getProperties().put("modIconUrl", url);
         Image cached = IconCache.cached(url);
         if (cached != null) {
@@ -1266,14 +1590,203 @@ public class InstanceManagerView {
                 for (String n : names) {
                     CheckBox cb = new CheckBox(n);
                     cb.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+                    attachPackIcon(cb);
                     cbs.add(cb);
                 }
                 list.getItems().setAll(cbs);
+                enrichPackIcons(cbs, dir);
             }
         } catch (Exception e) {
             CheckBox ph = new CheckBox("（读取失败：" + e.getMessage() + "）");
             ph.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + ";");
             list.getItems().setAll(ph);
+        }
+    }
+
+    /** 资源包 / 光影包行头像位：先用草方块占位，具体图由 {@link #enrichPackIcons} 后台回填。 */
+    private static void attachPackIcon(CheckBox cb) {
+        ImageView iv = new ImageView(Ui.GRASS_BLOCK);
+        iv.setFitWidth(32);
+        iv.setFitHeight(32);
+        iv.setPreserveRatio(true);
+        iv.setSmooth(false);
+        cb.setGraphic(iv);
+        cb.setGraphicTextGap(10);
+        cb.getProperties().put("packIcon", iv);
+    }
+
+    /** 包图标解析结果：本地 zip 内图（优先） + 官网项目图标 URL（兜底）。 */
+    private record PackIcons(Map<String, Image> local, Map<String, String> urls) {
+    }
+
+    /** 批量回填资源包/光影包图标：先各自从 zip 抽 pack.png；
+     *  抽不到的（多数光影包本身不带预览图）整批查一次 Modrinth 拿项目图标，避免逐个联网。 */
+    private static void enrichPackIcons(List<CheckBox> cbs, Path dir) {
+        if (cbs.isEmpty()) return;
+        Ui.async2(() -> {
+            Map<String, Image> local = new LinkedHashMap<>();
+            List<String> missing = new ArrayList<>();
+            for (CheckBox cb : cbs) {
+                String n = cb.getText();
+                if (n == null || n.isBlank()) continue;
+                Image img = packIcon(dir.resolve(n));
+                if (img != null) local.put(n, img);
+                else missing.add(n);
+            }
+            return new PackIcons(local, packIconUrls(dir, missing));
+        }, icons -> {
+            if (icons == null) return;
+            for (CheckBox cb : cbs) {
+                Object g = cb.getProperties().get("packIcon");
+                if (!(g instanceof ImageView iv)) continue;
+                String n = cb.getText();
+                Image img = icons.local().get(n);
+                if (img != null) {
+                    iv.setImage(img);
+                    continue;
+                }
+                String url = icons.urls().get(n);
+                if (url == null || url.isBlank()) continue;
+                Image cached = IconCache.cached(url, 96);
+                if (cached != null) {
+                    iv.setImage(cached);
+                } else {
+                    IconCache.ensure(url, 96, iv::setImage);
+                }
+            }
+        }, err -> {
+        });
+    }
+
+    /** 按 SHA1 批量查 Modrinth 项目图标（结果落盘，第二次进页面直接命中）。 */
+    private static Map<String, String> packIconUrls(Path dir, List<String> files) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (files.isEmpty()) return out;
+        loadPackMeta();
+        Map<String, String> hashToFile = new LinkedHashMap<>();
+        List<String> ask = new ArrayList<>();
+        for (String fn : files) {
+            String key = cacheKey(dir.resolve(fn), fn);
+            String known = PACK_META_URL.get(key);
+            if (known != null) {
+                out.put(fn, known);
+                continue;
+            }
+            try {
+                hashToFile.put(sha1(dir.resolve(fn)), fn);
+                ask.add(fn);
+            } catch (Exception ignored) {
+            }
+        }
+        if (hashToFile.isEmpty()) return out;
+        try {
+            ModrinthApi api = new ModrinthApi();
+            Map<String, ModrinthApi.Version> vers = api.versionsByHashes(new ArrayList<>(hashToFile.keySet()));
+            Set<String> pids = new java.util.LinkedHashSet<>();
+            Map<String, String> fileToProject = new LinkedHashMap<>();
+            for (var e : vers.entrySet()) {
+                String fn = hashToFile.get(e.getKey());
+                String pid = e.getValue().projectId();
+                if (fn == null || pid == null || pid.isBlank()) continue;
+                fileToProject.put(fn, pid);
+                pids.add(pid);
+            }
+            if (!pids.isEmpty()) {
+                Map<String, ModrinthApi.Project> projects = api.projects(new ArrayList<>(pids));
+                for (var e : fileToProject.entrySet()) {
+                    ModrinthApi.Project p = projects.get(e.getValue());
+                    if (p == null || p.iconUrl() == null || p.iconUrl().isBlank()) continue;
+                    out.put(e.getKey(), p.iconUrl());
+                }
+                savePackMeta(dir, ask, out);
+            }
+        } catch (Exception ignored) {
+            // 网络失败：保持占位图标，下次进页面再试
+        }
+        return out;
+    }
+
+    /** 读资源包/光影包图标 URL 磁盘缓存（只读一次）。 */
+    private static synchronized void loadPackMeta() {
+        if (packMetaLoaded) return;
+        packMetaLoaded = true;
+        if (!Files.isRegularFile(PACK_META_FILE)) return;
+        try {
+            for (String line : Files.readAllLines(PACK_META_FILE, StandardCharsets.UTF_8)) {
+                String[] p = line.split("\t", -1);
+                if (p.length >= 2 && !p[0].isBlank()) PACK_META_URL.put(p[0], p[1]);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static synchronized void savePackMeta(Path dir, List<String> files, Map<String, String> found) {
+        for (String fn : files) {
+            String url = found.get(fn);
+            if (url == null) continue;
+            PACK_META_URL.put(cacheKey(dir.resolve(fn), fn), url);
+        }
+        try {
+            Files.createDirectories(PACK_META_FILE.getParent());
+            StringBuilder sb = new StringBuilder();
+            for (var e : PACK_META_URL.entrySet()) {
+                sb.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
+            }
+            Files.writeString(PACK_META_FILE, sb.toString(), StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 抽资源包/光影包图标：优先 zip 内 pack.png，其次包根目录的预览图；结果落盘缓存复用。 */
+    private static Image packIcon(Path file) {
+        String key = cacheKey(file, file.getFileName().toString());
+        Path cache = PACK_ICON_DIR.resolve(sha1Hex(key) + ".png");
+        try {
+            if (Files.isRegularFile(cache)) {
+                Image cached = new Image(cache.toUri().toString(), 96, 96, true, true);
+                if (!cached.isError()) return cached;
+            }
+        } catch (Exception ignored) {
+        }
+        byte[] png = null;
+        try (ZipFile zip = new ZipFile(file.toFile())) {
+            ZipEntry pack = zip.getEntry("pack.png");
+            if (pack != null) png = zip.getInputStream(pack).readAllBytes();
+            if (png == null) {
+                for (var en = zip.entries(); en.hasMoreElements(); ) {
+                    ZipEntry e = en.nextElement();
+                    String low = e.getName().toLowerCase();
+                    if (e.isDirectory() || !low.endsWith(".png")) continue;
+                    boolean rootLevel = low.indexOf('/') < 0;
+                    if (rootLevel || low.contains("pack") || low.contains("preview")
+                            || low.contains("screenshot")) {
+                        png = zip.getInputStream(e).readAllBytes();
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            return null; // 非 zip / 读不动：保持占位图标
+        }
+        if (png == null || png.length == 0) return null;
+        try {
+            Files.createDirectories(PACK_ICON_DIR);
+            Files.write(cache, png);
+        } catch (Exception ignored) {
+        }
+        Image img = new Image(new java.io.ByteArrayInputStream(png), 96, 96, true, true);
+        return img.isError() ? null : img;
+    }
+
+    private static String sha1Hex(String s) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] d = md.digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(s.hashCode());
         }
     }
 

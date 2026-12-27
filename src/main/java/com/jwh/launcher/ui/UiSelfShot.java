@@ -9,6 +9,8 @@ import javafx.event.Event;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TabPane;
+import javafx.scene.layout.VBox;
 import javafx.scene.image.PixelReader;
 import javafx.scene.image.WritableImage;
 import javafx.scene.input.ScrollEvent;
@@ -125,6 +127,10 @@ public final class UiSelfShot {
             runPermMock(app, stage, out);
             return;
         }
+        if ("skinroom".equalsIgnoreCase(scene)) {
+            runSkinRoomMock(app, stage, out);
+            return;
+        }
         if ("announce".equalsIgnoreCase(scene)) {
             runAnnounceMock(app, stage, out);
             return;
@@ -139,6 +145,22 @@ public final class UiSelfShot {
         }
         if ("memslider".equalsIgnoreCase(scene)) {
             runMemSliderProbe(app, stage, out);
+            return;
+        }
+        if ("inst".equalsIgnoreCase(scene)) {
+            runInstProbe(app, stage, out);
+            return;
+        }
+        if ("gal".equalsIgnoreCase(scene)) {
+            runGalleryProbe(app, stage, out);
+            return;
+        }
+        if ("galonly".equalsIgnoreCase(scene)) {
+            runGalleryOnlyProbe(out);
+            return;
+        }
+        if ("envgate".equalsIgnoreCase(scene)) {
+            runEnvGateProbe(app, stage, out);
             return;
         }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
@@ -328,6 +350,308 @@ public final class UiSelfShot {
         node.fireEvent(ev);
     }
 
+    /**
+     * 下载详情页自检：打开 Mod 页 → 等列表回来 → 点第一张卡片进详情 →
+     * 截图核对卡片汉化、简介汉化与「官网图片介绍」图库是否真的出来了。
+     */
+    private static void runGalleryProbe(Object app, Stage stage, File out) {
+        after(2200, () -> {
+            try {
+                app.getClass().getMethod("showDownload").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开下载中心失败: " + t);
+            }
+            after(1200, () -> {
+                // jwh.uishot.tab 指定下载中心标签页：0 游戏版本 / 1 Mod / 2 加载器 / 3 光影包 / 4 材质包 / 5 整合包
+                selectDownloadTab(app, Integer.getInteger("jwh.uishot.tab", 1));
+                after(9000, () -> {
+                    snap(stage, new File(out, "01-mod-cards.png"));
+                    Node card = findCard(stage.getScene().getRoot());
+                    if (card == null) {
+                        System.err.println("[uishot] 未找到可点击卡片");
+                        Platform.exit();
+                        return;
+                    }
+                    javafx.geometry.Bounds b = card.localToScene(card.getBoundsInLocal());
+                    Event.fireEvent(card, new javafx.scene.input.MouseEvent(
+                            javafx.scene.input.MouseEvent.MOUSE_CLICKED,
+                            5, 5, b.getMinX() + 5, b.getMinY() + 5,
+                            javafx.scene.input.MouseButton.PRIMARY, 1,
+                            false, false, false, false, true, false, false, true, false, false, null));
+                    System.out.println("[uishot] 已点击卡片 " + card.getClass().getSimpleName()
+                            + " size=" + (int) b.getWidth() + "x" + (int) b.getHeight());
+                    after(14000, () -> {
+                        // 详情页里「官网图片介绍」在页面底部：先滚到底再截图，否则只能看到上半页
+                        scrollDetailToBottom(stage.getScene().getRoot());
+                        after(900, () -> {
+                            // 图库出图后内容高度会再变一次，滚到底要再补一次，否则小图条被压在可视区外
+                            scrollDetailToBottom(stage.getScene().getRoot());
+                            after(300, () -> {
+                                snap(stage, new File(out, "02-detail.png"));
+                                // 点一次右箭头，验证轮播切换（切到第 2 张）
+                                if (clickGalleryNext(stage.getScene().getRoot())) {
+                                    after(2600, () -> {
+                                        scrollDetailToBottom(stage.getScene().getRoot());
+                                        after(300, () -> {
+                                            snap(stage, new File(out, "03-next.png"));
+                                            System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                                            after(400, Platform::exit);
+                                        });
+                                    });
+                                } else {
+                                    System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                                    after(400, Platform::exit);
+                                }
+                            });
+                        });
+                    });
+                });
+            });
+        });
+    }
+
+    /** 单独把「官网图片介绍」轮播放进一个小窗口拍照，专门核对图库本身的样子。 */
+    private static void runGalleryOnlyProbe(File out) {
+        String pid = System.getProperty("jwh.uishot.pid", "R6NEzAwj");
+        after(1500, () -> {
+            VBox box = ProjectGallery.build(pid);
+            VBox root = new VBox(box);
+            root.setPadding(new javafx.geometry.Insets(18));
+            root.setStyle("-fx-background-color:#1b1424;");
+            javafx.scene.control.ScrollPane sp = new javafx.scene.control.ScrollPane(root);
+            sp.setFitToWidth(true);
+            sp.setStyle("-fx-background:#1b1424; -fx-background-color:#1b1424;");
+            Scene sc = new Scene(sp, 1000, 640);
+            java.net.URL css = Ui.class.getResource("/style.css");
+            if (css != null) sc.getStylesheets().add(css.toExternalForm());
+            Stage st = new Stage();
+            st.setScene(sc);
+            st.show();
+            after(9000, () -> {
+                snap(st, new File(out, "01-gallery.png"));
+                if (clickGalleryNext(sc.getRoot())) {
+                    after(3000, () -> {
+                        snap(st, new File(out, "02-next.png"));
+                        System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                        after(400, Platform::exit);
+                    });
+                } else {
+                    System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                    after(400, Platform::exit);
+                }
+            });
+        });
+    }
+
+    /** 把详情页里最高的那个 ScrollPane 滚到底（官网图片介绍在页面底部）。 */
+    private static void scrollDetailToBottom(Node root) {
+        List<ScrollPane> all = new ArrayList<>();
+        collectScrollPanes(root, all);
+        ScrollPane best = null;
+        double bestH = 0;
+        for (ScrollPane sp : all) {
+            if (sp.getContent() == null || !isShowing(sp)) continue;
+            boolean hasGallery = !collectByStyle(sp, "jwh-gallery-box").isEmpty();
+            if (hasGallery) {
+                best = sp;
+                bestH = sp.getContent().getBoundsInLocal().getHeight();
+                break;
+            }
+            double ch = sp.getContent().getBoundsInLocal().getHeight();
+            if (best == null && ch > bestH) {
+                bestH = ch;
+                best = sp;
+            }
+        }
+        final ScrollPane pane = best;
+        if (pane != null) {
+            System.out.println("[uishot] 详情页滚动 contentH=" + (int) bestH);
+            // 图库在详情页上半部：把图库底边对到可视区底边，才能整块入镜（含小图条）
+            Platform.runLater(() -> {
+                Node content = pane.getContent();
+                List<Node> boxes = collectByStyle(pane, "jwh-gallery-box");
+                if (content != null && !boxes.isEmpty()) {
+                    Node box = boxes.get(0);
+                    double boxBottom = box.localToScene(box.getBoundsInLocal()).getMaxY()
+                            - content.localToScene(content.getBoundsInLocal()).getMinY();
+                    double viewH = pane.getViewportBounds().getHeight();
+                    double maxScroll = Math.max(0, content.getBoundsInLocal().getHeight() - viewH);
+                    double target = Math.max(0, Math.min(maxScroll, boxBottom - viewH + 8));
+                    pane.setVvalue(maxScroll <= 0 ? 0 : target / maxScroll);
+                    System.out.println("[uishot] 图库定位 boxBottom=" + (int) boxBottom + " viewH=" + (int) viewH);
+                } else {
+                    pane.setVvalue(pane.getVmax() - 0.001);
+                    pane.setVvalue(pane.getVmax());
+                }
+            });
+        }
+    }
+
+    /** 收集指定 styleClass 的节点（图库左右箭头带 jwh-gallery-nav）。 */
+    private static List<Node> collectByStyle(Node root, String styleClass) {
+        List<Node> out = new ArrayList<>();
+        for (Node n : allNodes(root)) {
+            if (n.getStyleClass().contains(styleClass)) out.add(n);
+        }
+        return out;
+    }
+
+    private static List<Node> allNodes(Node root) {
+        List<Node> out = new ArrayList<>();
+        collectNodes(root, out);
+        return out;
+    }
+
+    private static void collectScrollPanes(Node node, List<ScrollPane> out) {
+        if (node instanceof ScrollPane sp) out.add(sp);
+        if (node instanceof javafx.scene.Parent p) {
+            for (Node c : p.getChildrenUnmodifiable()) collectScrollPanes(c, out);
+        }
+    }
+
+    /** 点一下图库右箭头（文本 ›），用于验证轮播切换；没找到返回 false。 */
+    private static boolean clickGalleryNext(Node root) {
+        List<Node> all = new ArrayList<>();
+        collectNodes(root, all);
+        for (Node n : all) {
+            if (n instanceof javafx.scene.control.Button b && "›".equals(b.getText())
+                    && b.getStyleClass().contains("jwh-gallery-nav") && isShowing(n)) {
+                b.fire();
+                System.out.println("[uishot] 已点图库右箭头");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 祖先链全部 visible 才算真正显示在界面上（隐藏页面里的控件不算）。 */
+    private static boolean isShowing(Node n) {
+        for (Node p = n; p != null; p = p.getParent()) {
+            if (!p.isVisible()) return false;
+        }
+        return n.getScene() != null;
+    }
+
+    /**
+     * 「缺少运行环境」弹窗触发时机自检：启动完成后记一次窗口数（应当只有主窗、没有引导弹窗），
+     * 再走与「点击启动游戏」完全相同的入口 app.showMissingGameGuide()，把它弹出的引导窗截下来。
+     * 版本目录为空 → shown=true 且出图；指向已有实例 → shown=false 且不弹窗。
+     */
+    private static void runEnvGateProbe(Object app, Stage stage, File out) {
+        after(2200, () -> {
+            System.out.println("[uishot] windows at startup = " + javafx.stage.Window.getWindows().size());
+            snap(stage, new File(out, "01-startup.png"));
+            boolean shown;
+            try {
+                shown = (boolean) app.getClass().getMethod("showMissingGameGuide").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 调用 showMissingGameGuide 失败: " + t);
+                Platform.exit();
+                return;
+            }
+            System.out.println("[uishot] envgate shown=" + shown);
+            after(1500, () -> {
+                Stage dlg = null;
+                for (javafx.stage.Window w : javafx.stage.Window.getWindows()) {
+                    if (w != stage && w.isShowing() && w instanceof Stage s && s.getScene() != null) {
+                        dlg = s;
+                        break;
+                    }
+                }
+                if (dlg != null) {
+                    snap(dlg, new File(out, "02-guide.png"));
+                } else {
+                    System.err.println("[uishot] 没有引导弹窗（expected when shown=false）");
+                }
+                System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                after(500, Platform::exit);
+            });
+        });
+    }
+
+    /** 在场景图里找下载中心的第一张卡片：可点击、尺寸够大、内部有图标。 */    private static Node findCard(Node node) {
+        List<Node> all = new ArrayList<>();
+        collectCards(node, all, new java.util.HashSet<>());
+        for (Node n : all) {
+            var b = n.localToScene(n.getBoundsInLocal());
+            System.out.println("[uishot] card? " + n.getClass().getSimpleName()
+                    + " at " + (int) b.getMinX() + "," + (int) b.getMinY()
+                    + " " + (int) b.getWidth() + "x" + (int) b.getHeight()
+                    + " style=" + (n.getStyle() == null ? "" : n.getStyle().substring(0, Math.min(40, n.getStyle().length()))));
+        }
+        // 下载中心网格卡片：双列、宽 > 400、位于导航右侧
+        for (Node n : all) {
+            var b = n.localToScene(n.getBoundsInLocal());
+            if (b.getMinX() > 280 && b.getWidth() > 400) return n;
+        }
+        return all.isEmpty() ? null : all.get(0);
+    }
+
+    private static void collectCards(Node node, List<Node> out, java.util.Set<Node> seen) {
+        if (node == null || !seen.add(node)) return;
+        if (node.getOnMouseClicked() != null) {
+            var b = node.getBoundsInLocal();
+            if (b.getWidth() > 240 && b.getHeight() > 90 && hasImage(node)) out.add(node);
+        }
+        if (node instanceof javafx.scene.Parent p) {
+            for (Node c : p.getChildrenUnmodifiable()) collectCards(c, out, seen);
+        }
+    }
+
+    private static boolean hasImage(Node node) {
+        if (node instanceof javafx.scene.image.ImageView) return true;
+        if (node instanceof javafx.scene.Parent p) {
+            for (Node c : p.getChildrenUnmodifiable()) {
+                if (hasImage(c)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 实例管理自检：打开 Mod / 资源包 / 光影包三个标签各截一张，核对头像与汉化是否生效。 */
+    private static void runInstProbe(Object app, Stage stage, File out) {
+        after(2200, () -> {
+            try {
+                VBox content = InstanceManagerView.content(
+                        (com.jwh.launcher.LauncherApp) app, "uitest");
+                Method m = app.getClass().getMethod("showSubPage", String.class, Node.class, Runnable.class);
+                m.invoke(app, "实例管理 - 自检", content, (Runnable) () -> { });
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开实例管理失败: " + t);
+            }
+            after(7000, () -> {
+                snap(stage, new File(out, "01-mod.png"));
+                TabPane tp = findTabPane(stage.getScene().getRoot());
+                if (tp == null) {
+                    System.err.println("[uishot] 未找到 TabPane");
+                    Platform.exit();
+                    return;
+                }
+                tp.getSelectionModel().select(1);
+                after(3000, () -> {
+                    snap(stage, new File(out, "02-resourcepacks.png"));
+                    tp.getSelectionModel().select(2);
+                    after(3000, () -> {
+                        snap(stage, new File(out, "03-shaderpacks.png"));
+                        System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                        after(400, Platform::exit);
+                    });
+                });
+            });
+        });
+    }
+
+    private static TabPane findTabPane(Node node) {
+        if (node instanceof TabPane tp) return tp;
+        if (node instanceof javafx.scene.Parent p) {
+            for (Node c : p.getChildrenUnmodifiable()) {
+                TabPane hit = findTabPane(c);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
     /** 内容下载 · Mod 页：打开下载中心、切到 Mod 标签，等联网列表回来只截这一张（营销图用）。 */
     private static void runMods(Object app, Stage stage, File out) {
         after(2200, () -> {
@@ -397,9 +721,9 @@ public final class UiSelfShot {
                     ctor.setAccessible(true);
                     java.util.List<Object> rs = new java.util.ArrayList<>();
                     rs.add(ctor.newInstance(com.jwh.launcher.net.RoomCodeService.clientId(), "duck", "MICROSOFT", "", true));
-                    rs.add(ctor.newInstance("g-1", "Aqua", "MICROSOFT", "", false));
-                    rs.add(ctor.newInstance("g-2", "小北", "OFFLINE", "", false));
-                    rs.add(ctor.newInstance("g-3", "NineTails", "LITTLESKIN", "", false));
+                    rs.add(ctor.newInstance("guest-1", "Aqua", "MICROSOFT", "", false));
+                    rs.add(ctor.newInstance("guest-2", "小北", "OFFLINE", "", false));
+                    rs.add(ctor.newInstance("guest-3", "NineTails", "LITTLESKIN", "", false));
                     java.lang.reflect.Field rf = view.getClass().getDeclaredField("roster");
                     rf.setAccessible(true);
                     @SuppressWarnings("unchecked")
@@ -439,6 +763,75 @@ public final class UiSelfShot {
                     });
                 } catch (Throwable t) {
                     System.err.println("[uishot] 权限预览装配失败: " + t);
+                    Platform.exit();
+                }
+            });
+        });
+    }
+
+
+    /**
+     * 房间换肤头像自检：把三张真皮肤按 g-1 / g-2 / g-3 传到测试房间，再用假名单渲染房间页，
+     * 验证「别人也能显示你自己换过的脸」（以前这三张卡一律是默认 Steve 头）。
+     */
+    private static void runSkinRoomMock(Object app, Stage stage, File out) {
+        final String code = "U/EW6E-0GU7-8KB1-ZHC1";
+        final String[] mids = {"guest-1", "guest-2", "guest-3"};
+        final java.nio.file.Path[] skins = {
+                java.nio.file.Path.of("F:/jj/skins/ef663bb203f13c7983a9999c02d31c98.png"),
+                java.nio.file.Path.of("F:/jj/skins/library/皮肤站-jijiyangyangda.png"),
+                java.nio.file.Path.of("F:/jj/skins/library/cow-girl.png"),
+        };
+        after(1400, () -> {
+            MultiplayerView.expectedCode = code;
+            com.jwh.launcher.net.RoomCodeService.configure("https://room.jwhl.top", "jwh-room-2026");
+            for (int i = 0; i < mids.length; i++) {
+                try {
+                    com.jwh.launcher.net.RoomCodeService.publishSkinAs(code, mids[i], skins[i]);
+                } catch (Throwable t) {
+                    System.err.println("[uishot] 上次演示皮肤失败 " + mids[i] + ": " + t);
+                }
+            }
+            com.jwh.launcher.net.RoomCodeService.resetSkinCache();
+            try {
+                app.getClass().getMethod("showMultiplayerRoom").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开房间页失败: " + t);
+            }
+            after(1000, () -> {
+                Object view = field(app, "multiplayerRoomView");
+                if (view == null) {
+                    System.err.println("[uishot] multiplayerRoomView 为空");
+                    Platform.exit();
+                    return;
+                }
+                try {
+                    Class<?> mc = Class.forName("com.jwh.launcher.net.RoomCodeService$Member");
+                    java.lang.reflect.Constructor<?> ctor = mc.getDeclaredConstructor(
+                            String.class, String.class, String.class, String.class, boolean.class);
+                    ctor.setAccessible(true);
+                    java.util.List<Object> rs = new java.util.ArrayList<>();
+                    rs.add(ctor.newInstance(com.jwh.launcher.net.RoomCodeService.clientId(), "duck", "MICROSOFT", "", true));
+                    rs.add(ctor.newInstance("guest-1", "Aqua", "MICROSOFT", "", false));
+                    rs.add(ctor.newInstance("guest-2", "小北", "OFFLINE", "", false));
+                    rs.add(ctor.newInstance("guest-3", "NineTails", "LITTLESKIN", "", false));
+                    java.lang.reflect.Field rf = view.getClass().getDeclaredField("roster");
+                    rf.setAccessible(true);
+                    @SuppressWarnings("unchecked")
+                    java.util.List<Object> roster = (java.util.List<Object>) rf.get(view);
+                    roster.clear();
+                    roster.addAll(rs);
+                    java.lang.reflect.Method rr = view.getClass().getDeclaredMethod("renderRoster");
+                    rr.setAccessible(true);
+                    rr.invoke(view);
+                    // 三张皮肤要走一次真实 HTTP 往返再裁脸，留够时间
+                    after(3000, () -> {
+                        snap(stage, new File(out, "70-room-skins.png"));
+                        System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                        Platform.exit();
+                    });
+                } catch (Throwable t) {
+                    System.err.println("[uishot] 换肤预览装配失败: " + t);
                     Platform.exit();
                 }
             });

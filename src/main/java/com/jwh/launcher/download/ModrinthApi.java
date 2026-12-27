@@ -73,6 +73,79 @@ public class ModrinthApi {
         return new Project(o.optString("id"), o.optString("slug"), o.optString("title"), o.optString("icon_url"));
     }
 
+    /**
+     * 官网配图（项目页 gallery 那组图）。
+     *
+     * <p>{@code url} 是官网列表用的 350px 缩略图（.webp），{@code rawUrl} 是官网原图
+     * （API 的 {@code raw_url}，通常是 1080p 以上的 png）；详情页大图必须用原图，
+     * 否则 350px 拉到近千像素会很糊。没有 raw_url 时退回缩略图。
+     */
+    public record GalleryItem(String url, String title, boolean featured, String rawUrl) {
+        public GalleryItem(String url, String title, boolean featured) {
+            this(url, title, featured, url);
+        }
+
+        /** 大图地址：优先官网原图。 */
+        public String bigUrl() {
+            return rawUrl == null || rawUrl.isBlank() ? url : rawUrl;
+        }
+    }
+
+    /**
+     * 拉取项目官网配图列表（详情页「官网图片介绍」用）。
+     * featured 排在最前，其余保持官网顺序。
+     */
+    public List<GalleryItem> gallery(String projectId) throws Exception {
+        JSONObject o = new JSONObject(Http.getText(BASE + "/project/" + projectId));
+        JSONArray arr = o.optJSONArray("gallery");
+        List<GalleryItem> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject g = arr.getJSONObject(i);
+            String url = g.optString("url", "");
+            if (url.isBlank()) continue;
+            String raw = g.optString("raw_url", "");
+            if (raw.isBlank()) raw = url;
+            String desc = g.optString("title", "");
+            if (desc.isBlank()) desc = g.optString("description", "");
+            out.add(new GalleryItem(url, desc, g.optBoolean("featured", false), raw));
+        }
+        out.sort((a, b) -> Boolean.compare(b.featured(), a.featured()));
+        return out;
+    }
+
+    /** 批量按 SHA1 查版本：一次请求解析整目录（实例管理头像回填用，避免逐个文件两次往返）。 */
+    public java.util.Map<String, Version> versionsByHashes(List<String> sha1s) throws Exception {
+        java.util.Map<String, Version> out = new java.util.HashMap<>();
+        if (sha1s == null || sha1s.isEmpty()) return out;
+        org.json.JSONArray body = new org.json.JSONArray();
+        for (String s : sha1s) body.put(s);
+        org.json.JSONObject payload = new org.json.JSONObject();
+        payload.put("hashes", body);
+        payload.put("algorithm", "sha1");
+        String resp = Http.postJson(BASE + "/version_files", payload.toString());
+        JSONObject o = new JSONObject(resp);
+        for (String h : o.keySet()) {
+            out.put(h.toLowerCase(java.util.Locale.ROOT), parseVersion(o.getJSONObject(h)));
+        }
+        return out;
+    }
+
+    /** 批量取项目（一次请求），用于把 version.project_id 映射成标题/图标。 */
+    public java.util.Map<String, Project> projects(List<String> ids) throws Exception {
+        java.util.Map<String, Project> out = new java.util.HashMap<>();
+        if (ids == null || ids.isEmpty()) return out;
+        StringBuilder sb = new StringBuilder(BASE + "/projects?ids=");
+        sb.append(URLEncoder.encode(new org.json.JSONArray(ids).toString(), StandardCharsets.UTF_8));
+        JSONArray arr = new JSONArray(Http.getText(sb.toString()));
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.getJSONObject(i);
+            out.put(o.optString("id"), new Project(o.optString("id"), o.optString("slug"),
+                    o.optString("title"), o.optString("icon_url")));
+        }
+        return out;
+    }
+
     /** 搜索。mcVersion 与 loader 可为 null（不限）。 */
     public List<Hit> search(String query, Type type, String mcVersion, String loader, int limit) throws Exception {
         StringBuilder facets = new StringBuilder("[");

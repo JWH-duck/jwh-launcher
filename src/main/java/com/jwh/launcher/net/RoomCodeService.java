@@ -804,6 +804,161 @@ public final class RoomCodeService {
         post("/api/members/kick", body);
     }
 
+    // ---------------------------------------------------------------- 房间内换肤头像
+
+    /** 一名成员在房间后台共享的皮肤：PNG 原始字节 + 服务端记录的上传时间（秒）。 */
+    public static final class SharedSkin {
+        public final byte[] png;
+        public final long at;
+
+        SharedSkin(byte[] png, long at) {
+            this.png = png;
+            this.at = at;
+        }
+    }
+
+    /** 单张皮肤上限，和服务端保持一致（高清皮肤一般 10~60KB）。 */
+    private static final int SKIN_MAX_BYTES = 96 * 1024;
+
+    /** 本机最近一次上传的「房间 + 皮肤指纹」：一模一样就不重复传。 */
+    private static volatile String skinPushedKey = "";
+
+    /** 别人皮肤的短缓存：名单每 2.5 秒刷一次，不能每次都去拉一遍图。 */
+    private static final java.util.Map<String, SharedSkin> SKIN_MEMO =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, Long> SKIN_MEMO_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** 拉到「对方还没上传皮肤」时也记一下，但只记几秒，等对方传完就能立刻看到。 */
+    private static final long SKIN_MISS_TTL_MS = 3_000L;
+    private static final long SKIN_HIT_TTL_MS = 60_000L;
+
+    /**
+     * 把本机当前皮肤传到房间后台，房里其他人按「房间码 + 本机 id」读回来裁脸。
+     *
+     * <p>离线 / 皮肤站账号的皮肤只存在本机 {@code skins/<uuid>.png}，没有一个能分享的网址；
+     * 名单里那个 avatar 字段只有 300 字符，塞不下 PNG。所以换肤头像必须单独走一条图片通道。</p>
+     *
+     * <p>失败只是「这批人看到默认头」，不影响房间本身，下次进房 / 换肤会自动重传。</p>
+     */
+    public static void publishLocalSkin(String code, Path skinFile) {
+        String c = canonical(code);
+        if (c.isEmpty() || !configured() || skinFile == null) return;
+        byte[] png;
+        try {
+            if (!Files.isRegularFile(skinFile) || Files.size(skinFile) > SKIN_MAX_BYTES) return;
+            png = Files.readAllBytes(skinFile);
+        } catch (Exception e) {
+            return;
+        }
+        if (png.length < 8) return;
+        String key = c + "|" + png.length + "|" + Integer.toHexString(java.util.Arrays.hashCode(png));
+        if (key.equals(skinPushedKey)) return;
+        skinPushedKey = key;
+        Thread t = new Thread(() -> {
+            try {
+                publishSkinAs(c, clientId(), skinFile);
+            } catch (Exception e) {
+                // 传失败：清掉指纹，下一次刷新会重试
+                skinPushedKey = "";
+            }
+        }, "jwh-room-skin-push");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * 把指定皮肤文件按指定成员 id 传到房间里。
+     *
+     * <p>正常链路走 {@link #publishLocalSkin}（成员 id 固定是本机）；这个重载给界面自检
+     * 和多账号预览用——同一台机器就能模拟「房里几名成员各自换了皮肤」。</p>
+     */
+    public static void publishSkinAs(String code, String mid, Path skinFile)
+            throws IOException, InterruptedException {
+        String c = canonical(code);
+        if (c.isEmpty()) throw new IOException("房间码无效。");
+        if (!configured()) throw new IOException("发号服务未配置。");
+        if (mid == null || mid.isBlank()) throw new IOException("缺少成员 id。");
+        if (skinFile == null || !Files.isRegularFile(skinFile)) throw new IOException("皮肤文件不存在。");
+        byte[] png = Files.readAllBytes(skinFile);
+        if (png.length < 8) throw new IOException("皮肤文件为空。");
+        if (png.length > SKIN_MAX_BYTES) throw new IOException("皮肤文件过大。");
+        JSONObject body = new JSONObject();
+        body.put("code", c);
+        body.put("mid", mid);
+        body.put("png", java.util.Base64.getEncoder().encodeToString(png));
+        post("/api/skin", body);
+    }
+
+    /** 读某名成员在这间房里共享的皮肤；没共享返回 {@code null}（调用方回落默认头）。 */
+    public static SharedSkin sharedSkin(String code, String mid) throws IOException, InterruptedException {
+        String c = canonical(code);
+        if (c.isEmpty() || !configured() || mid == null || mid.isBlank()) return null;
+        String key = c + "|" + mid;
+        Long at = SKIN_MEMO_AT.get(key);
+        if (at != null) {
+            SharedSkin memo = SKIN_MEMO.get(key);
+            long ttl = memo == null ? SKIN_MISS_TTL_MS : SKIN_HIT_TTL_MS;
+            if (System.currentTimeMillis() - at < ttl) return memo;
+        }
+        String path = "/api/skin?code=" + java.net.URLEncoder.encode(c, StandardCharsets.UTF_8)
+                + "&mid=" + java.net.URLEncoder.encode(mid, StandardCharsets.UTF_8);
+        SharedSkin got;
+        try {
+            got = getSkinBytes(base, path);
+        } catch (IOException e) {
+            String fb = LauncherConfig.FALLBACK_ROOM_SERVER;
+            boolean canFallback = !(e instanceof StatusException)
+                    && base.equalsIgnoreCase(LauncherConfig.DEFAULT_ROOM_SERVER)
+                    && !fb.equalsIgnoreCase(base);
+            if (!canFallback) throw e;
+            got = getSkinBytes(fb, path);
+            base = fb;
+        }
+        if (got == null) SKIN_MEMO.remove(key);
+        else SKIN_MEMO.put(key, got);
+        SKIN_MEMO_AT.put(key, System.currentTimeMillis());
+        return got;
+    }
+
+    /** 单次拉取一张皮肤图；服务端说「没有」（404）返回 null，不当成网络故障。 */
+    private static SharedSkin getSkinBytes(String host, String path) throws IOException, InterruptedException {
+        IOException last = null;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(host + path))
+                        .timeout(Duration.ofSeconds(12))
+                        .GET();
+                if (!token.isEmpty()) b.header("X-Token", token);
+                HttpResponse<byte[]> r = CLIENT.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
+                if (r.statusCode() == 404) return null;
+                if (r.statusCode() / 100 != 2) {
+                    throw new StatusException("取皮肤失败（HTTP " + r.statusCode() + "）");
+                }
+                byte[] png = r.body();
+                if (png == null || png.length < 8) return null;
+                return new SharedSkin(png, r.headers().firstValueAsLong("x-skin-at").orElse(0L));
+            } catch (IOException e) {
+                last = e;
+                if (attempt < 2) {
+                    try {
+                        Thread.sleep(400L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw ie;
+                    }
+                }
+            }
+        }
+        throw last == null ? new IOException("取皮肤失败。") : last;
+    }
+
+    /** 房间内换肤头像的本地记忆清掉（换房间 / 重新进房时重新拉一遍）。 */
+    public static void resetSkinCache() {
+        SKIN_MEMO.clear();
+        SKIN_MEMO_AT.clear();
+        skinPushedKey = "";
+    }
+
     private static String canonical(String code) {
         String raw = code == null ? "" : code.trim();
         if (raw.isEmpty()) return "";

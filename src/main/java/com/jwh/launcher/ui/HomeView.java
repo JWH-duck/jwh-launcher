@@ -2624,6 +2624,7 @@ public class HomeView {
         ensureSelectedVersion();
         LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
         if (v == null) {
+            if (app.showMissingGameGuide()) return;
             Ui.error("无法启动", "当前没有可用的游戏版本：请先在左侧「下载版本 / 加载器」装一个版本"
                     + "（或选一个已安装的版本），再回到联机房间启动游戏。");
             return;
@@ -2646,6 +2647,7 @@ public class HomeView {
         ensureSelectedVersion();
         LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
         if (v == null) {
+            if (app.showMissingGameGuide()) return;
             Ui.error("无法启动", "当前没有可用的游戏版本：请先在左侧「下载版本 / 加载器」装一个版本。");
             return;
         }
@@ -2801,6 +2803,8 @@ public class HomeView {
     private void launch() {
         LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
         if (v == null) {
+            // 一个实例都没装：直接弹「缺少运行环境」引导（官网下载 / 去下载中心装游戏本体）
+            if (app.showMissingGameGuide()) return;
             Ui.error("无法启动", "请先在左侧选择一个已安装的版本。");
             return;
         }

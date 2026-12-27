@@ -7,6 +7,7 @@ import com.jwh.launcher.download.IconCache;
 import com.jwh.launcher.download.ModrinthApi;
 import com.jwh.launcher.util.CurseForgeKey;
 import com.jwh.launcher.util.ModNames;
+import com.jwh.launcher.util.Zh;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -304,27 +305,29 @@ public class ModrinthTab {
         iconView.setFitHeight(36);
         iconView.setPreserveRatio(true);
         iconView.setSmooth(true);
-        Label titleLabel = new Label(isBuiltin(h) ? h.title() : ModNames.display(h.slug(), h.title()));
+        Label titleLabel = new Label(isBuiltin(h) ? h.title() : ModNames.title(h.slug(), h.title(), kindZh()));
+        if (!isBuiltin(h)) bindTitle(titleLabel, h.slug(), h.title(), kindZh());
         titleLabel.setStyle("-fx-text-fill:" + Ui.TEXT + "; -fx-font-size:14px; -fx-font-weight:bold;");
         titleLabel.setMaxWidth(Double.MAX_VALUE);
         titleLabel.setMinHeight(20);
         titleLabel.setPrefHeight(20); // 标题恒单行，高度锁死
         Label metaLabel = new Label("下载量 " + h.downloads()
-                + "    [" + String.join("/", h.categories()) + "]");
+                + "    [" + categoriesZh(h) + "]");
         metaLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
         metaLabel.setMaxWidth(Double.MAX_VALUE);
         metaLabel.setMinHeight(16);
         metaLabel.setPrefHeight(16); // 元信息恒单行，高度锁死
-        String descText = isBuiltin(h) ? h.description() : ModNames.desc(h.slug(), h.title(), h.description());
-        Label descLabel = new Label(descText);
+        Label descLabel = new Label();
         descLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
         descLabel.setWrapText(true);
         descLabel.setMaxWidth(Double.MAX_VALUE);
         descLabel.setMinHeight(0);
         descLabel.setPrefHeight(34);
         descLabel.setMaxHeight(34); // 简介恒占两行位，超出裁到两行并补省略号
-        descLabel.widthProperty().addListener((o, a, b) ->
-                descLabel.setText(Ui.fitLines(descText, b.doubleValue(), 12, 2)));
+        bindDesc(descLabel, isBuiltin(h) ? null : h.slug(), isBuiltin(h) ? null : h.title(),
+                h.description(),
+                isBuiltin(h) ? null : ModNames.summaryZh(titleLabel.getText(), h.categories(), summaryKindZh()),
+                12, 2);
         VBox info = new VBox(2, titleLabel, metaLabel, descLabel);
         info.setMaxWidth(Double.MAX_VALUE);
         info.setMinHeight(74);
@@ -381,19 +384,21 @@ public class ModrinthTab {
         iconView.setFitHeight(iconSize);
         iconView.setPreserveRatio(true);
         iconView.setSmooth(true);
-        Label titleLabel = new Label(isBuiltin(h) ? h.title() : ModNames.display(h.slug(), h.title()));
+        Label titleLabel = new Label(isBuiltin(h) ? h.title() : ModNames.title(h.slug(), h.title(), kindZh()));
+        if (!isBuiltin(h)) bindTitle(titleLabel, h.slug(), h.title(), kindZh());
         titleLabel.setStyle("-fx-text-fill:#ffffff; -fx-font-size:15px; -fx-font-weight:bold;");
         titleLabel.setMaxWidth(Double.MAX_VALUE);
         titleLabel.setMinHeight(22);
-        String descText = isBuiltin(h) ? h.description() : ModNames.desc(h.slug(), h.title(), h.description());
-        Label descLabel = new Label(descText);
+        Label descLabel = new Label();
         descLabel.setStyle("-fx-text-fill:#b9bfc7; -fx-font-size:12px;");
         descLabel.setWrapText(true);
         descLabel.setMaxWidth(Double.MAX_VALUE);
         descLabel.setPrefHeight(34);
         descLabel.setMaxHeight(34);
-        descLabel.widthProperty().addListener((o, a, b) ->
-                descLabel.setText(Ui.fitLines(descText, b.doubleValue(), 12, 2)));
+        bindDesc(descLabel, isBuiltin(h) ? null : h.slug(), isBuiltin(h) ? null : h.title(),
+                h.description(),
+                isBuiltin(h) ? null : ModNames.summaryZh(titleLabel.getText(), h.categories(), summaryKindZh()),
+                12, 2);
 
         List<javafx.scene.Node> infoChildren = new ArrayList<>();
         infoChildren.add(titleLabel);
@@ -634,6 +639,123 @@ public class ModrinthTab {
         return type == Type.MOD || type == Type.LOADER || type == Type.SHADER || type == Type.RESOURCEPACK;
     }
 
+    /** 卡片标题用的中文类型后缀：光影包 / 材质包；Mod 与加载器页不加（用户要求这两页保持简洁）。 */
+    private String kindZh() {
+        return switch (type) {
+            case SHADER -> "光影";
+            case RESOURCEPACK -> "材质包";
+            default -> null;
+        };
+    }
+
+    /** 离线中文占位简介里用的类型词（Mod 页也要说清是「模组」）。 */
+    private String summaryKindZh() {
+        String k = kindZh();
+        return k != null ? k : "模组";
+    }
+
+    /** 标题里是否还有整段英文单词（用于判断「中英混排」）。 */
+    static boolean hasLatinWord(String s) {
+        if (s == null) return false;
+        return java.util.Arrays.stream(s.split("[^A-Za-z]+"))
+                .anyMatch(w -> w.length() >= 2);
+    }
+
+    /**
+     * 卡片/详情标题：先用词表或逐词组合出的中文名，若结果还是中英混排
+     * （例如「低 On 火焰」这种逐词硬拼的），再后台问一次整句翻译，回来是纯中文就替换。
+     */
+    static void bindTitle(Label label, String slug, String title, String kindZh) {
+        String composed = ModNames.title(slug, title, kindZh);
+        label.setText(composed);
+        if (slug == null || title == null || title.isBlank()) return;
+        if (!ModNames.containsCjk(composed) || !hasLatinWord(composed)) return;
+        Zh.ask(title, t -> {
+            if (t == null) return;
+            String cand = t.trim();
+            if (!ModNames.containsCjk(cand) || hasLatinWord(cand)) return;
+            if (kindZh != null && !kindZh.isBlank() && !cand.contains(kindZh)
+                    && !"模组".equals(kindZh)) {
+                cand = cand + " " + kindZh;
+            }
+            label.setText(cand);
+        });
+    }
+
+    /** 分类胶囊中文（optimization → 优化，fabric 保持 Fabric）。 */
+    static String categoriesZh(ModrinthApi.Hit h) {
+        if (h.categories() == null || h.categories().isEmpty()) return "";
+        List<String> out = new ArrayList<>();
+        for (String c : h.categories()) out.add(ModNames.categoryZh(c));
+        return String.join("/", out);
+    }
+
+    /** 简介标签：先用词表中文或英文占位，后台翻好再替换（保持固定行数截断，不跳版）。 */
+    static void bindDesc(Label label, String slug, String title, String rawDesc, double fontSize, int lines) {
+        bindDesc(label, slug, title, rawDesc, null, fontSize, lines);
+    }
+
+    /**
+     * 同上，额外给一个「离线中文占位」（标题 + 类型 + 官网分类拼出来的句子）：
+     * 机翻没回来前先显示它，卡片上就不会再出现整段英文。
+     */
+    static void bindDesc(Label label, String slug, String title, String rawDesc, String placeholderZh,
+                         double fontSize, int lines) {
+        String dictDesc = slug == null ? null : ModNames.descZh(slug, title);
+        String raw = rawDesc == null ? "" : rawDesc;
+        boolean rawIsEnglish = !ModNames.containsCjk(raw);
+        String base;
+        if (dictDesc != null) base = dictDesc;
+        else if (rawIsEnglish && placeholderZh != null && !placeholderZh.isBlank()) base = placeholderZh;
+        else base = raw;
+        String[] cur = {base};
+        label.setText(base);
+        label.widthProperty().addListener((o, a, b) ->
+                label.setText(Ui.fitLines(cur[0], b.doubleValue(), fontSize, lines)));
+        if (dictDesc == null && rawIsEnglish && !raw.isBlank()) {
+            Zh.ask(raw, t -> {
+                cur[0] = t;
+                label.setText(Ui.fitLines(t, label.getWidth(), fontSize, lines));
+                // 机翻常见「前半句译了、后半句原样留着」：把尾巴那段英文再补译一次拼回去
+                String tail = latinTail(t);
+                if (tail != null) {
+                    Zh.ask(tail, t2 -> {
+                        if (t2 == null || !ModNames.containsCjk(t2)) return;
+                        String merged = t.replace(tail, t2.trim());
+                        cur[0] = merged;
+                        label.setText(Ui.fitLines(merged, label.getWidth(), fontSize, lines));
+                    });
+                }
+            });
+        } else if (dictDesc == null && !rawIsEnglish) {
+            // 官网简介本身中英混排（如「僵尸入侵 100 天 —— Same as Forge Labs …」）：
+            // 保留已有中文，只把尾巴那段英文补译成中文拼回去。
+            String tail = latinTail(raw);
+            if (tail != null) {
+                Zh.ask(tail, t2 -> {
+                    if (t2 == null || !ModNames.containsCjk(t2)) return;
+                    String merged = raw.replace(tail, t2.trim());
+                    cur[0] = merged;
+                    label.setText(Ui.fitLines(merged, label.getWidth(), fontSize, lines));
+                });
+            }
+        }
+    }
+
+    /** 末尾那段没翻掉的英文（≥3 个单词、≥12 字符），没有就返回 null。 */
+    static String latinTail(String s) {
+        if (s == null || s.isEmpty()) return null;
+        int start = s.length();
+        while (start > 0 && s.charAt(start - 1) < 128) start--;
+        String tail = s.substring(start);
+        // 去掉前面的连接符/空白，只补译正文
+        String core = tail.replaceAll("^[\\s\\-—–:：,，;；/|]+", "").strip();
+        if (core.length() < 12) return null;
+        long words = java.util.Arrays.stream(core.split("[^A-Za-z']+"))
+                .filter(w -> !w.isEmpty()).count();
+        return words >= 3 ? core : null;
+    }
+
     /** 当前选中目标版本自带的加载器参数（纯原版 → null，即不限加载器）。 */
     private String selectedLoader() {
         String id = versionBox.getSelectionModel().getSelectedItem();
@@ -845,7 +967,8 @@ public class ModrinthTab {
             }
         }
 
-        Label title = new Label(ModNames.display(hit.slug(), hit.title()));
+        Label title = new Label(ModNames.title(hit.slug(), hit.title(), kindZh()));
+        bindTitle(title, hit.slug(), hit.title(), kindZh());
         title.setStyle("-fx-font-size:19px; -fx-font-weight:bold; -fx-text-fill:" + Ui.TEXT + ";");
         Label dlLabel = new Label("下载量 " + hit.downloads());
         dlLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
@@ -862,13 +985,15 @@ public class ModrinthTab {
         head.setAlignment(Pos.CENTER_LEFT);
         head.getChildren().addAll(icon, titleBox, headSpacer, backBtn);
 
-        String detailDesc = ModNames.desc(hit.slug(), hit.title(), hit.description());
-        Label desc = new Label(detailDesc);
+        Label desc = new Label();
         desc.setWrapText(true);
         desc.setMaxHeight(72);
         desc.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:13px;");
-        desc.widthProperty().addListener((o, a, b) ->
-                desc.setText(Ui.fitLines(detailDesc, b.doubleValue(), 13, 4)));
+        bindDesc(desc, hit.slug(), hit.title(), hit.description(),
+                ModNames.summaryZh(title.getText(), hit.categories(), summaryKindZh()), 13, 4);
+
+        // 官网图片介绍（Modrinth gallery）：数据源就是项目官网配图，无配图时整块自动隐藏
+        VBox gallery = ProjectGallery.build(hit.projectId());
 
         // 目标实例：来自实例管理里已有的游戏版本与加载器
         Label sec = new Label("目标实例（游戏版本 + 加载器）");
@@ -955,16 +1080,21 @@ public class ModrinthTab {
         actionRow.setAlignment(Pos.CENTER_RIGHT);
         actionRow.getChildren().add(downloadBtn);
 
-        // 页面底部留白靠 Region 撑开，让下载按钮贴到页脚（满页布局更稳）
-        javafx.scene.layout.Region footSpacer = new javafx.scene.layout.Region();
-        VBox.setVgrow(footSpacer, Priority.ALWAYS);
+        // 页面可滚动（图库/版本多时不再把下载按钮挤出窗口），下载按钮固定在底部
+        page.getChildren().addAll(head, desc, gallery, new Separator(), sec, targetRow, adaptHint,
+                verSec, verList, verHint);
+        ScrollPane pageScroll = new ScrollPane(page);
+        pageScroll.setFitToWidth(true);
+        pageScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        pageScroll.setStyle("-fx-background-color:transparent; -fx-background:" + Ui.BG_LIGHT + ";");
+        VBox.setVgrow(pageScroll, Priority.ALWAYS);
+        VBox shell = new VBox(10, pageScroll, actionRow);
+        shell.setStyle("-fx-background-color:" + Ui.BG_LIGHT + "; -fx-background-radius:20;");
+        shell.setPadding(new Insets(8, 20, 16, 20));
 
-        page.getChildren().addAll(head, desc, new Separator(), sec, targetRow, adaptHint,
-                verSec, verList, verHint, new Separator(), footSpacer, actionRow);
-
-        javafx.scene.layout.StackPane wrap = new javafx.scene.layout.StackPane(page);
+        javafx.scene.layout.StackPane wrap = new javafx.scene.layout.StackPane(shell);
         wrap.setStyle("-fx-background-color:" + Ui.BG_LIGHT + ";");
-        app.showFullPage("下载 " + ModNames.display(hit.slug(), hit.title()), wrap);
+        app.showFullPage("下载 " + ModNames.title(hit.slug(), hit.title(), kindZh()), wrap);
 
         backBtn.setOnAction(e -> {
             app.showDownload();
