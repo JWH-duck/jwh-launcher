@@ -14,15 +14,18 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.ContentDisplay;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
+import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
+import javafx.scene.shape.Rectangle;
 import javafx.stage.FileChooser;
 
 import java.awt.Desktop;
@@ -91,49 +94,19 @@ public class InstanceManagerView {
         this.versionDir = app.config.gameDirFor(versionId);
     }
 
-    /** 构建实例管理页面（直接作为主窗口内容区）。 */
+    /** 构建实例管理页面（直接作为主窗口内容区）：顶部实例头卡 + 胶囊 Tab 条 + 圆角内容卡。 */
     public static VBox content(LauncherApp app, String versionId) {
         InstanceManagerView v = new InstanceManagerView(app, versionId);
-        VBox box = new VBox(8);
-        box.setPadding(new Insets(12));
-        String shownName = instanceName(app, versionId);
-        Label head = new Label("「" + shownName + "」实例文件"
-                + (shownName.equals(versionId) ? "" : "（目录 " + versionId + "）")
-                + "（只显示选中的这一实例，版本隔离开启时 Mod 等随版本隔离）");
-        head.setStyle("-fx-text-fill:" + Ui.TEXT + "; -fx-font-size:14px; -fx-font-weight:bold;");
-        head.setWrapText(true);
-        head.setMinWidth(0);
+        VBox box = new VBox(12);
+        box.getStyleClass().add("jwh-inst-page");
+        box.setPadding(new Insets(4, 2, 6, 2));
 
-        Button rename = new Button("重命名");
-        rename.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
-        rename.setStyle(auxButton());
-        rename.setOnAction(e -> {
-            String cur = customNameOf(app, versionId);
-            String name = Ui.promptInstanceName("重命名实例",
-                    "给这个实例起一个容易区分的名字（只改显示名，目录、存档与联机不受影响）。",
-                    cur, "例如：机械动力生存");
-            if (name == null) return;
-            InstanceMeta.rename(app.config, versionId, name);
-            // 名字要立刻反映在页面标题与主页下拉：重建本页（当前 Tab 由 TabPane 重新选中首项可接受）
-            String newTitle = instanceName(app, versionId);
-            app.showSubPage("实例管理 - " + newTitle,
-                    InstanceManagerView.content(app, versionId), () -> app.showHome());
-            app.showToast(name.isEmpty() ? "已恢复默认名称" : "实例已重命名为「" + name + "」");
-        });
-
-        Button exportPack = new Button("导出整合包");
-        // 标题很长时（如 quilt-loader-0.31.0-beta.4-1.21.1）按钮不能被压成「导出整…」
-        exportPack.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
-        exportPack.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white; -fx-font-weight:bold;");
-        exportPack.setOnAction(e -> v.exportModpack());
-        javafx.scene.layout.Region spacer = new javafx.scene.layout.Region();
-        HBox.setHgrow(spacer, Priority.ALWAYS);
-        HBox headRow = new HBox(8, head, spacer, rename, exportPack);
-        headRow.setAlignment(Pos.CENTER_LEFT);
+        box.getChildren().add(v.hero(instanceName(app, versionId)));
 
         TabPane tabs = new TabPane();
+        tabs.getStyleClass().add("inst-tabs");
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
-        tabs.setStyle("-fx-background-color:" + Ui.BG + "; -fx-control-inner-background:" + Ui.BG + ";");
+        tabs.setFocusTraversable(false);
         VBox.setVgrow(tabs, Priority.ALWAYS);
 
         tabs.getTabs().add(v.modTab());
@@ -150,14 +123,179 @@ public class InstanceManagerView {
             javafx.application.Platform.runLater(() -> Ui.pageIn(c));
         });
 
-        box.getChildren().addAll(headRow, tabs);
+        box.getChildren().add(tabs);
         return box;
     }
 
-    /** 次按钮样式（重命名等）：与主页辅助按钮同一套配色与圆角。 */
-    private static String auxButton() {
-        return "-fx-background-color:" + Ui.PANEL + "; -fx-text-fill:" + Ui.TEXT
-                + "; -fx-background-radius:6; -fx-padding:8 10;";
+    // ---------- 页面骨架：头卡 / 胶囊 / 卡片 / 列表（统一视觉语言） ----------
+
+    /** 顶部实例头卡：紫色渐变，左图标 + 名称与胶囊，右侧重命名 / 导出整合包。 */
+    private HBox hero(String shownName) {
+        ImageView cover = new ImageView(Ui.GRASS_BLOCK);
+        cover.setFitWidth(44);
+        cover.setFitHeight(44);
+        cover.setPreserveRatio(true);
+        cover.setSmooth(true);
+        cover.setClip(roundClip(44, 14));
+        javafx.scene.layout.StackPane coverBox = new javafx.scene.layout.StackPane(cover);
+        coverBox.setStyle("-fx-background-color: rgba(255,255,255,0.10); -fx-background-radius: 16; -fx-padding: 5;");
+        coverBox.setMaxSize(javafx.scene.layout.Region.USE_PREF_SIZE, javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        Label title = new Label(shownName);
+        title.getStyleClass().add("inst-title");
+        title.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+        title.setMaxWidth(500);
+
+        HBox chips = new HBox(6);
+        chips.setAlignment(Pos.CENTER_LEFT);
+        chips.getChildren().addAll(
+                chip("MC " + mcBaseOf(versionId), true),
+                chip(loaderNameOf(versionId), false),
+                chip("版本隔离", false));
+
+        Label sub = new Label("只显示这一实例；Mod / 资源包按版本隔离，改动不影响其他实例。");
+        sub.getStyleClass().add("inst-sub");
+
+        VBox head = new VBox(5, title, chips, sub);
+        head.setAlignment(Pos.CENTER_LEFT);
+
+        javafx.scene.layout.Region spacer = new javafx.scene.layout.Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        Button rename = pill("重命名", "ghost");
+        rename.setOnAction(e -> {
+            String cur = customNameOf(app, versionId);
+            String name = Ui.promptInstanceName("重命名实例",
+                    "给这个实例起一个容易区分的名字（只改显示名，目录、存档与联机不受影响）。",
+                    cur, "例如：机械动力生存");
+            if (name == null) return;
+            InstanceMeta.rename(app.config, versionId, name);
+            // 名字要立刻反映在页面标题与主页下拉：重建本页（当前 Tab 由 TabPane 重新选中首项可接受）
+            String newTitle = instanceName(app, versionId);
+            app.showSubPage("实例管理 - " + newTitle,
+                    InstanceManagerView.content(app, versionId), () -> app.showHome());
+            app.showToast(name.isEmpty() ? "已恢复默认名称" : "实例已重命名为「" + name + "」");
+        });
+
+        Button exportPack = pill("导出整合包", "primary");
+        exportPack.setOnAction(e -> exportModpack());
+
+        HBox buttons = new HBox(8, rename, exportPack);
+        buttons.setAlignment(Pos.CENTER_RIGHT);
+
+        HBox hero = new HBox(14, coverBox, head, spacer, buttons);
+        hero.setAlignment(Pos.CENTER_LEFT);
+        hero.getStyleClass().add("jwh-inst-hero");
+        return hero;
+    }
+
+    /** 小胶囊：版本 / 加载器 / 目录 / 计数。 */
+    private static Label chip(String text, boolean accent) {
+        Label l = new Label(text);
+        l.getStyleClass().add("inst-chip");
+        if (accent) l.getStyleClass().add("accent");
+        return l;
+    }
+
+    /** 胶囊按钮：primary 粉实心 / ghost 描边 / danger 红描边。 */
+    private static Button pill(String text, String kind) {
+        Button b = new Button(text);
+        b.getStyleClass().addAll("inst-pill", kind);
+        b.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        return b;
+    }
+
+    /** 圆角裁切（头像统一方角，避免直角方块破坏卡片圆角）。 */
+    private static Rectangle roundClip(double size, double arc) {
+        Rectangle r = new Rectangle(size, size);
+        r.setArcWidth(arc);
+        r.setArcHeight(arc);
+        return r;
+    }
+
+    /** 加载器显示名：从实例目录名判断（neoforge / forge / fabric / quilt / 原版）。 */
+    private static String loaderNameOf(String id) {
+        String low = id == null ? "" : id.toLowerCase(java.util.Locale.ROOT);
+        if (low.contains("neoforge")) return "NeoForge";
+        if (low.contains("forge")) return "Forge";
+        if (low.contains("fabric")) return "Fabric";
+        if (low.contains("quilt")) return "Quilt";
+        return "原版";
+    }
+
+    /** 实例对应的纯游戏版本（Modrinth 查询与本页展示都用它）。 */
+    private String mcBaseOf(String id) {
+        try {
+            for (var v : app.localVersions.scanVisible()) {
+                if (v.id().equals(id)) {
+                    String b = v.mcBase();
+                    if (b != null && !b.isBlank()) return b;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return id;
+    }
+
+    /** 统一列表外观：透明底、行 hover 淡粉、细滚动条；列表本身不画边框。 */
+    private static <T> ListView<T> styledList() {
+        ListView<T> list = new ListView<>();
+        list.getStyleClass().add("inst-list");
+        list.setPrefHeight(240);
+        list.setFocusTraversable(false);
+        Ui.bindWheelScroll(list);
+        return list;
+    }
+
+    /** 计数胶囊（放进列表 properties，由 fill* 更新文案）。 */
+    private static Label countChip() {
+        Label l = new Label("读取中…");
+        l.getStyleClass().add("inst-chip");
+        return l;
+    }
+
+    /** 更新列表右上角计数（列表未挂计数时忽略）。 */
+    private static void updateCount(ListView<?> list, String text) {
+        Object c = list.getProperties().get("countLabel");
+        if (c instanceof Label l) l.setText(text);
+    }
+
+    /** 目录路径小胶囊：等宽字、过长省略、悬浮看完整路径。 */
+    private static Label pathChip(Path dir) {
+        String full = dir.toAbsolutePath().toString();
+        Label l = new Label(full);
+        l.getStyleClass().add("inst-path");
+        l.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+        l.setMinWidth(0);
+        l.setMaxWidth(560);
+        Tooltip tip = new Tooltip(full);
+        tip.setWrapText(true);
+        Tooltip.install(l, tip);
+        return l;
+    }
+
+    /** 卡片首行：左目录胶囊 + 右计数。 */
+    private static HBox headRow(Path dir, ListView<?> list) {
+        Object c = list.getProperties().get("countLabel");
+        Label count = c instanceof Label l ? l : countChip();
+        javafx.scene.layout.Region sp = new javafx.scene.layout.Region();
+        HBox.setHgrow(sp, Priority.ALWAYS);
+        HBox h = new HBox(10, pathChip(dir), sp, count);
+        h.setAlignment(Pos.CENTER_LEFT);
+        return h;
+    }
+
+    private static HBox actions(Button... buttons) {
+        HBox h = new HBox(8, buttons);
+        h.setAlignment(Pos.CENTER_LEFT);
+        return h;
+    }
+
+    private static Label hint(String text) {
+        Label l = new Label(text);
+        l.getStyleClass().add("inst-hint");
+        l.setWrapText(true);
+        return l;
     }
 
     /** 实例显示名：自定义名 / 整合包原名优先，取不到时回退到版本 id（目录名）。 */
@@ -307,90 +445,70 @@ public class InstanceManagerView {
         return out.isBlank() ? "modpack" : out;
     }
 
-    /** 文件列表 Tab：列表 + 按钮；检测更新结果内联替换为更新列表视图。 */
+    /** 文件列表 Tab：圆角卡片 + 目录胶囊 + 计数 + 胶囊按钮；检测更新结果内联替换卡片内容。 */
     private Tab fileTab(String title, Path dir, String extCsv) {
-        VBox box = new VBox(8);
-        box.setPadding(new Insets(12));
-        Label pathLabel = new Label("文件夹：" + dir.toAbsolutePath());
-        pathLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-        pathLabel.setWrapText(true);
-
-        ListView<CheckBox> list = new ListView<>();
-        list.setPrefHeight(260);
-        Ui.bindWheelScroll(list);
-        list.setStyle("-fx-background-color:" + Ui.PANEL + "; -fx-control-inner-background:" + Ui.PANEL + ";");
+        ListView<CheckBox> list = styledList();
+        list.getProperties().put("countLabel", countChip());
         fillFiles(list, dir, extCsv);
+        return new Tab(title, fileCard(list, dir, extCsv));
+    }
 
-        Button update = new Button("检测更新");
-        update.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white;");
-        update.setOnAction(e -> checkUpdates(dir, extCsv, box, list));
+    private VBox fileCard(ListView<CheckBox> list, Path dir, String extCsv) {
+        VBox card = new VBox(10);
+        card.getStyleClass().add("inst-card");
+        fillFileCard(card, list, dir, extCsv);
+        return card;
+    }
 
-        Button delete = new Button("删除所选");
-        delete.setStyle("-fx-background-color:#c0392b; -fx-text-fill:white;");
+    /** 把卡片内容填成文件列表（更新完成 / 返回列表后复用同一套骨架，卡片样式不丢）。 */
+    private void fillFileCard(VBox card, ListView<CheckBox> list, Path dir, String extCsv) {
+        Button update = pill("检测更新", "primary");
+        update.setOnAction(e -> checkUpdates(dir, extCsv, card, list));
+        Button delete = pill("删除所选", "danger");
         delete.setOnAction(e -> deleteSelected(list, dir, extCsv));
-
-        Button open = new Button("打开相应文件夹");
-        open.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button open = pill("打开文件夹", "ghost");
         open.setOnAction(e -> openDir(dir));
-
-        HBox btns = new HBox(8, update, delete, open);
-        btns.setAlignment(Pos.CENTER_LEFT);
-        Label hint = new Label("勾选要删除的文件（可勾选多个）；「检测更新」按 Modrinth 来源比对最新适配版本，结果在本页直接展示。");
-        hint.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-
         VBox.setVgrow(list, Priority.ALWAYS);
-        box.getChildren().addAll(pathLabel, list, btns, hint);
-        return new Tab(title, box);
+        card.getChildren().setAll(headRow(dir, list), list, actions(update, delete, open),
+                hint("勾选要删除的文件（可勾选多个）；「检测更新」按 Modrinth 来源比对最新适配版本，结果在本页直接展示。"));
     }
 
     // ---------- Mod 模组 Tab（启用/禁用滑块 + 更新 + 删除） ----------
 
-    /** Mod 模组 Tab：每行「勾选框（删除用）+ 启用/禁用滑块」。
+    /** Mod 模组 Tab：每行「勾选框（删除用）+ 头像 + 名称/文件名 + 启用滑块」。
      *  禁用通过重命名 xxx.jar → xxx.jar.disabled 实现（Fabric/Forge/NeoForge/Quilt 均只加载 .jar），
-     *  任意加载器/版本通用；禁用后文件保留、列表显示「（已禁用）」灰字。 */
+     *  任意加载器/版本通用；禁用后文件保留、行内显示「已禁用」灰标。 */
     private Tab modTab() {
-        VBox box = new VBox(8);
-        box.setPadding(new Insets(12));
         Path dir = versionDir.resolve("mods");
-        Label pathLabel = new Label("文件夹：" + dir.toAbsolutePath());
-        pathLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-        pathLabel.setWrapText(true);
-
-        ListView<HBox> list = new ListView<>();
-        list.setPrefHeight(260);
-        Ui.bindWheelScroll(list);
-        list.setStyle("-fx-background-color:" + Ui.PANEL + "; -fx-control-inner-background:" + Ui.PANEL + ";");
+        ListView<HBox> list = styledList();
+        list.getProperties().put("countLabel", countChip());
         rebuildMods(list, dir);
+        VBox card = new VBox(10);
+        card.getStyleClass().add("inst-card");
+        fillModCard(card, list, dir);
+        return new Tab("Mod 模组", card);
+    }
 
-        Button update = new Button("检测更新");
-        update.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white;");
-        update.setOnAction(e -> checkUpdatesMod(dir, box, list));
-
-        Button delete = new Button("删除所选");
-        delete.setStyle("-fx-background-color:#c0392b; -fx-text-fill:white;");
+    /** 把卡片内容填成 Mod 列表（更新完成 / 返回列表后复用同一套骨架）。 */
+    private void fillModCard(VBox card, ListView<HBox> list, Path dir) {
+        Button update = pill("检测更新", "primary");
+        update.setOnAction(e -> checkUpdatesMod(dir, card, list));
+        Button delete = pill("删除所选", "danger");
         delete.setOnAction(e -> deleteSelectedMods(list, dir));
-
-        Button open = new Button("打开相应文件夹");
-        open.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button open = pill("打开文件夹", "ghost");
         open.setOnAction(e -> openDir(dir));
-
-        HBox btns = new HBox(8, update, delete, open);
-        btns.setAlignment(Pos.CENTER_LEFT);
-        Label hint = new Label("滑块可单独启用/禁用某个 Mod（禁用后启动游戏时不加载，文件保留可随时恢复）；"
-                + "勾选用于多选删除；「检测更新」按 Modrinth 来源比对最新适配版本，结果在本页直接展示。");
-        hint.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-        hint.setWrapText(true);
-
         VBox.setVgrow(list, Priority.ALWAYS);
-        box.getChildren().addAll(pathLabel, list, btns, hint);
-        return new Tab("Mod 模组", box);
+        card.getChildren().setAll(headRow(dir, list), list, actions(update, delete, open),
+                hint("滑块可单独启用/禁用某个 Mod（禁用后启动游戏时不加载，文件保留可随时恢复）；"
+                        + "勾选用于多选删除；「检测更新」按 Modrinth 来源比对最新适配版本。"));
     }
 
     /** 填充 Mod 列表：启用 jar（.jar）与禁用 jar（.jar.disabled）按基名配对排序显示。 */
     private static void fillMods(ListView<HBox> list, Path dir) {
         try {
             if (!Files.isDirectory(dir)) {
-                list.getItems().setAll(placeholderRow("（目录尚未创建：" + dir.toAbsolutePath() + "）"));
+                list.getItems().setAll(placeholderRow("（Mod 目录还没创建：把 .jar 拖进窗口，或到「下载中心 → Mod 模组」安装）"));
+                updateCount(list, "目录未创建");
                 return;
             }
             List<String> names;
@@ -408,22 +526,27 @@ public class InstanceManagerView {
             }
             keys.sort(String::compareToIgnoreCase);
             if (keys.isEmpty()) {
-                list.getItems().setAll(placeholderRow("（暂无 Mod）"));
+                list.getItems().setAll(placeholderRow("（这个实例还没装 Mod：把 .jar 拖进窗口，或到「下载中心 → Mod 模组」安装）"));
+                updateCount(list, "0 个 Mod");
                 return;
             }
             List<HBox> rows = new ArrayList<>();
+            int enabledCount = 0;
             for (String k : keys) {
                 Path active = dir.resolve(k);
                 boolean enabled = Files.isRegularFile(active);
+                if (enabled) enabledCount++;
                 rows.add(modRow(enabled ? active : dir.resolve(k + ".disabled"), enabled, list, dir));
             }
             list.getItems().setAll(rows);
+            updateCount(list, keys.size() + " 个 Mod · 启用 " + enabledCount);
         } catch (Exception e) {
             list.getItems().setAll(placeholderRow("（读取失败：" + e.getMessage() + "）"));
+            updateCount(list, "读取失败");
         }
     }
 
-    /** 单个 Mod 行：勾选框（删除用）+ 图标 + 汉化名/文件名 + 启用/禁用滑块。
+    /** 单个 Mod 行：勾选框 + 圆角头像 + 名称/文件名 + 启用滑块。
      *  汉化名与图标由后台按 Modrinth 查询回填（enrichMods），未解析前显示文件名 + 草方块占位。 */
     private static HBox modRow(Path file, boolean enabled, ListView<HBox> list, Path dir) {
         String real = file.getFileName().toString();
@@ -433,19 +556,31 @@ public class InstanceManagerView {
         cb.setUserData(real); // 删除时用的真实文件名
 
         ImageView icon = new ImageView(Ui.GRASS_BLOCK);
-        icon.setFitWidth(36);
-        icon.setFitHeight(36);
+        icon.setFitWidth(40);
+        icon.setFitHeight(40);
         icon.setPreserveRatio(true);
         icon.setSmooth(true);
+        icon.setClip(roundClip(40, 12));
 
         Label title = new Label(show);
-        title.setStyle("-fx-text-fill:" + (enabled ? Ui.TEXT : Ui.TEXT_DIM) + "; -fx-font-size:14px; -fx-font-weight:bold;");
+        title.getStyleClass().add("inst-name");
+        if (!enabled) title.getStyleClass().add("off");
         Label sub = new Label(enabled ? real : show);
-        sub.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:11px;");
-        VBox info = new VBox(2, title, sub);
+        sub.getStyleClass().add("inst-file");
+        HBox meta = new HBox(6, sub);
+        meta.setAlignment(Pos.CENTER_LEFT);
+        if (!enabled) {
+            Label badge = new Label("已禁用");
+            badge.getStyleClass().addAll("inst-badge", "off");
+            meta.getChildren().add(badge);
+        }
+        VBox info = new VBox(3, title, meta);
         info.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(info, Priority.ALWAYS);
+        info.setMinWidth(0);
+        title.setMaxWidth(Double.MAX_VALUE);
 
-        SwitchBox sw = new SwitchBox(enabled);
+        SwitchBox sw = new SwitchBox(enabled, "#d982c2", "#443650");
         sw.setOnAction(() -> {
             try {
                 toggleMod(dir, real, enabled);
@@ -455,8 +590,9 @@ public class InstanceManagerView {
                 Ui.error("切换失败", ex);
             }
         });
-        HBox row = new HBox(10, cb, icon, info, sw);
+        HBox row = new HBox(12, cb, icon, info, sw);
         row.setAlignment(Pos.CENTER_LEFT);
+        row.getStyleClass().add("inst-row");
         row.setUserData(real); // 元数据回填 / 定位用（placeholderRow 无 userData）
         return row;
     }
@@ -819,7 +955,7 @@ public class InstanceManagerView {
         if (url.startsWith("file:")) {
             // jar 内嵌图标（已缩到 96px 存本地）：同步读小图，几十微秒，不必走网络队列
             try {
-                Image local = new Image(url, 36, 36, true, true);
+                Image local = new Image(url, 40, 40, true, true);
                 if (!local.isError() && local.getWidth() > 0) {
                     icon.setImage(local);
                     row.getProperties().put("modIconLocal", Boolean.TRUE);
@@ -906,32 +1042,23 @@ public class InstanceManagerView {
 
     /** Mod 更新结果内联：勾选更新，完成后恢复带滑块的列表。 */
     private void showModUpdates(VBox box, ListView<HBox> modList, Path dir, List<UpdateItem> items) {
-        VBox updBox = new VBox(8);
-        updBox.setPadding(new Insets(4));
+        VBox updBox = new VBox(10);
 
-        Label head = new Label("检测到 " + items.size() + " 个 Mod 有更新的适配版本：");
-        head.setStyle("-fx-text-fill:" + Ui.TEXT + "; -fx-font-size:14px; -fx-font-weight:bold;");
+        Label head = new Label("检测到 " + items.size() + " 个 Mod 有新版本");
+        head.getStyleClass().add("inst-card-head");
 
-        ListView<CheckBox> list = new ListView<>();
+        ListView<CheckBox> list = styledList();
         list.setPrefHeight(260);
-        Ui.bindWheelScroll(list);
-        list.setStyle("-fx-background-color:" + Ui.PANEL + "; -fx-control-inner-background:" + Ui.PANEL + ";");
         for (UpdateItem it : items) {
-            CheckBox cb = new CheckBox(it.file().getFileName() + "   →   " + it.newVer());
-            cb.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-            cb.setSelected(true);
-            list.getItems().add(cb);
+            list.getItems().add(updateRow(it.file().getFileName().toString(), it.newVer()));
         }
         VBox.setVgrow(list, Priority.ALWAYS);
 
-        Button all = new Button("全选");
-        all.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button all = pill("全选", "ghost");
         all.setOnAction(e -> list.getItems().forEach(c -> c.setSelected(true)));
-        Button none = new Button("全不选");
-        none.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button none = pill("全不选", "ghost");
         none.setOnAction(e -> list.getItems().forEach(c -> c.setSelected(false)));
-        Button update = new Button("更新所选");
-        update.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white; -fx-font-weight:bold;");
+        Button update = pill("更新所选", "primary");
         update.setOnAction(e -> {
             List<UpdateItem> sel = new ArrayList<>();
             for (int i = 0; i < list.getItems().size(); i++) {
@@ -964,43 +1091,18 @@ public class InstanceManagerView {
                 app.showToast("已更新 " + n + " 个 Mod（" + sel.size() + " 个勾选项中下载成功的）。启动游戏即可生效。");
             }, err -> Ui.error("更新失败", err));
         });
-        Button back = new Button("返回列表");
-        back.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button back = pill("返回列表", "ghost");
         back.setOnAction(e -> restoreModView(box, modList, dir));
 
-        HBox btns = new HBox(8, all, none, update, back);
-        btns.setAlignment(Pos.CENTER_LEFT);
-
-        updBox.getChildren().addAll(head, list, btns);
+        updBox.getChildren().addAll(head, list, actions(all, none, update, back));
+        VBox.setVgrow(updBox, Priority.ALWAYS);
         box.getChildren().setAll(updBox);
     }
 
-    /** 恢复 Mod 列表视图（更新完成 / 返回列表后，保留滑块）。 */
+    /** 恢复 Mod 列表视图（更新完成 / 返回列表后，保留滑块与卡片外观）。 */
     private void restoreModView(VBox box, ListView<HBox> modList, Path dir) {
         rebuildMods(modList, dir);
-        VBox old = new VBox(8);
-        old.setPadding(new Insets(4));
-        Label pathLabel = new Label("文件夹：" + dir.toAbsolutePath());
-        pathLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-        pathLabel.setWrapText(true);
-        Button update = new Button("检测更新");
-        update.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white;");
-        update.setOnAction(e -> checkUpdatesMod(dir, box, modList));
-        Button delete = new Button("删除所选");
-        delete.setStyle("-fx-background-color:#c0392b; -fx-text-fill:white;");
-        delete.setOnAction(e -> deleteSelectedMods(modList, dir));
-        Button open = new Button("打开相应文件夹");
-        open.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-        open.setOnAction(e -> openDir(dir));
-        HBox btns = new HBox(8, update, delete, open);
-        btns.setAlignment(Pos.CENTER_LEFT);
-        Label hint = new Label("滑块可单独启用/禁用某个 Mod（禁用后启动游戏时不加载，文件保留可随时恢复）；"
-                + "勾选用于多选删除；「检测更新」按 Modrinth 来源比对最新适配版本，结果在本页直接展示。");
-        hint.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-        hint.setWrapText(true);
-        VBox.setVgrow(modList, Priority.ALWAYS);
-        old.getChildren().addAll(pathLabel, modList, btns, hint);
-        box.getChildren().setAll(old);
+        fillModCard(box, modList, dir);
     }
 
     /** 删除勾选的 Mod（真实文件名从行内勾选框 userData 取；.jar 与 .jar.disabled 均可删）。 */
@@ -1040,11 +1142,75 @@ public class InstanceManagerView {
     }
 
     private static HBox placeholderRow(String text) {
-        CheckBox cb = new CheckBox(text);
-        cb.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + ";");
+        CheckBox cb = placeholderBox(text);
         HBox row = new HBox(cb);
         row.setAlignment(Pos.CENTER_LEFT);
         return row;
+    }
+
+    /** 空态 / 异常提示行：两行弱化文案（标题 + 说明），隐藏勾选框。
+     *  勾选框文本保留原始「（…：…）」串，删除逻辑按「（」开头自动跳过。 */
+    private static CheckBox placeholderBox(String text) {
+        CheckBox cb = new CheckBox(text);
+        cb.getStyleClass().add("inst-ph");
+        cb.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+        cb.setFocusTraversable(false);
+        cb.setAlignment(Pos.CENTER_LEFT);
+        cb.setMaxWidth(Double.MAX_VALUE);
+
+        // 原始文案形如「（目录尚未创建：F:\...\mods）」，拆成标题与说明两行
+        String t = text == null ? "" : text.trim();
+        if (t.startsWith("（")) t = t.substring(1);
+        if (t.endsWith("）")) t = t.substring(0, t.length() - 1);
+        String title = t;
+        String sub = "";
+        int i = t.indexOf('：');
+        if (i > 0) {
+            title = t.substring(0, i);
+            sub = t.substring(i + 1).trim();
+        }
+
+        Label tl = new Label(title);
+        tl.getStyleClass().add("inst-ph-title");
+        VBox box = new VBox(3, tl);
+        box.setAlignment(Pos.CENTER_LEFT);
+
+        if (!sub.isBlank()) {
+            Label sl = new Label(sub);
+            sl.getStyleClass().add("inst-ph-sub");
+            sl.setMaxWidth(Double.MAX_VALUE);
+            sl.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+            Tooltip.install(sl, new Tooltip(sub));
+            box.getChildren().add(sl);
+        }
+
+        cb.setGraphic(box);
+        return cb;
+    }
+
+    /** 更新列表行：文件名 + 箭头 + 新版胶囊（勾选框文本仍保留完整对比串）。 */
+    private static CheckBox updateRow(String fileName, String newVer) {
+        CheckBox cb = new CheckBox(fileName + "   →   " + newVer);
+        cb.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+        cb.setSelected(true);
+        cb.setFocusTraversable(false);
+
+        Label nm = new Label(fileName);
+        nm.getStyleClass().add("inst-name");
+        nm.setMaxWidth(420);
+        nm.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+        Tooltip.install(nm, new Tooltip(fileName));
+
+        Label arrow = new Label("→");
+        arrow.getStyleClass().add("inst-file");
+
+        Label ver = new Label("新版 " + newVer);
+        ver.getStyleClass().addAll("inst-chip", "accent");
+
+        HBox g = new HBox(8, nm, arrow, ver);
+        g.setAlignment(Pos.CENTER_LEFT);
+        cb.setGraphic(g);
+        return cb;
     }
 
     /** 检测更新：逐文件按 SHA1 查 Modrinth，结果内联到该 Tab。 */
@@ -1098,35 +1264,26 @@ public class InstanceManagerView {
         }, err -> Ui.error("检测更新失败", err));
     }
 
-    /** 更新列表内联：把 Tab 内容替换为「勾选更新」视图，更新完/取消后恢复文件列表。 */
+    /** 更新列表内联：把卡片内容替换为「勾选更新」视图，更新完/取消后恢复文件列表。 */
     private void showUpdateInline(VBox box, ListView<CheckBox> fileList, Path dir, String extCsv,
                                   List<UpdateItem> items) {
-        VBox updBox = new VBox(8);
-        updBox.setPadding(new Insets(4));
+        VBox updBox = new VBox(10);
 
-        Label head = new Label("检测到 " + items.size() + " 个内容有更新的适配版本：");
-        head.setStyle("-fx-text-fill:" + Ui.TEXT + "; -fx-font-size:14px; -fx-font-weight:bold;");
+        Label head = new Label("检测到 " + items.size() + " 个内容有新版本");
+        head.getStyleClass().add("inst-card-head");
 
-        ListView<CheckBox> list = new ListView<>();
+        ListView<CheckBox> list = styledList();
         list.setPrefHeight(260);
-        Ui.bindWheelScroll(list);
-        list.setStyle("-fx-background-color:" + Ui.PANEL + "; -fx-control-inner-background:" + Ui.PANEL + ";");
         for (UpdateItem it : items) {
-            CheckBox cb = new CheckBox(it.file().getFileName() + "   →   " + it.newVer());
-            cb.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-            cb.setSelected(true);
-            list.getItems().add(cb);
+            list.getItems().add(updateRow(it.file().getFileName().toString(), it.newVer()));
         }
         VBox.setVgrow(list, Priority.ALWAYS);
 
-        Button all = new Button("全选");
-        all.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button all = pill("全选", "ghost");
         all.setOnAction(e -> list.getItems().forEach(c -> c.setSelected(true)));
-        Button none = new Button("全不选");
-        none.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button none = pill("全不选", "ghost");
         none.setOnAction(e -> list.getItems().forEach(c -> c.setSelected(false)));
-        Button update = new Button("更新所选");
-        update.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white; -fx-font-weight:bold;");
+        Button update = pill("更新所选", "primary");
         update.setOnAction(e -> {
             List<UpdateItem> sel = new ArrayList<>();
             for (int i = 0; i < list.getItems().size(); i++) {
@@ -1138,41 +1295,18 @@ public class InstanceManagerView {
             }
             doUpdates(dir, extCsv, box, fileList, sel);
         });
-        Button back = new Button("返回列表");
-        back.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button back = pill("返回列表", "ghost");
         back.setOnAction(e -> restoreFileView(box, fileList, dir, extCsv));
 
-        HBox btns = new HBox(8, all, none, update, back);
-        btns.setAlignment(Pos.CENTER_LEFT);
-
-        updBox.getChildren().addAll(head, list, btns);
+        updBox.getChildren().addAll(head, list, actions(all, none, update, back));
+        VBox.setVgrow(updBox, Priority.ALWAYS);
         box.getChildren().setAll(updBox);
     }
 
-    /** 恢复文件列表视图（更新完成 / 返回列表后）。 */
+    /** 恢复文件列表视图（更新完成 / 返回列表后，卡片外观不变）。 */
     private void restoreFileView(VBox box, ListView<CheckBox> fileList, Path dir, String extCsv) {
         fillFiles(fileList, dir, extCsv);
-        VBox old = new VBox(8);
-        old.setPadding(new Insets(4));
-        Label pathLabel = new Label("文件夹：" + dir.toAbsolutePath());
-        pathLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-        pathLabel.setWrapText(true);
-        Button update = new Button("检测更新");
-        update.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white;");
-        update.setOnAction(e -> checkUpdates(dir, extCsv, box, fileList));
-        Button delete = new Button("删除所选");
-        delete.setStyle("-fx-background-color:#c0392b; -fx-text-fill:white;");
-        delete.setOnAction(e -> deleteSelected(fileList, dir, extCsv));
-        Button open = new Button("打开相应文件夹");
-        open.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-        open.setOnAction(e -> openDir(dir));
-        HBox btns = new HBox(8, update, delete, open);
-        btns.setAlignment(Pos.CENTER_LEFT);
-        Label hint = new Label("勾选要删除的文件（可勾选多个）；「检测更新」按 Modrinth 来源比对最新适配版本，结果在本页直接展示。");
-        hint.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-        VBox.setVgrow(fileList, Priority.ALWAYS);
-        old.getChildren().addAll(pathLabel, fileList, btns, hint);
-        box.getChildren().setAll(old);
+        fillFileCard(box, fileList, dir, extCsv);
     }
 
     /** 下载新版文件并替换旧文件（下载失败时保留旧文件），完成后恢复列表并 toast。 */
@@ -1204,13 +1338,8 @@ public class InstanceManagerView {
 
     /** 加载器 Tab：检测该版本目录及 versions 下同系列的加载器版本；CheckBox 勾选多选删除。 */
     private Tab loaderTab() {
-        VBox box = new VBox(8);
-        box.setPadding(new Insets(12));
-
-        ListView<CheckBox> list = new ListView<>();
-        list.setPrefHeight(260);
-        Ui.bindWheelScroll(list);
-        list.setStyle("-fx-background-color:" + Ui.PANEL + "; -fx-control-inner-background:" + Ui.PANEL + ";");
+        ListView<CheckBox> list = styledList();
+        list.getProperties().put("countLabel", countChip());
 
         // 条目文本 → 真实路径（用于删除）
         Map<String, Path> itemPath = new LinkedHashMap<>();
@@ -1221,11 +1350,12 @@ public class InstanceManagerView {
                 s.filter(p -> isLoaderEntry(p.getFileName().toString()))
                         .sorted(Comparator.comparing(p -> p.getFileName().toString()))
                         .forEach(p -> {
-                            String text = "[" + loaderKind(p.getFileName().toString()) + "] "
-                                    + p.getFileName() + (Files.isDirectory(p) ? "  （目录）" : "");
-                            CheckBox cb = new CheckBox(text);
-                            cb.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-                            items.add(cb);
+                            String fname = p.getFileName().toString();
+                            String kind = loaderKind(fname);
+                            String text = "[" + kind + "] " + fname
+                                    + (Files.isDirectory(p) ? "  （目录）" : "");
+                            items.add(loaderRow(text, kind, fname,
+                                    Files.isDirectory(p) ? "目录" : "文件"));
                             itemPath.put(text, p);
                         });
             } catch (Exception ignored) {
@@ -1241,11 +1371,10 @@ public class InstanceManagerView {
                         .filter(p -> isLoaderEntry(p.getFileName().toString()))
                         .sorted(Comparator.comparing(p -> p.getFileName().toString()))
                         .forEach(p -> {
-                            String text = "[" + loaderKind(p.getFileName().toString()) + "] "
-                                    + p.getFileName() + "  （独立版本目录）";
-                            CheckBox cb = new CheckBox(text);
-                            cb.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-                            items.add(cb);
+                            String fname = p.getFileName().toString();
+                            String kind = loaderKind(fname);
+                            String text = "[" + kind + "] " + fname + "  （独立版本目录）";
+                            items.add(loaderRow(text, kind, fname, "独立版本目录"));
                             itemPath.put(text, p);
                         });
             } catch (Exception ignored) {
@@ -1253,73 +1382,82 @@ public class InstanceManagerView {
         }
 
         if (items.isEmpty()) {
-            list.getItems().add(new CheckBox("（未检测到加载器，当前为原版）"));
+            list.getItems().add(placeholderBox("（未检测到加载器，当前为原版：加载器请到「下载中心 → 游戏版本」选择版本与加载器安装）"));
+            updateCount(list, "未检测到加载器");
         } else {
             list.getItems().setAll(items);
+            updateCount(list, items.size() + " 项");
         }
 
-        Button update = new Button("检测更新");
-        update.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white;");
+        Button update = pill("检测更新", "ghost");
         update.setOnAction(e -> app.showToast(
                 "加载器的新版本请在「下载中心 → 游戏版本 → 选择版本与加载器」重新安装；旧版可在此处勾选删除。"));
 
-        Button delete = new Button("删除所选");
-        delete.setStyle("-fx-background-color:#c0392b; -fx-text-fill:white;");
+        Button delete = pill("删除所选", "danger");
         delete.setOnAction(e -> deleteLoaderSelected(list, itemPath));
 
-        Button open = new Button("打开相应文件夹");
-        open.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button open = pill("打开文件夹", "ghost");
         open.setOnAction(e -> openDir(versionDir));
 
-        HBox btns = new HBox(8, update, delete, open);
-        btns.setAlignment(Pos.CENTER_LEFT);
-        Label hint = new Label("勾选要删除的加载器（可勾选多个）；删除目录不可恢复，请谨慎。");
-        hint.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-
+        VBox card = new VBox(10);
+        card.getStyleClass().add("inst-card");
+        card.getChildren().addAll(headRow(versionDir, list), list, actions(update, delete, open),
+                hint("勾选要删除的加载器（可勾选多个）；删除目录不可恢复，请谨慎。加载器的新版本请到「下载中心」重新安装。"));
         VBox.setVgrow(list, Priority.ALWAYS);
-        box.getChildren().addAll(list, btns, hint);
-        return new Tab("加载器", box);
+        return new Tab("加载器", card);
+    }
+
+    /** 加载器行：文件名 + 位置类型标签（类型已体现在页头，不再逐行重复；勾选框保留原文本供删除定位）。 */
+    private static CheckBox loaderRow(String text, String kind, String name, String trailing) {
+        CheckBox cb = new CheckBox(text);
+        cb.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+        cb.setFocusTraversable(false);
+
+        Label nm = new Label(name);
+        nm.getStyleClass().add("inst-name");
+        nm.setMaxWidth(Double.MAX_VALUE);
+        nm.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+        Tooltip.install(nm, new Tooltip(name));
+
+        HBox g = new HBox(10, nm);
+        g.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(nm, Priority.ALWAYS);
+        if (trailing != null && !trailing.isBlank()) {
+            Label tr = new Label(trailing);
+            tr.getStyleClass().add("inst-badge");
+            g.getChildren().add(tr);
+        }
+        cb.setGraphic(g);
+        cb.setAlignment(Pos.CENTER_LEFT);
+        cb.setMaxWidth(Double.MAX_VALUE);
+        return cb;
     }
 
     // ---------- 存档 Tab（导出 / 导入） ----------
 
     /** 存档 Tab：列出 saves 目录下的世界文件夹（勾选多选导出为 zip），支持导入 zip 存档。 */
     private Tab saveTab() {
-        VBox box = new VBox(8);
-        box.setPadding(new Insets(12));
         Path dir = versionDir.resolve("saves");
-        Label pathLabel = new Label("文件夹：" + dir.toAbsolutePath());
-        pathLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-        pathLabel.setWrapText(true);
-
-        ListView<CheckBox> list = new ListView<>();
-        list.setPrefHeight(260);
-        Ui.bindWheelScroll(list);
-        list.setStyle("-fx-background-color:" + Ui.PANEL + "; -fx-control-inner-background:" + Ui.PANEL + ";");
+        ListView<CheckBox> list = styledList();
+        list.getProperties().put("countLabel", countChip());
         fillSaves(list, dir);
 
-        Button export = new Button("导出所选");
-        export.setStyle("-fx-background-color:" + Ui.ACCENT + "; -fx-text-fill:white;");
+        Button export = pill("导出所选", "primary");
         export.setOnAction(e -> exportSaves(dir, list));
 
-        Button imp = new Button("导入存档");
-        imp.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button imp = pill("导入存档", "ghost");
         imp.setOnAction(e -> importSaves(dir, list));
 
-        Button open = new Button("打开相应文件夹");
-        open.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
+        Button open = pill("打开文件夹", "ghost");
         open.setOnAction(e -> openDir(dir));
 
-        HBox btns = new HBox(8, export, imp, open);
-        btns.setAlignment(Pos.CENTER_LEFT);
-        Label hint = new Label("勾选要导出的存档（可勾选多个），导出为一个 zip 备份包，可备份到网盘/移动硬盘；"
-                + "「导入存档」选择 zip 包解压到本实例存档目录（兼容本启动器导出包与常见备份包结构）。");
-        hint.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
-        hint.setWrapText(true);
-
+        VBox card = new VBox(10);
+        card.getStyleClass().add("inst-card");
+        card.getChildren().addAll(headRow(dir, list), list, actions(export, imp, open),
+                hint("勾选要导出的存档（可勾选多个），导出为一个 zip 备份包；"
+                        + "「导入存档」选择 zip 包解压到本实例存档目录（兼容本启动器导出包与常见备份包结构）。"));
         VBox.setVgrow(list, Priority.ALWAYS);
-        box.getChildren().addAll(pathLabel, list, btns, hint);
-        return new Tab("存档", box);
+        return new Tab("存档", card);
     }
 
     /** 填充存档列表（saves 目录下的世界文件夹，名称 + 占用大小）。
@@ -1338,32 +1476,60 @@ public class InstanceManagerView {
             return rows;
         }, rows -> {
             if (rows == null) {
-                CheckBox ph = new CheckBox("（目录尚未创建：" + dir.toAbsolutePath() + "）");
-                ph.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + ";");
-                list.getItems().setAll(ph);
+                list.getItems().setAll(placeholderBox("（存档文件夹还没创建：进入游戏创建一个世界后就会出现在这里）"));
+                updateCount(list, "目录未创建");
                 return;
             }
             if (rows.isEmpty()) {
-                CheckBox ph = new CheckBox("（暂无存档，游戏内创建的世界会出现在这里）");
-                ph.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + ";");
-                list.getItems().setAll(ph);
+                list.getItems().setAll(placeholderBox("（还没有存档：进入游戏创建世界后会自动出现在这里）"));
+                updateCount(list, "0 个存档");
                 return;
             }
             List<CheckBox> cbs = new ArrayList<>();
             for (Object[] row : rows) {
-                String name = (String) row[0];
-                long size = (Long) row[1];
-                CheckBox cb = new CheckBox(name + "  ·  " + formatSize(size));
-                cb.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-                cb.setUserData(name);
-                cbs.add(cb);
+                cbs.add(saveRow((String) row[0], (Long) row[1]));
             }
             list.getItems().setAll(cbs);
+            updateCount(list, rows.size() + " 个存档");
         }, e -> {
-            CheckBox ph = new CheckBox("（读取失败：" + e.getMessage() + "）");
-            ph.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + ";");
-            list.getItems().setAll(ph);
+            list.getItems().setAll(placeholderBox("（读取失败：" + e.getMessage() + "）"));
+            updateCount(list, "读取失败");
         });
+    }
+
+    /** 存档行：世界名 + 体积胶囊（勾选框文本保留「名 · 大小」，userData 存世界名）。 */
+    private static CheckBox saveRow(String name, long size) {
+        CheckBox cb = new CheckBox(name + "  ·  " + formatSize(size));
+        cb.setUserData(name);
+        cb.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+        cb.setFocusTraversable(false);
+
+        ImageView iv = new ImageView(Ui.CRAFTING_TABLE);
+        iv.setFitWidth(40);
+        iv.setFitHeight(40);
+        iv.setPreserveRatio(true);
+        iv.setSmooth(true);
+        iv.setClip(roundClip(40, 12));
+
+        Label nm = new Label(name);
+        nm.getStyleClass().add("inst-name");
+        nm.setMaxWidth(Double.MAX_VALUE);
+        nm.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+        Tooltip.install(nm, new Tooltip(name));
+
+        Label sz = new Label(formatSize(size));
+        sz.getStyleClass().add("inst-badge");
+
+        javafx.scene.layout.Region spacer = new javafx.scene.layout.Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox.setHgrow(nm, Priority.ALWAYS);
+
+        HBox g = new HBox(12, iv, nm, spacer, sz);
+        g.setAlignment(Pos.CENTER_LEFT);
+        cb.setGraphic(g);
+        cb.setAlignment(Pos.CENTER_LEFT);
+        cb.setMaxWidth(Double.MAX_VALUE);
+        return cb;
     }
 
     /** 导出勾选的存档世界为 zip（选择保存位置；后台打包，完成后 toast）。 */
@@ -1569,9 +1735,8 @@ public class InstanceManagerView {
     private static void fillFiles(ListView<CheckBox> list, Path dir, String extCsv) {
         try {
             if (!Files.isDirectory(dir)) {
-                CheckBox ph = new CheckBox("（目录尚未创建：" + dir.toAbsolutePath() + "）");
-                ph.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + ";");
-                list.getItems().setAll(ph);
+                list.getItems().setAll(placeholderBox("（这个文件夹还没创建：把 zip / jar 拖进窗口，或到「下载中心」安装内容后自动生成）"));
+                updateCount(list, "目录未创建");
                 return;
             }
             List<String> names;
@@ -1582,37 +1747,64 @@ public class InstanceManagerView {
                         .collect(Collectors.toList());
             }
             if (names.isEmpty()) {
-                CheckBox ph = new CheckBox("（暂无文件）");
-                ph.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + ";");
-                list.getItems().setAll(ph);
+                list.getItems().setAll(placeholderBox("（这个文件夹还是空的：把 zip / jar 拖进窗口即可安装）"));
+                updateCount(list, "0 个文件");
             } else {
                 List<CheckBox> cbs = new ArrayList<>();
                 for (String n : names) {
-                    CheckBox cb = new CheckBox(n);
-                    cb.setStyle("-fx-text-fill:" + Ui.TEXT + ";");
-                    attachPackIcon(cb);
-                    cbs.add(cb);
+                    cbs.add(packRow(n, dir.resolve(n)));
                 }
                 list.getItems().setAll(cbs);
+                updateCount(list, names.size() + " 个文件");
                 enrichPackIcons(cbs, dir);
             }
         } catch (Exception e) {
-            CheckBox ph = new CheckBox("（读取失败：" + e.getMessage() + "）");
-            ph.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + ";");
-            list.getItems().setAll(ph);
+            list.getItems().setAll(placeholderBox("（读取失败：" + e.getMessage() + "）"));
+            updateCount(list, "读取失败");
         }
     }
 
-    /** 资源包 / 光影包行头像位：先用草方块占位，具体图由 {@link #enrichPackIcons} 后台回填。 */
-    private static void attachPackIcon(CheckBox cb) {
+    /** 资源包 / 光影包行：勾选框 + 包图标（先草方块占位，后台回填 pack.png / 官网图）+ 名称 + 体积。 */
+    private static CheckBox packRow(String name, Path file) {
+        CheckBox cb = new CheckBox(name);
+        cb.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+        cb.setFocusTraversable(false);
+
         ImageView iv = new ImageView(Ui.GRASS_BLOCK);
-        iv.setFitWidth(32);
-        iv.setFitHeight(32);
+        iv.setFitWidth(40);
+        iv.setFitHeight(40);
         iv.setPreserveRatio(true);
-        iv.setSmooth(false);
-        cb.setGraphic(iv);
-        cb.setGraphicTextGap(10);
+        iv.setSmooth(true);
+        iv.setClip(roundClip(40, 12));
+
+        Label nm = new Label(name);
+        nm.getStyleClass().add("inst-name");
+        nm.setMaxWidth(Double.MAX_VALUE);
+        nm.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+        Tooltip.install(nm, new Tooltip(name));
+
+        Label sz = new Label(fileSizeText(file));
+        sz.getStyleClass().add("inst-file");
+
+        VBox text = new VBox(3, nm, sz);
+        text.setAlignment(Pos.CENTER_LEFT);
+        HBox g = new HBox(12, iv, text);
+        g.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(text, Priority.ALWAYS);
+        cb.setGraphic(g);
+        cb.setAlignment(Pos.CENTER_LEFT);
+        cb.setMaxWidth(Double.MAX_VALUE);
         cb.getProperties().put("packIcon", iv);
+        return cb;
+    }
+
+    /** 文件体积（读不到时留空，不打断列表）。 */
+    private static String fileSizeText(Path f) {
+        try {
+            return formatSize(Files.size(f));
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /** 包图标解析结果：本地 zip 内图（优先） + 官网项目图标 URL（兜底）。 */

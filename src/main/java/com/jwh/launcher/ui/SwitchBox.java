@@ -16,11 +16,20 @@ public class SwitchBox extends Region {
 
     private final Label track;
     private final Label thumb;
+    private final String onColor;
+    private final String offColor;
     private boolean on;
     private Runnable onChange;
 
     public SwitchBox(boolean on) {
+        this(on, "#34c759", "#b4b4b4");
+    }
+
+    /** 自定义配色：开/关轨道颜色（实例管理页用品牌粉，避免绿色与深紫配色冲突）。 */
+    public SwitchBox(boolean on, String onColor, String offColor) {
         this.on = on;
+        this.onColor = onColor == null ? "#34c759" : onColor;
+        this.offColor = offColor == null ? "#b4b4b4" : offColor;
         setPrefSize(W, H);
         setMinSize(W, H);
         setMaxSize(W, H);
@@ -65,7 +74,7 @@ public class SwitchBox extends Region {
     }
 
     private void applyVisual(boolean animate) {
-        track.setStyle("-fx-background-color:" + (on ? "#34c759" : "#b4b4b4") + ";"
+        track.setStyle("-fx-background-color:" + (on ? onColor : offColor) + ";"
                 + "-fx-background-radius:" + (H / 2) + ";");
         double toX = on ? W - THUMB - GAP * 2 : 0;
         if (animate) {

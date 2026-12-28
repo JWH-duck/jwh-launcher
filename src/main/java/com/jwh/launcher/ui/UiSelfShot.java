@@ -610,10 +610,11 @@ public final class UiSelfShot {
 
     /** 实例管理自检：打开 Mod / 资源包 / 光影包三个标签各截一张，核对头像与汉化是否生效。 */
     private static void runInstProbe(Object app, Stage stage, File out) {
+        String instId = System.getProperty("jwh.uishot.inst", "uitest").trim();
         after(2200, () -> {
             try {
                 VBox content = InstanceManagerView.content(
-                        (com.jwh.launcher.LauncherApp) app, "uitest");
+                        (com.jwh.launcher.LauncherApp) app, instId);
                 Method m = app.getClass().getMethod("showSubPage", String.class, Node.class, Runnable.class);
                 m.invoke(app, "实例管理 - 自检", content, (Runnable) () -> { });
             } catch (Throwable t) {
@@ -633,8 +634,16 @@ public final class UiSelfShot {
                     tp.getSelectionModel().select(2);
                     after(3000, () -> {
                         snap(stage, new File(out, "03-shaderpacks.png"));
-                        System.out.println("[uishot] done -> " + out.getAbsolutePath());
-                        after(400, Platform::exit);
+                        tp.getSelectionModel().select(3);
+                        after(3000, () -> {
+                            snap(stage, new File(out, "04-saves.png"));
+                            tp.getSelectionModel().select(4);
+                            after(3000, () -> {
+                                snap(stage, new File(out, "05-loaders.png"));
+                                System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                                after(400, Platform::exit);
+                            });
+                        });
                     });
                 });
             });

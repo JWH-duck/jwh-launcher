@@ -669,3 +669,211 @@
     -fx-shape: " ";
     -fx-padding: 0;
 }
+/* ===== 实例管理页：与下载中心/设置页同一套深紫底 + 品牌粉 ===== */
+.jwh-inst-page {
+    -fx-background-color: #261c30;
+    -fx-background-radius: 20;
+    -fx-background-insets: 0;
+}
+
+/* 顶部实例头卡：紫色渐变，左侧图标 + 名称/胶囊，右侧操作 */
+.jwh-inst-hero {
+    -fx-background-color: linear-gradient(to right, rgba(122, 63, 134, 0.62) 0%, rgba(70, 47, 84, 0.55) 48%, rgba(40, 30, 50, 0.55) 100%);
+    -fx-background-radius: 16;
+    -fx-border-color: rgba(217, 130, 194, 0.18);
+    -fx-border-radius: 16;
+    -fx-padding: 14 18;
+}
+.jwh-inst-hero .inst-title {
+    -fx-text-fill: #f6f0f9;
+    -fx-font-size: 20px;
+    -fx-font-weight: bold;
+}
+.jwh-inst-hero .inst-sub {
+    -fx-text-fill: #c0b1cc;
+    -fx-font-size: 11.5px;
+}
+
+/* 小胶囊（版本 / 加载器 / 目录 / 计数） */
+.inst-chip {
+    -fx-background-color: rgba(255, 255, 255, 0.08);
+    -fx-background-radius: 999;
+    -fx-padding: 3 10;
+    -fx-text-fill: #cdc0d7;
+    -fx-font-size: 11.5px;
+}
+.inst-chip.accent {
+    -fx-background-color: rgba(217, 130, 194, 0.18);
+    -fx-text-fill: #eda9d9;
+}
+
+/* 胶囊按钮：primary（粉实心）/ ghost（描边）/ danger（红描边） */
+.inst-pill {
+    -fx-background-radius: 999;
+    -fx-border-radius: 999;
+    -fx-padding: 8 16;
+    -fx-font-size: 13px;
+    -fx-cursor: hand;
+}
+.inst-pill.primary {
+    -fx-background-color: #d982c2;
+    -fx-text-fill: #2a1830;
+    -fx-font-weight: bold;
+}
+.inst-pill.primary:hover { -fx-background-color: #e694d2; }
+.inst-pill.primary:pressed { -fx-background-color: #c96fb2; }
+.inst-pill.ghost {
+    -fx-background-color: rgba(255, 255, 255, 0.06);
+    -fx-text-fill: #e8e1ee;
+    -fx-border-color: rgba(255, 255, 255, 0.14);
+}
+.inst-pill.ghost:hover { -fx-background-color: rgba(255, 255, 255, 0.12); }
+.inst-pill.danger {
+    -fx-background-color: rgba(224, 86, 86, 0.10);
+    -fx-text-fill: #ffa0a0;
+    -fx-border-color: rgba(224, 86, 86, 0.42);
+}
+.inst-pill.danger:hover { -fx-background-color: rgba(224, 86, 86, 0.20); }
+
+/* 内容卡：每个 Tab 一块圆角深底 */
+.inst-card {
+    -fx-background-color: rgba(32, 25, 42, 0.55);
+    -fx-background-radius: 16;
+    -fx-border-color: rgba(255, 255, 255, 0.06);
+    -fx-border-radius: 16;
+    -fx-padding: 14 16 12 16;
+}
+.inst-card .inst-card-head {
+    -fx-text-fill: #f1eaf6;
+    -fx-font-size: 13.5px;
+    -fx-font-weight: bold;
+}
+/* 目录路径：深色小胶囊 + 等宽字体，过长省略 */
+.inst-path {
+    -fx-background-color: rgba(255, 255, 255, 0.05);
+    -fx-background-radius: 8;
+    -fx-padding: 5 10;
+    -fx-text-fill: #b7abc2;
+    -fx-font-family: "Consolas";
+    -fx-font-size: 11.5px;
+}
+.inst-hint {
+    -fx-text-fill: #9a8da5;
+    -fx-font-size: 11.5px;
+}
+
+/* 列表：透明底，行 hover 淡粉，勾选框改品牌粉 */
+.inst-list {
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-padding: 0;
+}
+.inst-list > .viewport { -fx-background-color: transparent; }
+.inst-list .list-cell {
+    -fx-background-color: transparent;
+    -fx-padding: 2 4;
+}
+.inst-list .list-cell:filled:hover {
+    -fx-background-color: rgba(217, 130, 194, 0.06);
+    -fx-background-radius: 10;
+}
+.inst-list .list-cell:filled:selected {
+    -fx-background-color: rgba(217, 130, 194, 0.10);
+    -fx-background-radius: 10;
+}
+.inst-list .check-box {
+    -fx-cursor: hand;
+    -fx-padding: 7 2;
+}
+.inst-list .check-box .box {
+    -fx-background-color: rgba(255, 255, 255, 0.08);
+    -fx-border-color: rgba(217, 130, 194, 0.42);
+    -fx-border-radius: 5;
+    -fx-background-radius: 5;
+    -fx-padding: 2.5;
+}
+.inst-list .check-box:hover .box { -fx-border-color: #d982c2; }
+.inst-list .check-box:selected .box {
+    -fx-background-color: #d982c2;
+    -fx-border-color: #d982c2;
+}
+.inst-list .check-box:selected .mark { -fx-background-color: #2a1830; }
+
+/* 行内文字层级 */
+.inst-row { -fx-padding: 8 10; -fx-background-radius: 10; }
+.inst-row:hover { -fx-background-color: rgba(217, 130, 194, 0.05); }
+.inst-name {
+    -fx-text-fill: #f2edf6;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+}
+.inst-name.off { -fx-text-fill: #9d92a7; }
+.inst-file {
+    -fx-text-fill: #948aa0;
+    -fx-font-size: 11px;
+}
+.inst-badge {
+    -fx-background-color: rgba(255, 255, 255, 0.08);
+    -fx-background-radius: 999;
+    -fx-padding: 1 8;
+    -fx-text-fill: #bcafc7;
+    -fx-font-size: 10.5px;
+}
+.inst-badge.off {
+    -fx-background-color: rgba(154, 143, 164, 0.20);
+    -fx-text-fill: #aa9db4;
+}
+/* 占位行（暂无文件 / 目录未创建）：两行弱化文案，隐藏勾选框 */
+.inst-list .inst-ph {
+    -fx-text-fill: #8e8298;
+    -fx-font-size: 12.5px;
+    -fx-padding: 64 10 14 10;
+}
+.inst-ph .inst-ph-title {
+    -fx-text-fill: #c9bcd3;
+    -fx-font-size: 13.5px;
+    -fx-font-weight: bold;
+}
+.inst-ph .inst-ph-sub {
+    -fx-text-fill: #8b7f96;
+    -fx-font-size: 11.5px;
+}
+.inst-list .inst-ph .box { -fx-opacity: 0; -fx-padding: 0; }
+
+/* Tab 胶囊条：选中项粉底 + 白字 */
+.inst-tabs { -fx-background-color: transparent; -fx-background-insets: 0; -fx-padding: 0; -fx-tab-min-height: 34; }
+.inst-tabs > .tab-header-area {
+    -fx-padding: 0 0 8 0;
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+}
+.inst-tabs > .tab-header-area > .tab-header-background {
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-background-radius: 0;
+    -fx-border-color: transparent;
+}
+.inst-tabs > .tab-header-area > .headers-region > .tab {
+    -fx-background-color: transparent;
+    -fx-background-radius: 999;
+    -fx-padding: 8 16;
+}
+.inst-tabs > .tab-header-area > .headers-region > .tab .tab-label {
+    -fx-text-fill: #b3a6bd;
+    -fx-font-size: 14.5px;
+}
+.inst-tabs > .tab-header-area > .headers-region > .tab:hover .tab-label { -fx-text-fill: #e8e1ee; }
+.inst-tabs > .tab-header-area > .headers-region > .tab:selected {
+    -fx-background-color: rgba(217, 130, 194, 0.14);
+}
+.inst-tabs > .tab-header-area > .headers-region > .tab:selected .tab-label {
+    -fx-text-fill: #ffffff;
+    -fx-font-weight: bold;
+}
+.inst-tabs > .tab-header-area > .headers-region > .tab:selected .focus-indicator {
+    -fx-border-color: transparent;
+}
+.inst-tabs > .tab-header-area > .headers-region > .tab .focus-indicator {
+    -fx-border-color: transparent;
+}
+.inst-tabs > .tab-content-area { -fx-background-color: transparent; }
