@@ -3038,46 +3038,47 @@ public class LauncherApp extends Application {
         return b;
     }
 
-    /** 导航展开/收起动画进行中：内容区避让改为动画结束一次性生效（见 setNavExpanded）。 */
+    /** 导航展开/收起期间是否正在改布局：瞬切后恒为 false，仅保留给 applyContentInset 判断。 */
     private boolean navAnimating;
     /** 当前导航宽度动画：鼠标快速进出时先停旧的，避免两条时间线抢写 navWidth 造成抖动。 */
     private Timeline navTl;
 
-    /** 导航栏收起 / 悬停展开动画，同步显隐文字标签。 */
+    /**
+     * 导航栏收起 / 悬停展开：一步到位，不播 160ms 动画。
+     *
+     * <p>历史上试过两条路，都有硬伤：</p>
+     * <ul>
+     *   <li>逐帧改内容区左避让：内容区每帧都铺满窗口、没有空缝，但整页（尤其下载页的卡片网格）
+     *       每帧重排一次，玩家体感就是「悬停一下导航栏，下载页卡一下」。</li>
+     *   <li>一次性排版 + translateX 补偿：只重排一次，但整页被拖出窗口右缘，动画期间右边露出
+     *       126px 空缝，且页面内层与框架色不同，任何单色底衬都补不齐，表现为右缘反复开合。</li>
+     * </ul>
+     * <p>窗口宽度和导航宽度都是定值，展开后内容区必须让出 126px 且右缘贴住窗口，
+     * 所以「平滑滑动」和「无空缝」在固定宽度下无法同时成立。这里选择一步到位：
+     * 导航宽度、内容左避让、标签显隐同一帧落位，全程不出现任何中间帧，
+     * 既不会露出空缝，也只有一次重排。</p>
+     */
     private void setNavExpanded(boolean open) {
         double target = open ? 190 : 64;
-        if ("frame".equals(System.getProperty("jwh.perf.navInset", ""))) {
-            // 旧的逐帧排版路径，保留仅用于性能对比自检（-Djwh.perf.navInset=frame）
-            Timeline tlOld = new Timeline(new KeyFrame(Duration.millis(160),
-                    new KeyValue(navWidth, target)));
-            tlOld.play();
-            for (Label l : navItemLabels) {
-                l.setVisible(open);
-                l.setManaged(open);
-            }
-            return;
+        if (Math.abs(navWidth.get() - target) < 0.5 && open == navLabelsVisible) return;
+        if (navTl != null) {
+            navTl.stop();
+            navTl = null;
         }
-        // 先停旧时间线，避免鼠标快速进出时两条时间线抢写 navWidth 造成抖动。
-        if (navTl != null) navTl.stop();
-        // 内容区逐帧跟随导航宽度改左避让（不再用“一次性排版 + translateX 补偿”）。
-        // 补偿方案在动画期间会把整页拖出窗口右缘，右边露出 126px 空缝，
-        // 页面内层颜色与任何单色底衬都对不上，玩家看到的就是右缘反复开合的抽搐。
-        // 逐帧改 padding 时内容区始终铺满窗口，全程不存在空缝；实测帧间隔仍在 16ms 一档。
         navAnimating = false;
+        navLabelsVisible = open;
         if (content != null) content.setTranslateX(0);
-        Timeline tl = new Timeline(new KeyFrame(Duration.millis(160),
-                new KeyValue(navWidth, target)));
-        tl.setOnFinished(e -> {
-            if (content != null) content.setTranslateX(0);
-            applyContentInset();
-        });
-        navTl = tl;
-        tl.play();
+        // navWidth 的监听器会同步把内容区左避让设成同一个值，整页只重排这一次
+        navWidth.set(target);
+        applyContentInset();
         for (Label l : navItemLabels) {
             l.setVisible(open);
             l.setManaged(open);
         }
     }
+
+    /** 导航文字标签当前是否展开（悬停态），用于过滤重复的展开/收起调用。 */
+    private boolean navLabelsVisible;
 
     /** 导航「更多」：独立整页，不再弹菜单。 */
     public void showMore() {
