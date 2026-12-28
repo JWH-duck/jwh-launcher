@@ -2655,10 +2655,25 @@ public class LauncherApp extends Application {
      */
     private static javafx.scene.image.Image pixelHead(javafx.scene.image.Image img,
                                                      int ox, int oy, int step, int out) {
+        return pixelHead(img, ox, oy, -1, -1, step, out, false);
+    }
+
+    /**
+     * 逐像素铺 8×8 逻辑脸。
+     *
+     * <p>{@code hx/hy >= 0} 且 {@code hat=true} 时，把「头部外层」（标准皮肤布局 40,8 起的 8×8）
+     * 按 alpha 叠到底层脸上——很多皮肤整张脸（头发/兜帽/面罩/护目镜）都画在外层，
+     * 只取底层会得到一张完全不同的脸，玩家看起来就是「换肤后头像模型不对」。</p>
+     */
+    private static javafx.scene.image.Image pixelHead(javafx.scene.image.Image img,
+                                                     int ox, int oy, int hx, int hy,
+                                                     int step, int out, boolean hat) {
         if (img == null || img.isError()) return null;
         javafx.scene.image.PixelReader pr = img.getPixelReader();
         if (pr == null) return null;
         if (img.getWidth() < ox + 8 * step || img.getHeight() < oy + 8 * step) return null;
+        boolean useHat = hat && hx >= 0 && hy >= 0
+                && img.getWidth() >= hx + 8 * step && img.getHeight() >= hy + 8 * step;
         int cell = out / 8;
         if (cell < 1) return null;
         javafx.scene.image.WritableImage wi = new javafx.scene.image.WritableImage(out, out);
@@ -2666,6 +2681,10 @@ public class LauncherApp extends Application {
         for (int y = 0; y < 8; y++) {
             for (int x = 0; x < 8; x++) {
                 javafx.scene.paint.Color c = pr.getColor(ox + x * step, oy + y * step);
+                if (useHat) {
+                    javafx.scene.paint.Color ov = pr.getColor(hx + x * step, hy + y * step);
+                    if (ov.getOpacity() > 0.004) c = over(ov, c);
+                }
                 for (int dy = 0; dy < cell; dy++) {
                     for (int dx = 0; dx < cell; dx++) {
                         pw.setColor(x * cell + dx, y * cell + dy, c);
@@ -2674,6 +2693,19 @@ public class LauncherApp extends Application {
             }
         }
         return wi;
+    }
+
+    /** 标准 alpha 合成：src 叠在 dst 之上。 */
+    private static javafx.scene.paint.Color over(javafx.scene.paint.Color src,
+                                                 javafx.scene.paint.Color dst) {
+        double sa = src.getOpacity();
+        double da = dst.getOpacity();
+        double oa = sa + da * (1 - sa);
+        if (oa <= 0.0001) return javafx.scene.paint.Color.TRANSPARENT;
+        double r = (src.getRed() * sa + dst.getRed() * da * (1 - sa)) / oa;
+        double g = (src.getGreen() * sa + dst.getGreen() * da * (1 - sa)) / oa;
+        double b = (src.getBlue() * sa + dst.getBlue() * da * (1 - sa)) / oa;
+        return new javafx.scene.paint.Color(r, g, b, oa);
     }
 
     /** 把整张皮肤（64×64 / 32×64）的脸部铺到顶栏：像素级放大成 48×48 图，1:1 显示。 */
@@ -2689,11 +2721,19 @@ public class LauncherApp extends Application {
      * 这里按宽度 /64 算出步长再裁，高清皮肤也能正确定位。</p>
      */
     private static javafx.scene.image.Image headFromSkin(javafx.scene.image.Image skin, int out) {
+        return headFromSkin(skin, out, true);
+    }
+
+    /**
+     * 从皮肤图裁脸；{@code hat=false} 只看底层（诊断对照用）。
+     * 高清皮肤按 64 网格等比换算，外层头部（40,8）跟着同一倍率走。
+     */
+    private static javafx.scene.image.Image headFromSkin(javafx.scene.image.Image skin, int out, boolean hat) {
         if (skin == null || skin.isError()) return null;
         int w = (int) Math.round(skin.getWidth());
         int step = 1;
         if (w >= 128 && w % 64 == 0) step = w / 64;
-        return pixelHead(skin, 8 * step, 8 * step, step, out);
+        return pixelHead(skin, 8 * step, 8 * step, 40 * step, 8 * step, step, out, hat);
     }
 
     /**
@@ -2701,12 +2741,17 @@ public class LauncherApp extends Application {
      * 必须在 FX 线程调用；图片无效时返回 null，由调用方回落到默认头。
      */
     public static javafx.scene.image.Image headImage(byte[] png, int size) {
+        return headImage(png, size, true);
+    }
+
+    /** 同上；{@code hat=false} 只看底层脸（诊断对照用）。 */
+    public static javafx.scene.image.Image headImage(byte[] png, int size, boolean hat) {
         if (png == null || png.length < 8) return null;
         try {
             javafx.scene.image.Image skin = new javafx.scene.image.Image(
                     new java.io.ByteArrayInputStream(png));
             if (skin.isError()) return null;
-            return headFromSkin(skin, size);
+            return headFromSkin(skin, size, hat);
         } catch (Exception e) {
             return null;
         }
@@ -2748,9 +2793,27 @@ public class LauncherApp extends Application {
         target.setSmooth(false);
     }
 
+    /**
+     * 从磁盘皮肤文件按字节解码。
+     *
+     * <p>换肤是覆盖写同一个 {@code skins/<uuid>.png}，若按 {@code file:} URL 构造 Image，
+     * 某些环境下会命中按 URL 的图片缓存，换完头像还是旧的那张；按字节解码保证每次都是当前文件。</p>
+     */
+    private static javafx.scene.image.Image readSkinImage(Path p) {
+        try {
+            if (p == null || !Files.isRegularFile(p)) return null;
+            byte[] bytes = Files.readAllBytes(p);
+            if (bytes.length < 8) return null;
+            javafx.scene.image.Image img = new javafx.scene.image.Image(
+                    new java.io.ByteArrayInputStream(bytes));
+            return img.isError() ? null : img;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** 加载顶栏玩家头像：离线优先本地皮肤头部；正版走官方 sessionserver 拿当前皮肤裁剪脸部。 */
-    private void loadAvatar(LauncherConfig.Account acc) {
-        renderAvatar(acc, avatarView, 48, brandAvatar());
+    private void loadAvatar(LauncherConfig.Account acc) {        renderAvatar(acc, avatarView, 48, brandAvatar());
     }
 
     /**
@@ -2777,8 +2840,8 @@ public class LauncherApp extends Application {
                             .resolve("皮肤站-" + acc.displayName + ".png")}) {
                 try {
                     if (Files.isRegularFile(cand)) {
-                        javafx.scene.image.Image img = new javafx.scene.image.Image(cand.toUri().toString(), false);
-                        if (!img.isError()) {
+                        javafx.scene.image.Image img = readSkinImage(cand);
+                        if (img != null) {
                             applyHead(img, target, size);
                             return;
                         }
@@ -2797,8 +2860,8 @@ public class LauncherApp extends Application {
             try {
                 Path local = Path.of(config.minecraftDir).resolve("skins").resolve(uuidNoDash + ".png");
                 if (Files.isRegularFile(local)) {
-                    javafx.scene.image.Image img = new javafx.scene.image.Image(local.toUri().toString(), false);
-                    if (!img.isError()) {
+                    javafx.scene.image.Image img = readSkinImage(local);
+                    if (img != null) {
                         applyHead(img, target, size);
                         return;
                     }

@@ -167,6 +167,10 @@ public final class UiSelfShot {
             runExitDialogProbe(app, stage, out);
             return;
         }
+        if ("heads".equalsIgnoreCase(scene)) {
+            runHeadsProbe(stage, out);
+            return;
+        }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
         after(1200, () -> {
             try {
@@ -631,6 +635,55 @@ public final class UiSelfShot {
                     });
                 });
             });
+        });
+    }
+
+    /**
+     * 头像裁脸自检：把本地皮肤库每张皮肤按「只取底层」与「底层+外层帽子合成」各裁一张脸并排输出，
+     * 用来核对换肤后头像是否与游戏内一致（外层不透明的皮肤，两种结果差异会非常明显）。
+     * 目录可用 -Djwh.heads.dir 指定，默认 F:/jj/skins。
+     */
+    private static void runHeadsProbe(Stage stage, File out) {
+        javafx.application.Platform.runLater(() -> {
+            try {
+                File dir = new File(System.getProperty("jwh.heads.dir", "F:/jj/skins"));
+                List<File> files = new ArrayList<>();
+                File[] top = dir.listFiles((d, n) -> n.toLowerCase(Locale.ROOT).endsWith(".png"));
+                if (top != null) files.addAll(java.util.Arrays.asList(top));
+                File[] lib = new File(dir, "library").listFiles((d, n) -> n.toLowerCase(Locale.ROOT).endsWith(".png"));
+                if (lib != null) files.addAll(java.util.Arrays.asList(lib));
+                javafx.scene.layout.GridPane grid = new javafx.scene.layout.GridPane();
+                grid.setHgap(18);
+                grid.setVgap(6);
+                grid.setStyle("-fx-background-color:#1b1026; -fx-padding:14;");
+                int row = 0;
+                for (File f : files) {
+                    byte[] png = Files.readAllBytes(f.toPath());
+                    javafx.scene.image.Image base = com.jwh.launcher.LauncherApp.headImage(png, 64, false);
+                    javafx.scene.image.Image hat = com.jwh.launcher.LauncherApp.headImage(png, 64, true);
+                    javafx.scene.control.Label name = new javafx.scene.control.Label(f.getName());
+                    name.setStyle("-fx-text-fill:#e8d5f5; -fx-font-size:12;");
+                    grid.add(name, 0, row);
+                    grid.add(new javafx.scene.image.ImageView(base), 1, row);
+                    grid.add(new javafx.scene.image.ImageView(hat), 2, row);
+                    System.out.println("[uishot] heads " + f.getName()
+                            + " base=" + (base != null) + " hat=" + (hat != null));
+                    row++;
+                }
+                Scene s2 = new Scene(grid);
+                Stage st = new Stage();
+                st.setScene(s2);
+                st.show();
+                after(800, () -> {
+                    snapNode(grid, new File(out, "01-heads-base-vs-hat.png"));
+                    st.close();
+                    System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                    after(300, javafx.application.Platform::exit);
+                });
+            } catch (Throwable t) {
+                System.err.println("[uishot] heads 探针失败: " + t);
+                javafx.application.Platform.exit();
+            }
         });
     }
 
