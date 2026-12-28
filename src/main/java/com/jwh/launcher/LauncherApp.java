@@ -576,6 +576,16 @@ public class LauncherApp extends Application {
 
     /** 标题栏高度（px）：导航与动画背景均从此高度之下开始。 */
     private static final double TITLE_BAR_HEIGHT = 40.0;
+    /**
+     * 内容区底衬：底色与内容区完全一致，垫在内容区下面。
+     *
+     * <p>导航展开时整页会右推 126px（padding 一次性到位 + translateX 反向补偿），
+     * 如果内容区底下什么都不铺，页面右推后窗口右缘会露出一条随动画变宽/变窄的空缝——
+     * 玩家看到的就是「窗口右侧跟着导航抽搐」。有了这层同色底衬，那条缝永远是同一块底色。</p>
+     */
+    private final javafx.scene.layout.Region contentBackdrop = new javafx.scene.layout.Region();
+    /** 内容区 + 底衬的外壳，避免动内容区自身尺寸影响固定 1000×650 的版面。 */
+    private final StackPane contentHolder = new StackPane();
     private final StackPane content = new StackPane();
     {
         // 固定左侧避让收起态导航（64px）；导航悬浮展开时浮盖内容左缘，内容不随之右移
@@ -1307,7 +1317,14 @@ public class LauncherApp extends Application {
         content.setPrefSize(1000, 650);
         content.setMaxSize(1000, 650);
         content.getChildren().add(homeView.root());
-        root.setCenter(content);
+        // 底衬垫在内容区下面、跟着同一个外壳一起定尺寸；点击穿透，不挡任何交互
+        contentBackdrop.setMouseTransparent(true);
+        contentBackdrop.setMinSize(0, 0);
+        contentHolder.getChildren().setAll(contentBackdrop, content);
+        contentHolder.setMinSize(0, 0);
+        contentHolder.setPrefSize(1000, 650);
+        contentHolder.setMaxSize(1000, 650);
+        root.setCenter(contentHolder);
         seedNav("home");
 
         // 状态文字：右下角浮动叠加，不占底部独立状态行（底部由内容背景铺满，对标设计稿）
@@ -2478,6 +2495,32 @@ public class LauncherApp extends Application {
         topBarInMore = more;
     }
 
+    /**
+     * 内容区底衬配色：抓当前页面根节点的内联底色。
+     *
+     * <p>各页底色由页面自己写在 style 上（下载页 #261c30、其余深灰），首页/更多是透明的。
+     * 这里只取「纯色」，渐变/图片一律回退内容区底色，避免底衬把渐变画错。</p>
+     */
+    private void syncContentBackdrop() {
+        String color = "#26282d";
+        try {
+            if (!content.getChildren().isEmpty()) {
+                javafx.scene.Node page = content.getChildren().get(0);
+                String st = page.getStyle();
+                if (st != null && !st.isBlank()) {
+                    java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("-fx-background-color:\\s*([^;]+);").matcher(st);
+                    if (m.find()) {
+                        String c = m.group(1).trim();
+                        if (!c.contains("url(") && !c.contains("gradient")) color = c;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        contentBackdrop.setStyle("-fx-background-color:" + color + "; -fx-background-insets: 0 0 0 64;");
+    }
+
     private boolean topBarInMore;
     private String savedCenterTitle;
 
@@ -2489,7 +2532,11 @@ public class LauncherApp extends Application {
     private void applyContentBackground() {
         if (content == null) return;
         String bg = (isDefaultMode() && !isOnHome() && !isOnMore() && !isOnAuthLogin()) ? "#26282d" : "transparent";
-        content.setStyle("-fx-background-color:" + bg + "; -fx-background-insets: 0 0 0 64;");
+        String style = "-fx-background-color:" + bg + "; -fx-background-insets: 0 0 0 64;";
+        content.setStyle(style);
+        // 底衬取当前页面自己的底色（每页底色不一样：下载页 #261c30、通用深灰 #26282d…），
+        // 这样导航展开把整页右推时，右缘露出的那块与页面同色，不会再闪一条缝
+        syncContentBackdrop();
         applyContentInset();
         if (!navInsetHooked) {
             navInsetHooked = true;
@@ -3010,25 +3057,17 @@ public class LauncherApp extends Application {
             }
             return;
         }
-        final double fromLeft = Math.max(64.0, navWidth.get());
-        final double targetLeft = Math.max(64.0, target);
-        // 先停旧时间线：stop() 可能同步回调上一轮的 onFinished（会重置 translateX 与 navAnimating），
-        // 因此停完再置 navAnimating=true，避免新动画期间又退回逐帧排版。
+        // 先停旧时间线，避免鼠标快速进出时两条时间线抢写 navWidth 造成抖动。
         if (navTl != null) navTl.stop();
-        navAnimating = true;
+        // 内容区逐帧跟随导航宽度改左避让（不再用“一次性排版 + translateX 补偿”）。
+        // 补偿方案在动画期间会把整页拖出窗口右缘，右边露出 126px 空缝，
+        // 页面内层颜色与任何单色底衬都对不上，玩家看到的就是右缘反复开合的抽搐。
+        // 逐帧改 padding 时内容区始终铺满窗口，全程不存在空缝；实测帧间隔仍在 16ms 一档。
+        navAnimating = false;
+        if (content != null) content.setTranslateX(0);
         Timeline tl = new Timeline(new KeyFrame(Duration.millis(160),
                 new KeyValue(navWidth, target)));
-        if (content != null) {
-            // 一次性把内容区排版到目标宽度，再用 translateX 反向补偿回当前位置：
-            // 视觉上内容仍随导航同步右推，但 160ms 内只重排这一次，
-            // 不再每帧改 padding 让整页（下载页的卡片网格、列表）反复重排重绘。
-            applyContentInsetTo(targetLeft);
-            content.setTranslateX(fromLeft - targetLeft);
-            tl.getKeyFrames().add(new KeyFrame(Duration.millis(160),
-                    new KeyValue(content.translateXProperty(), 0.0)));
-        }
         tl.setOnFinished(e -> {
-            navAnimating = false;
             if (content != null) content.setTranslateX(0);
             applyContentInset();
         });
