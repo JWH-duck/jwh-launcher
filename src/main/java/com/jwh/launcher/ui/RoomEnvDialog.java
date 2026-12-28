@@ -219,7 +219,11 @@ public final class RoomEnvDialog {
     }
 
     /**
-     * 弹「下载目标」确认框；房客点「开始下载」才动手。
+     * 房客需要同款环境时直接开始装（不再弹确认框）。
+     *
+     * <p>以前这里先弹一张「下载目标」确认单，玩家点「开始下载」才动手；进房间、点「进入游戏」
+     * 又会各弹一次，网络抖一下还要再点几遍才成功。现在规则统一成：只要判定环境不一致就直接开始装，
+     * 全程只有一个进度窗，装完自己切过去，不额外弹任何窗。</p>
      *
      * @param hostBase 房主本地共享地址，可为空（现在的清单走房间后台，一般用不到）
      */
@@ -230,13 +234,7 @@ public final class RoomEnvDialog {
             alignSelection(app, home, host);
             return;
         }
-
-        JwhDialog<String> d = new JwhDialog<>("进入房间前，先下载房主的环境", buildBody(host), List.of(
-                new JwhDialog.ButtonDef<>("取消", "cancel", true),
-                new JwhDialog.ButtonDef<>("开始下载", "go", false)));
-        if ("go".equals(d.showAndWait())) {
-            install(app, home, host, hostBase);
-        }
+        install(app, home, host, hostBase);
     }
 
     /** 「下载目标」确认单的正文（与弹窗解耦，便于单独预览样式）。 */
@@ -352,23 +350,23 @@ public final class RoomEnvDialog {
                     home.selectVersion(r.versionId());
                     // 房间页正在显示的话回到它，环境提示要按新实例重算（现在变成已对齐）
                     if (app.hasRoomSession()) app.showMultiplayerRoom();
-                    String text = "已装好同款实例「" + r.versionId() + "」，左侧实例已自动切过去。\n"
-                            + "游戏版本 / 加载器已对齐，Mod 新增 " + r.downloaded() + " 个、"
-                            + "复用 " + r.skipped() + " 个"
-                            + (r.movedOut() > 0 ? "，多余 " + r.movedOut() + " 个已移到 mods-disabled" : "")
-                            + "。";
-                    if (onDone == null) {
-                        text += "\n现在点房间里的「启动游戏」即可进房。";
+                    String miss = r.missingText();
+                    if (miss.isEmpty()) {
+                        // 成功不弹窗：一条状态提示就够，玩家点一次就进游戏
+                        app.setStatus("已装好同款实例「" + r.versionId() + "」并自动切换，可以进房了。");
+                    } else {
+                        app.setStatus("同款实例已装好，但有 " + miss + " 没取到（房主的共享服务没开）。"
+                                + "房主停在房间页时再点一次「对齐环境」会自动补齐。");
                     }
-                    new JwhDialog<String>("安装完成", tip(text), List.of(
-                            new JwhDialog.ButtonDef<>("好", "ok", true))).showAndWait();
                     if (onDone != null) onDone.run();
                 });
             } catch (RoomEnvInstaller.Canceled ce) {
                 pd.close();
             } catch (Throwable ex) {
                 pd.close();
-                Platform.runLater(() -> Ui.error("安装房间环境失败", rootCause(ex)));
+                // 失败也不弹窗：写成状态条的提示，别打断进房流程
+                Platform.runLater(() -> app.setStatus("安装房间环境没成功：" + rootCause(ex)
+                        + "（房主停在房间页时再点一次「对齐环境」会自动重试）"));
             }
         }, "jwh-room-env-install");
         t.setDaemon(true);

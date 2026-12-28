@@ -117,6 +117,8 @@ public final class AutoCommandOverlay {
      * 房主本来就正常，并进来只是去重。不在房间里时这个来源返回空表，行为跟以前一样。</p>
      */
     static volatile java.util.function.Supplier<java.util.List<String>> memberSource;
+    /** 自己的游戏名（传送候选里剔掉，点了等于原地传送）。 */
+    static volatile String selfName = "";
 
     /** 上次从房间名单补名字的时间（不用每帧都问）。 */
     private long lastMemberPull;
@@ -579,12 +581,15 @@ public final class AutoCommandOverlay {
         // 房客端补玩家名：房间后台知道这一屋子都有谁，日志里没有已在线玩家的进服行
         if (roster != null) {
             long nowMs = System.currentTimeMillis();
+            if (selfName != null && !selfName.isBlank()) roster.setSelf(selfName);
             if (nowMs - lastMemberPull > 2000L) {
                 lastMemberPull = nowMs;
                 java.util.function.Supplier<java.util.List<String>> src = memberSource;
                 if (src != null) {
                     try {
-                        roster.addKnown(src.get());
+                        // 整体替换房间名单：退房的人必须从传送列表里消失，
+                        // 只并进不剔除的话，列表里会永远挂着早就不在房的人。
+                        roster.setRoomMembers(src.get());
                     } catch (Throwable ignored) {
                         // 房间后台连不上就继续用日志里的名字
                     }

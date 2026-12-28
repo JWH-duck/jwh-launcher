@@ -231,7 +231,10 @@ public class AuthService {
         }
         boolean knownDead = chk != null && chk.state == LittleSkinAuth.TokenState.DEAD;
         try {
-            LittleSkinAuth.Result r = LittleSkinAuth.refresh(apiRoot, token, acc.refreshToken);
+            // 续期时必须把角色一起带上：站点对「未绑定角色」的令牌只认带 selectedProfile 的 refresh，
+            // 不带就永远回 400，玩家会陷进「重新登录也修不好」的死循环。
+            LittleSkinAuth.Result r = LittleSkinAuth.refresh(apiRoot, token, acc.refreshToken,
+                    acc.uuid, acc.displayName);
             if (r.accessToken != null && !r.accessToken.isBlank()) acc.accessToken = r.accessToken;
             if (r.clientToken != null && !r.clientToken.isBlank()) acc.refreshToken = r.clientToken;
             acc.expiresAt = LauncherConfig.Account.jwtExpiryMs(acc.accessToken);

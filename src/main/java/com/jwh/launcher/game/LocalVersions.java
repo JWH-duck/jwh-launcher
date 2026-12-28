@@ -161,10 +161,28 @@ public class LocalVersions {
             if (isLoaderTemplate(v.id()) && isEmptyShell(v.id())) {
                 String owner = nameOwner.get(v.displayName());
                 if (owner != null && !owner.equals(v.id())) continue; // 整合包遗留的基础版副本
+                // 房间环境实例（room-…）是从这个加载器模板复制出来的：模板本身留着，
+                // 实例列表里就多出一份「空的同款实例」和一个带房主 Mod 的实例并存。
+                // 显示名不一定完全一致（模板带加载器小版本号），所以按「同 MC + 同加载器」再认一次。
+                if (hasRoomCopy(all, v)) continue;
             }
             out.add(v);
         }
         return out;
+    }
+
+    /** 是否存在由这个模板复制出来的房间环境实例（room- 前缀，同 MC、同加载器）。 */
+    private static boolean hasRoomCopy(List<LocalVersion> all, LocalVersion template) {
+        String mc = template.mcBase() == null ? "" : template.mcBase();
+        for (LocalVersion v : all) {
+            if (v.id().equals(template.id())) continue;
+            if (!v.id().startsWith("room-")) continue;
+            if (!mc.equals(v.mcBase())) continue;
+            if (template.loaderName() != null && !template.loaderName().isBlank()
+                    && !template.loaderName().equals(v.loaderName())) continue;
+            return true;
+        }
+        return false;
     }
 
     /** 是否为加载器基础模板版本（fabric-loader、quilt-loader、neoforge、forge 前缀或含 -forge- / -neoforge-）。 */

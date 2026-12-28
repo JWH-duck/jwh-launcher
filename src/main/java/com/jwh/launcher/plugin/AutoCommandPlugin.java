@@ -46,11 +46,28 @@ public final class AutoCommandPlugin {
         // 房客端靠房间成员名单补玩家名：它的客户端不会为「已经在线的人」打进服日志，
         // 只靠日志/聊天行那一栏永远是空的。房主端本来就正常，并进来只是去重。
         AutoCommandOverlay.memberSource = com.jwh.launcher.net.RoomCodeService::memberNames;
+        // 自己的名字也告诉名单：传送候选里要剔掉自己
+        AutoCommandOverlay.selfName = selfGameName(cfg);
         AutoCommandOverlay.attach(pid, cfg.autoCmdDockSide, cfg.autoCmdDockPos, gameDir);
+    }
+
+    /** 当前账号在游戏里的名字（离线/皮肤站就是账号名；拿不到返回空串）。 */
+    private static String selfGameName(LauncherConfig cfg) {
+        try {
+            if (cfg == null || cfg.accounts == null
+                    || cfg.selectedAccount < 0 || cfg.selectedAccount >= cfg.accounts.size()) return "";
+            LauncherConfig.Account a = cfg.accounts.get(cfg.selectedAccount);
+            if (a == null) return "";
+            if (a.displayName != null && !a.displayName.isBlank()) return a.displayName.trim();
+            if (a.userName != null && !a.userName.isBlank()) return a.userName.trim();
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     public static void onGameExited() {
         AutoCommandOverlay.memberSource = null;
+        AutoCommandOverlay.selfName = "";
         AutoCommandOverlay.detach();
     }
 

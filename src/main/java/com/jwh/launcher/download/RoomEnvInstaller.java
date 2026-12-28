@@ -38,8 +38,20 @@ public final class RoomEnvInstaller {
         void modBytes(long done, long total, String name);
     }
 
-    /** 安装结果。 */
-    public record Result(String versionId, int downloaded, int skipped, int movedOut, boolean reused) {
+    /** 安装结果；{@code missing} 是自动重试后仍然没取到的 Mod 文件名（空表表示完全对齐）。 */
+    public record Result(String versionId, int downloaded, int skipped, int movedOut, boolean reused,
+                         List<String> missing) {
+        public String missingText() {
+            if (missing == null || missing.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            int shown = Math.min(missing.size(), 3);
+            for (int i = 0; i < shown; i++) {
+                if (i > 0) sb.append("、");
+                sb.append(missing.get(i));
+            }
+            if (missing.size() > shown) sb.append(" 等 ").append(missing.size()).append(" 个");
+            return sb.toString();
+        }
     }
 
     private RoomEnvInstaller() {
@@ -66,7 +78,8 @@ public final class RoomEnvInstaller {
                 case "NEOFORGE" -> ModpackInstaller.LoaderKind.NEOFORGE;
                 default -> ModpackInstaller.LoaderKind.VANILLA;
             };
-            new ModpackInstaller(config).createInstance(env.mcVersion, kind, env.loaderVersion, packId,
+            ModpackInstaller.Instance inst = new ModpackInstaller(config).createInstance(
+                    env.mcVersion, kind, env.loaderVersion, packId,
                     new ModpackInstaller.Listener() {
                         @Override
                         public void onProgress(String step, int done, int total) {
@@ -82,6 +95,12 @@ public final class RoomEnvInstaller {
                             p.fraction(total > 0 ? (double) done / total : -1);
                         }
                     });
+            // 装出来的基础加载器版本（fabric-loader-… / forge-…）只是复制实例用的模板：
+            // 留着会让实例列表里多出一份「空的同款实例」，玩家看到的就是「两个重复实例，
+            // 一个带房主的 Mod、一个是空的」。整合包安装走的是同一套清理，这里以前漏了。
+            if (!inst.baseExisted()) {
+                deleteDir(config.versionsPath().resolve(inst.baseId()));
+            }
         }
         if (cancelled.getAsBoolean()) throw new Canceled();
 
@@ -145,15 +164,13 @@ public final class RoomEnvInstaller {
         if (hostBase.isBlank()) hostBase = probeHostShare();
         int downloaded = 0;
         int skipped = 0;
-        List<String> failed = new ArrayList<>();
+        List<RoomEnv.ModFile> pending = new ArrayList<>();
         for (int i = 0; i < env.mods.size(); i++) {
             if (cancelled.getAsBoolean()) throw new Canceled();
             RoomEnv.ModFile m = env.mods.get(i);
             Path dst = modsDir.resolve(m.name());
-            boolean ok = false;
-            if (Files.isRegularFile(dst)) {
-                ok = sha1Equals(dst, m.sha1()) && RoomEnvClient.sizeOk(dst, m);
-            }
+            boolean ok = Files.isRegularFile(dst)
+                    && sha1Equals(dst, m.sha1()) && RoomEnvClient.sizeOk(dst, m);
             if (ok) {
                 skipped++;
                 continue;
@@ -174,41 +191,80 @@ public final class RoomEnvInstaller {
                 }
             }
             if (p != null) p.step("下载 Mod " + (i + 1) + "/" + env.mods.size() + "：" + m.name());
-            // 目标里已有同名但内容不同的文件：先删，避免 .part 改名时被占用
-            try {
-                Files.deleteIfExists(dst);
-            } catch (Exception ignored) {
+            if (fetchOne(m, dst, p, cancelled, env, hostBase)) {
+                downloaded++;
+            } else {
+                // 单个 Mod 这一轮没拿到：先记下来继续装别的，末尾自动重试一次
+                pending.add(m);
             }
-            // 按内容清单下载：清单里带了源地址就直接下（房主传到房间后台的那一份），
-            // 没带就 SHA-1 反查 → 内容站按文件名找 → 房主本地直传。全部静默。
-            boolean done = fromSource(m, dst, p, cancelled, env.mcVersion, env.loader);
-            if (cancelled.getAsBoolean()) throw new Canceled();
-            if (!done && !hostBase.isBlank()) {
-                done = fromHost(hostBase, m, dst, p);
-            }
-            if (!done) {
-                if (cancelled.getAsBoolean()) throw new Canceled();
-                // 单个 Mod 找不到不该把整次安装打死：先记下来继续装别的，
-                // 装完再统一报，已经装好的 Mod 不会白下。
-                failed.add(m.name());
-                continue;
-            }
-            if (!sha1Equals(dst, m.sha1()) || !RoomEnvClient.sizeOk(dst, m)) {
-                throw new IOException("Mod「" + m.name() + "」下载不完整，请重试。");
-            }
-            downloaded++;
         }
 
-        if (!failed.isEmpty()) {
-            throw new IOException(failedNotice(failed));
+        // 房主共享服务刚起来、内容站刚好限流、CDN 回了个半截文件……这些「再点一次就好」的失败
+        // 以前要靠玩家自己反复点「对齐环境」才过得去，现在在这里自己重试一轮，装完就是对齐的。
+        if (!pending.isEmpty() && !cancelled.getAsBoolean()) {
+            if (p != null) p.step("重试 " + pending.size() + " 个还没取到的 Mod");
+            try {
+                Thread.sleep(900L);
+            } catch (InterruptedException ignored) {
+            }
+            String again = probeHostShare();
+            if (!again.isBlank()) hostBase = again;
+            List<RoomEnv.ModFile> still = new ArrayList<>();
+            for (RoomEnv.ModFile m : pending) {
+                if (cancelled.getAsBoolean()) throw new Canceled();
+                Path dst = modsDir.resolve(m.name());
+                if (fetchOne(m, dst, p, cancelled, env, hostBase)) downloaded++;
+                else still.add(m);
+            }
+            pending = still;
         }
 
         // 3) 记录来源房间：下次进同一间房不必重新比对
         JSONObject meta = new JSONObject();
         meta.put("room", probe == null ? "" : probe.baseUrl());
         meta.put("env", env.toJson());
+        meta.put("missing", new org.json.JSONArray(pending.stream().map(RoomEnv.ModFile::name).toList()));
         Files.writeString(vd.resolve("room-env.json"), meta.toString(2), StandardCharsets.UTF_8);
-        return new Result(packId, downloaded, skipped, movedOut, reused);
+        return new Result(packId, downloaded, skipped, movedOut, reused,
+                pending.stream().map(RoomEnv.ModFile::name).toList());
+    }
+
+    /** 取一个 Mod：先删掉同名旧文件，再走「清单地址 → 哈希反查 → 内容站按名找 → 房主直传」，落地后校验哈希。 */
+    private static boolean fetchOne(RoomEnv.ModFile m, Path dst, Progress p, BooleanSupplier cancelled,
+                                    RoomEnv env, String hostBase) {
+        try {
+            Files.deleteIfExists(dst);
+        } catch (Exception ignored) {
+        }
+        boolean done = fromSource(m, dst, p, cancelled, env.mcVersion, env.loader);
+        if (cancelled.getAsBoolean()) return false;
+        if (!done && !hostBase.isBlank()) {
+            done = fromHost(hostBase, m, dst, p);
+        }
+        if (!done) return false;
+        boolean ok = sha1Equals(dst, m.sha1()) && RoomEnvClient.sizeOk(dst, m);
+        if (!ok) {
+            // 拿到了但内容不对（半截文件 / 站点换了包）：删掉，交给重试轮
+            try {
+                Files.deleteIfExists(dst);
+            } catch (Exception ignored) {
+            }
+        }
+        return ok;
+    }
+
+    /** 递归删目录（尽力而为，失败不抛）：用于清理复制实例时留下的基础加载器空壳。 */
+    private static void deleteDir(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) return;
+        try (var walk = Files.walk(dir)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(x -> {
+                try {
+                    Files.deleteIfExists(x);
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     /**
@@ -337,7 +393,7 @@ public final class RoomEnvInstaller {
         }
     }
 
-    /** 装完仍有 Mod 没拿到时的说明：点名 + 下一步怎么做，不把整次安装说成「失败」。 */
+    /** 装完仍有 Mod 没拿到时的说明（写进安装结果提示，不再当错误弹窗）。 */
     private static String failedNotice(List<String> failed) {
         StringBuilder sb = new StringBuilder();
         int shown = Math.min(failed.size(), 3);

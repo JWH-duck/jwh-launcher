@@ -3355,19 +3355,118 @@ public class HomeView {
             return;
         }
         Path dir = app.localVersions.versionDir(v.id());
+        String baseId = inheritsOf(v.id());
+        int left = deleteTree(dir);
+        if (left > 0) {
+            // 还留着文件（多半是某个文件被杀毒/资源管理器占着）：先尽力把版本 JSON 摘掉，
+            // 让列表里立刻不再有这一项，而不是留下一个「删了一半的纯净实例」等玩家删第二次。
+            try {
+                Files.deleteIfExists(dir.resolve(v.id() + ".json"));
+            } catch (Exception ignored) {
+            }
+            try {
+                Files.deleteIfExists(dir.resolve(v.id() + ".jar"));
+            } catch (Exception ignored) {
+            }
+        }
         try {
-            java.util.stream.Stream<Path> walk = Files.walk(dir);
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
-                try {
-                    Files.delete(p);
-                } catch (Exception ignored) {
-                }
-            });
-            walk.close();
-        } catch (Exception e) {
-            Ui.error("删除失败", e);
-            return;
+            Files.deleteIfExists(dir);
+        } catch (Exception ignored) {
+        }
+        // 这个实例是从某个加载器基础版复制/继承出来的（room- 实例、整合包实例都是）：
+        // 只删实例目录的话，versions\<基础版> 那套空壳还留着，玩家第一次「删除」完看到的就是
+        // 一个纯净的同款实例，得再删一次。基础版没有被别的实例引用时，这里一并从 versions 里删掉。
+        if (isLoaderTemplateId(baseId) && !baseReferencedByOthers(baseId, v.id())) {
+            deleteTree(app.localVersions.versionDir(baseId));
+        }
+        // 删掉的正好是当前选中的实例：顺手清掉选中项，避免启动按钮还指着一个不存在的版本
+        if (v.id().equals(app.config.selectedVersionId)) {
+            app.config.selectedVersionId = "";
+            try {
+                com.jwh.launcher.config.ConfigManager.save(app.config);
+            } catch (Exception ignored) {
+            }
+        }
+        if (left > 0) {
+            app.setStatus("已删除版本 " + v.id() + "（还有 " + left + " 个文件被占用没删掉，关闭游戏/资源管理器后会自动清理）");
         }
         refresh();
+    }
+
+    /**
+     * 递归删除实例目录，返回「删完还剩几个文件」（0 表示删干净了）。
+     *
+     * <p>以前只走一遍 {@code Files.walk}，任何一个文件被占用就 {@code ignored} 掉，版本 JSON 侥幸留下，
+     * 实例列表里于是一个「纯净的同名实例」还在——玩家看到的就是「要点两次删除」。
+     * 现在按「由深到浅」反复扫三遍，顺带把只读属性清掉，最后再数一遍残留。</p>
+     */    /** 读这个版本的 json 里的 inheritsFrom（没有就返回空串）。 */
+    private String inheritsOf(String id) {
+        try {
+            Path json = app.localVersions.versionJson(id);
+            if (!Files.exists(json)) return "";
+            org.json.JSONObject o = new org.json.JSONObject(Files.readString(json, java.nio.charset.StandardCharsets.UTF_8));
+            return o.optString("inheritsFrom", "").trim();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 加载器基础版（fabric-loader-…、quilt-loader-…、forge-…、neoforge-…）才允许跟着实例一起删，原版不动。 */
+    private static boolean isLoaderTemplateId(String id) {
+        if (id == null || id.isBlank()) return false;
+        String s = id.toLowerCase();
+        return s.startsWith("fabric-loader") || s.startsWith("quilt-loader")
+                || s.startsWith("forge-") || s.startsWith("neoforge-")
+                || s.contains("forge") && (s.startsWith("1.") || s.contains("-forge-"));
+    }
+
+    /** 这个基础版还有别的实例在用吗（同 inheritsFrom 指向它）。 */
+    private boolean baseReferencedByOthers(String baseId, String exceptId) {
+        try {
+            for (LocalVersions.LocalVersion o : app.localVersions.scan()) {
+                if (o.id().equals(exceptId) || o.id().equals(baseId)) continue;
+                if (baseId.equals(inheritsOf(o.id()))) return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private static int deleteTree(Path dir) {
+        if (dir == null || !Files.exists(dir)) return 0;
+        // 游戏刚退出时，jar/json 的句柄可能还没完全释放（杀软、资源管理器也可能短暂占用），
+        // 所以按「由深到浅」反复扫，间隔逐步拉长，静态等 3 次不够就再来两轮。
+        int[] waits = {150, 300, 450, 600, 750};
+        for (int round = 0; round < waits.length; round++) {
+            try (java.util.stream.Stream<Path> walk = Files.walk(dir)) {
+                java.util.List<Path> all = walk.sorted(java.util.Comparator.reverseOrder()).toList();
+                for (Path p : all) {
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (Exception ignored) {
+                        // 只读 / 被占用：清掉只读后再试一次，仍不行就留给下一轮
+                        try {
+                            p.toFile().setWritable(true);
+                            Files.deleteIfExists(p);
+                        } catch (Exception ignored2) {
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            if (!Files.exists(dir)) return 0;
+            try {
+                Thread.sleep(waits[round]);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (!Files.exists(dir)) return 0;
+        try (java.util.stream.Stream<Path> s = Files.walk(dir)) {
+            return (int) s.filter(Files::isRegularFile).count();
+        } catch (Exception e) {
+            return -1;
+        }
     }
 }

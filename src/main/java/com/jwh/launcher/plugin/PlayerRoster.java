@@ -51,6 +51,10 @@ final class PlayerRoster {
 
     private final LinkedHashSet<String> online = new LinkedHashSet<>();
     private final LinkedHashSet<String> known = new LinkedHashSet<>();
+    /** 房间后台给的在房成员（联机时这才是唯一权威的名单）。 */
+    private final LinkedHashSet<String> roomNames = new LinkedHashSet<>();
+    /** 自己的游戏名：传送列表里不能出现自己（点了等于原地传送，纯噪声）。 */
+    private volatile String selfName = "";
 
     private volatile List<String> snapshot = List.of();
     private volatile boolean running;
@@ -144,24 +148,47 @@ final class PlayerRoster {
      * <p>这些名字按「在线」处理（排在候选表前面），非法字符一律丢掉，免得拼进指令出怪事。</p>
      */
     synchronized void addKnown(java.util.Collection<String> names) {
-        if (names == null || names.isEmpty()) {
-            return;
-        }
+        setRoomMembers(names);
+    }
+
+    /**
+     * 用房间后台的成员名单替换「房间名单」这一栏。
+     *
+     * <p>以前这里是「并进已知名单」，只加不减：玩家早就退房了，名字还留在传送列表里
+     * （典型现象是列表里永远挂着一个早就不在房的人）。房里的名单是有增有减的，
+     * 所以这里必须整体替换；传空表就等于「不在房间里」，回落到日志里的在线名单。</p>
+     */
+    synchronized void setRoomMembers(java.util.Collection<String> names) {
+        if (!roomNames.isEmpty()) roomNames.clear();
         boolean changed = false;
-        for (String raw : names) {
-            if (raw == null) {
-                continue;
-            }
-            String n = raw.trim();
-            if (!NAME_OK.matcher(n).matches()) {
-                continue;
-            }
-            if (online.add(n)) {
+        if (names != null) {
+            for (String raw : names) {
+                if (raw == null) {
+                    continue;
+                }
+                String n = raw.trim();
+                if (!NAME_OK.matcher(n).matches()) {
+                    continue;
+                }
+                roomNames.add(n);
                 changed = true;
             }
-            known.add(n);
         }
         if (changed) {
+            refresh();
+        } else if (!snapshot.isEmpty()) {
+            refresh();
+        }
+    }
+
+    /** 告诉名单「我是谁」：传送候选里剔掉自己。 */
+    synchronized void setSelf(String name) {
+        String n = name == null ? "" : name.trim();
+        if (!NAME_OK.matcher(n).matches()) {
+            return;
+        }
+        if (!n.equals(selfName)) {
+            selfName = n;
             refresh();
         }
     }
@@ -175,14 +202,22 @@ final class PlayerRoster {
         return null;
     }
 
-    /** 在线在前、见过的名字在后，最多 {@link #MAX_NAMES} 个。 */
+    /**
+     * 传送候选：房间成员（联机时唯一权威来源）在前，日志里这局真进过世界的人在后，
+     * 最多 {@link #MAX_NAMES} 个；自己和其他房的残留名字一律不出现。
+     */
     private void refresh() {
-        List<String> out = new ArrayList<>(online);
-        for (String n : known) {
-            if (!out.contains(n) && out.size() < MAX_NAMES) {
-                out.add(n);
-            }
+        List<String> out = new ArrayList<>();
+        for (String n : roomNames) {
+            if (!out.contains(n) && out.size() < MAX_NAMES) out.add(n);
         }
+        for (String n : online) {
+            if (!out.contains(n) && out.size() < MAX_NAMES) out.add(n);
+        }
+        // known（usercache.json 里历来见过的名字）不参与候选：那些人多数根本不在线，
+        // 列表里挂着他们只会让人误传送到不存在的人身上。
+        String me = selfName;
+        if (me != null && !me.isBlank()) out.remove(me);
         snapshot = out;
     }
 

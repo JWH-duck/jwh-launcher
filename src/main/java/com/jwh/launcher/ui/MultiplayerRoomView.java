@@ -460,8 +460,10 @@ public class MultiplayerRoomView {
             Ui.async2(() -> RoomCodeService.envOf(code), env -> {
                 envProbing = false;
                 envHost = env;
+                applyHostPerms(env == null ? null : env.permissions);
                 // 本地已经有一份对得上的实例（自己装的 / 上次装好的）：直接切过去，别再让玩家下载一遍
                 RoomEnvDialog.alignSelection(app, home, envHost);
+                renderRoster();
                 updateEnvRow();
                 updateGuestGate(RelayService.state());
             }, err -> {
@@ -571,9 +573,21 @@ public class MultiplayerRoomView {
                 envHost.hostStarted = env.hostStarted;
                 envHost.permissions = env.permissions;
             }
+            // 房主改完身份（游客 → 管理员）后权限表跟着清单一起下来：以前只更新了 envHost，
+            // 卡片读的仍是本地那份空表，于是房客那边头像下方永远写着「游客」。
+            applyHostPerms(envHost.permissions);
+            renderRoster();
             updateEnvRow();
             updateGuestGate(RelayService.state());
         }, err -> envMetaLoading = false);
+    }
+
+    /** 采用房里带来的权限表（房客侧）；房主侧只用自己的本地表，不能被自己回传的旧表覆盖。 */
+    private void applyHostPerms(org.json.JSONObject perms) {
+        if (perms == null) return;
+        RelayService.State s = RelayService.state();
+        if (s != null && s.isHost()) return;
+        hostPerms = perms;
     }
 
     /** 房客「启动游戏」的亮/灰：只看房主有没有进世界；环境不一致时按钮可点，点了先装同款环境。 */
@@ -655,6 +669,8 @@ public class MultiplayerRoomView {
         }
         envPushedKey = "";
         syncRoleFile();
+        // 房主自己这边的卡片也要立刻变（以前要等下一轮名单刷新才显示「管理员」）
+        renderRoster();
         RelayService.State s = RelayService.state();
         if (s != null && s.isHost()) pushHostEnv(s);
         app.setStatus("身份已保存，游客不能用指令，管理员进游戏后会自动获得指令权限。");

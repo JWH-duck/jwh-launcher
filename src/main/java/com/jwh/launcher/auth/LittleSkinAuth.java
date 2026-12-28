@@ -61,6 +61,7 @@ public final class LittleSkinAuth {
         r.accessToken = resp.optString("accessToken", "");
         r.clientToken = resp.optString("clientToken", token);
         JSONObject prof = Json.optObj(resp, "selectedProfile");
+        boolean bound = prof != null;
         // 账号下还没建角色时站点不返回 selectedProfile，用 availableProfiles 的第一个顶上
         if (prof == null) {
             JSONArray arr = Json.optArr(resp, "availableProfiles");
@@ -72,15 +73,64 @@ public final class LittleSkinAuth {
         }
         if (r.accessToken.isBlank()) throw new SkinError("皮肤站没有返回令牌，登录未完成。");
         if (r.profileId.isBlank()) throw new SkinError("该账号下还没有创建角色，请先到官网新建一个角色再登录。");
+        if (!bound) {
+            // 站点回来的令牌没有绑定角色（selectedProfile 为 null）：这种令牌一过期就没法续期
+            // （refresh 会被回「访问令牌未绑定角色，请在刷新时指定角色」），玩家只能反复重登。
+            // 登录成功时顺手用选中的角色续期一次，把角色绑进令牌里。
+            try {
+                Result b = refresh(apiRoot, r.accessToken, r.clientToken, r.profileId, r.profileName);
+                if (b.accessToken != null && !b.accessToken.isBlank()) r.accessToken = b.accessToken;
+                if (b.clientToken != null && !b.clientToken.isBlank()) r.clientToken = b.clientToken;
+                if (b.profileId != null && !b.profileId.isBlank()) r.profileId = b.profileId;
+                if (b.profileName != null && !b.profileName.isBlank()) r.profileName = b.profileName;
+            } catch (Exception ignored) {
+                // 绑定失败不拦登录：至少这次能进游戏，下次登录会再试
+            }
+        }
         return r;
     }
 
     /** 用已有令牌续期；令牌被吊销时抛异常（此时要求重新登录）。 */
     public static Result refresh(String apiRoot, String accessToken, String clientToken) throws Exception {
+        return refresh(apiRoot, accessToken, clientToken, null, null);
+    }
+
+    /**
+     * 用已有令牌续期，并指定这次绑定哪个角色。
+     *
+     * <p>站点对「没有绑定角色的令牌」的续期要求非常硬：{@code refresh} 必须带上
+     * {@code selectedProfile}，否则一律回 400「访问令牌未绑定角色，请在刷新时指定角色」。
+     * 以前请求体里从不带角色，于是这类令牌永远续不上，玩家只能被反复要求重新登录。
+     * 这里在知道角色（uuid + 名字）时补上，老的无角色令牌也能救回来。</p>
+     *
+     * @param profileId   32 位无横线或带横线的角色 UUID，可为空
+     * @param profileName 角色名，可为空（只在有 id 时使用）
+     */
+    public static Result refresh(String apiRoot, String accessToken, String clientToken,
+                                 String profileId, String profileName) throws Exception {
         JSONObject body = new JSONObject();
         body.put("accessToken", accessToken);
         if (clientToken != null && !clientToken.isBlank()) body.put("clientToken", clientToken);
-        JSONObject resp = postObject(apiRoot + "/authserver/refresh", body);
+        String pid = profileId == null ? "" : profileId.replace("-", "").trim();
+        boolean askedProfile = pid.length() == 32;
+        if (askedProfile) {
+            JSONObject sel = new JSONObject();
+            sel.put("id", pid);
+            if (profileName != null && !profileName.isBlank()) sel.put("name", profileName.trim());
+            body.put("selectedProfile", sel);
+        }
+        JSONObject resp;
+        try {
+            resp = postObject(apiRoot + "/authserver/refresh", body);
+        } catch (Exception e) {
+            if (!askedProfile) throw e;
+            // 角色名对不上（玩家改过名）会让站点拒绝「指定角色」：退回不带角色的老请求，
+            // 至少别把「能续期的令牌」因为名字过期搞成续期失败。
+            JSONObject plain = new JSONObject();
+            plain.put("accessToken", accessToken);
+            if (clientToken != null && !clientToken.isBlank()) plain.put("clientToken", clientToken);
+            resp = postObject(apiRoot + "/authserver/refresh", plain);
+        }
         Result r = new Result();
         r.accessToken = resp.optString("accessToken", accessToken);
         r.clientToken = resp.optString("clientToken", clientToken == null ? "" : clientToken);
@@ -88,8 +138,33 @@ public final class LittleSkinAuth {
         if (prof != null) {
             r.profileId = prof.optString("id", "");
             r.profileName = prof.optString("name", "");
+        } else if (askedProfile) {
+            r.profileId = pid;
+            r.profileName = profileName == null ? "" : profileName;
         }
         return r;
+    }
+
+    /** 令牌里有没有绑定角色（解析 JWT payload 的 selectedProfile）；解析不了按「有」处理。 */
+    public static boolean tokenHasProfile(String accessToken) {
+        String p = jwtPayload(accessToken);
+        if (p == null) return true;
+        return !p.isBlank() && !"null".equals(p);
+    }
+
+    /** 读 JWT 的 payload 段（不验签；失败返回 null）。 */
+    private static String jwtPayload(String token) {
+        try {
+            if (token == null) return null;
+            String[] parts = token.split("\\.");
+            if (parts.length < 2) return null;
+            String json = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+            JSONObject o = Json.obj(json);
+            if (!o.has("selectedProfile")) return null;
+            return o.isNull("selectedProfile") ? "" : o.optString("selectedProfile", "");
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** 令牌是否仍有效（预检用，失败只返回 false 不抛）。 */
