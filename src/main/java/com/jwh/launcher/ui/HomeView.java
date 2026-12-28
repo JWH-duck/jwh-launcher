@@ -2369,7 +2369,7 @@ public class HomeView {
             return;
         }
         this.versionList.getSelectionModel().select(v);
-        this.app.showSubPage("实例管理 - " + v.displayName(),
+        this.app.showSubPage("实例管理",
                 InstanceManagerView.content(this.app, v.id()),
                 () -> this.app.showHome());
     }

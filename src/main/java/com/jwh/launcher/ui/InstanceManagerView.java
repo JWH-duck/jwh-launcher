@@ -171,8 +171,7 @@ public class InstanceManagerView {
             if (name == null) return;
             InstanceMeta.rename(app.config, versionId, name);
             // 名字要立刻反映在页面标题与主页下拉：重建本页（当前 Tab 由 TabPane 重新选中首项可接受）
-            String newTitle = instanceName(app, versionId);
-            app.showSubPage("实例管理 - " + newTitle,
+            app.showSubPage("实例管理",
                     InstanceManagerView.content(app, versionId), () -> app.showHome());
             app.showToast(name.isEmpty() ? "已恢复默认名称" : "实例已重命名为「" + name + "」");
         });
@@ -289,13 +288,6 @@ public class InstanceManagerView {
         HBox h = new HBox(8, buttons);
         h.setAlignment(Pos.CENTER_LEFT);
         return h;
-    }
-
-    private static Label hint(String text) {
-        Label l = new Label(text);
-        l.getStyleClass().add("inst-hint");
-        l.setWrapText(true);
-        return l;
     }
 
     /** 实例显示名：自定义名 / 整合包原名优先，取不到时回退到版本 id（目录名）。 */
@@ -469,8 +461,7 @@ public class InstanceManagerView {
         Button open = pill("打开文件夹", "ghost");
         open.setOnAction(e -> openDir(dir));
         VBox.setVgrow(list, Priority.ALWAYS);
-        card.getChildren().setAll(headRow(dir, list), list, actions(update, delete, open),
-                hint("勾选要删除的文件（可勾选多个）；「检测更新」按 Modrinth 来源比对最新适配版本，结果在本页直接展示。"));
+        card.getChildren().setAll(headRow(dir, list), list, actions(update, delete, open));
     }
 
     // ---------- Mod 模组 Tab（启用/禁用滑块 + 更新 + 删除） ----------
@@ -498,9 +489,7 @@ public class InstanceManagerView {
         Button open = pill("打开文件夹", "ghost");
         open.setOnAction(e -> openDir(dir));
         VBox.setVgrow(list, Priority.ALWAYS);
-        card.getChildren().setAll(headRow(dir, list), list, actions(update, delete, open),
-                hint("滑块可单独启用/禁用某个 Mod（禁用后启动游戏时不加载，文件保留可随时恢复）；"
-                        + "勾选用于多选删除；「检测更新」按 Modrinth 来源比对最新适配版本。"));
+        card.getChildren().setAll(headRow(dir, list), list, actions(update, delete, open));
     }
 
     /** 填充 Mod 列表：启用 jar（.jar）与禁用 jar（.jar.disabled）按基名配对排序显示。 */
@@ -1401,8 +1390,7 @@ public class InstanceManagerView {
 
         VBox card = new VBox(10);
         card.getStyleClass().add("inst-card");
-        card.getChildren().addAll(headRow(versionDir, list), list, actions(update, delete, open),
-                hint("勾选要删除的加载器（可勾选多个）；删除目录不可恢复，请谨慎。加载器的新版本请到「下载中心」重新安装。"));
+        card.getChildren().addAll(headRow(versionDir, list), list, actions(update, delete, open));
         VBox.setVgrow(list, Priority.ALWAYS);
         return new Tab("加载器", card);
     }
@@ -1453,9 +1441,7 @@ public class InstanceManagerView {
 
         VBox card = new VBox(10);
         card.getStyleClass().add("inst-card");
-        card.getChildren().addAll(headRow(dir, list), list, actions(export, imp, open),
-                hint("勾选要导出的存档（可勾选多个），导出为一个 zip 备份包；"
-                        + "「导入存档」选择 zip 包解压到本实例存档目录（兼容本启动器导出包与常见备份包结构）。"));
+        card.getChildren().addAll(headRow(dir, list), list, actions(export, imp, open));
         VBox.setVgrow(list, Priority.ALWAYS);
         return new Tab("存档", card);
     }

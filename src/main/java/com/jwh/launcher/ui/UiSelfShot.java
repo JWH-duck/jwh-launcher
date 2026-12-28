@@ -616,7 +616,7 @@ public final class UiSelfShot {
                 VBox content = InstanceManagerView.content(
                         (com.jwh.launcher.LauncherApp) app, instId);
                 Method m = app.getClass().getMethod("showSubPage", String.class, Node.class, Runnable.class);
-                m.invoke(app, "实例管理 - 自检", content, (Runnable) () -> { });
+                m.invoke(app, "实例管理", content, (Runnable) () -> { });
             } catch (Throwable t) {
                 System.err.println("[uishot] 打开实例管理失败: " + t);
             }
