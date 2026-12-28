@@ -1836,8 +1836,6 @@ public class LauncherApp extends Application {
 
     /** 标题栏居中的当前版本名。 */
     public void setCenterTitle(String s) {
-        // 「更多」页顶栏显示“当前版本：<实例 id>”，后台刷新主页数据时不能把它盖回去。
-        if (isOnMore()) return;
         if (centerTitleLabel != null) centerTitleLabel.setText(s == null ? "" : s);
     }
 
@@ -2463,36 +2461,23 @@ public class LauncherApp extends Application {
         syncMoreTopBar();
     }
 
-    /** 「更多」页顶栏按稿面留白：隐藏左侧页名与返回/前进圆钮；切到其他页时恢复。 */
+    /**
+     * 「更多」页顶栏与其他页保持一致：左侧照常显示页名与返回/前进圆钮，
+     * 居中标题也沿用「版本 · 加载器」格式（不再改成「◆ 当前版本：&lt;实例 id&gt;」）。
+     */
     private void syncMoreTopBar() {
-        boolean more = isOnMore();
         if (navTitleLabel != null) {
-            navTitleLabel.setVisible(!more);
-            navTitleLabel.setManaged(!more);
-        }
-        if (navBackBtn != null) {
-            navBackBtn.setVisible(!more);
-            navBackBtn.setManaged(!more);
-        }
-        if (navFwdBtn != null) {
-            navFwdBtn.setVisible(!more);
-            navFwdBtn.setManaged(!more);
+            navTitleLabel.setVisible(true);
+            navTitleLabel.setManaged(true);
         }
         if (centerDot != null) {
-            centerDot.setVisible(more);
-            centerDot.setManaged(more);
+            centerDot.setVisible(false);
+            centerDot.setManaged(false);
         }
-        if (centerTitleLabel != null) {
-            if (more) {
-                if (!topBarInMore) savedCenterTitle = centerTitleLabel.getText();
-                String id = config == null ? null : config.selectedVersionId;
-                centerTitleLabel.setText("当前版本：" + (id == null || id.isBlank()
-                        ? "未选择" : id));
-            } else if (topBarInMore && savedCenterTitle != null) {
-                centerTitleLabel.setText(savedCenterTitle);
-            }
+        if (centerTitleLabel != null && topBarInMore && savedCenterTitle != null) {
+            centerTitleLabel.setText(savedCenterTitle);
         }
-        topBarInMore = more;
+        topBarInMore = false;
     }
 
     /**

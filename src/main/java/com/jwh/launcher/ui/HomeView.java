@@ -3012,7 +3012,9 @@ public class HomeView {
                     launchBtn.setDisable(false);
                     // 回到启动器，音乐从进游戏前的位置接着放
                     if (musicBar() != null) musicBar().resumeAfterGame();
-                    app.setStatus("游戏退出，退出码 " + code);
+                    // 退出码只做一次短提示：以前 setStatus 写进去就一直挂在启动按钮下方，
+                    // 关掉弹窗、过几分钟都不会消失（看着像版本标签被顶掉）。toast 到点自动收回。
+                    app.showToast("游戏退出，退出码 " + code);
                     app.gameLogSink.append("\n===== 游戏已退出（代码 " + code + "）=====\n");
                     if (code != 0) {
                         // 只要 Mod 检查没报问题，就一定是文件/运行环境层面的：把日志里真正的那行错误拿出来。
@@ -3083,8 +3085,11 @@ public class HomeView {
                                             .append("或查看「设置 → 日志」中的游戏输出日志定位原因。");
                                 }
                             } else {
-                                sb.append("未检测到明显的 Mod 依赖问题。可在「实例管理 → Mod 模组」中逐个禁用 Mod 排查，")
-                                        .append("或查看「设置 → 日志」中的游戏输出日志定位原因。");
+                                sb.append("没从日志里读到明确的 Mod 报错，先当作环境问题排查：\n")
+                                        .append("· 可在「实例管理 → Mod 模组」中逐个禁用 Mod 试；\n")
+                                        .append("· 若日志末尾只有 FATAL ERROR / hs_err_pid 字样，说明是 JVM 原生崩溃（访问越界），\n")
+                                        .append("  和内嵌浏览器、光影、显卡驱动关系更大，属 Mod 依赖问题的可能性很低；\n")
+                                        .append("· 点下方「打开游戏日志」可以直接看最后几十行，日志路径也写在下面。");
                             }
                         }
                         String sig = hint == null ? "" : v.id() + "|" + hint;
@@ -3132,12 +3137,24 @@ public class HomeView {
                                 repairVersionById(v.id());
                             }
                         } else {
+                            // 原生崩溃（访问越界 / SIGSEGV）：Java 层没有异常可读，别再往「Mod 依赖」上引，
+                            // 直接把日志与 hs_err 报告入口给到玩家。
+                            if (isNativeCrash(hint)) {
+                                showNativeCrashDialog(code, v.id(), hint);
+                                return;
+                            }
                             if (modIssuesNow.isEmpty() && looksLikeFileDamage(hint)) {
                                 sb.append("\n已经按内容自动修复过一次，同样的报错又出现了，说明问题不在文件损坏：\n\n")
                                         .append("· 别再重复点修复，修多少遍结果都一样；\n")
                                         .append("· 请把上面这行日志连同实例名发给我们，按启动命令/运行环境排查。");
                             }
-                            Ui.error("游戏异常退出", sb.toString());
+                            Path log = latestGameLog(v.id());
+                            sb.append("\n\n游戏日志：").append(log == null ? "未找到" : log.toString());
+                            javafx.scene.control.Label body = new javafx.scene.control.Label(sb.toString());
+                            body.setWrapText(true);
+                            body.setMaxWidth(460);
+                            body.setStyle("-fx-font-size:13px;");
+                            showCrashDialog("游戏异常退出（代码 " + code + "）", body, v.id());
                         }
                     }
                 });
@@ -3212,19 +3229,7 @@ public class HomeView {
      */
     private String lastLogHint(String versionId) {
         try {
-            Path dir = ConfigManager.configPath().getParent().resolve("logs");
-            if (!Files.isDirectory(dir)) return null;
-            Path latest = null;
-            try (var stream = Files.list(dir)) {
-                latest = stream
-                        .filter(p -> {
-                            String n = p.getFileName().toString();
-                            return n.startsWith("game-" + versionId + "-") && n.endsWith(".log");
-                        })
-                        .filter(Files::isRegularFile)
-                        .max(java.util.Comparator.comparingLong(p -> p.toFile().lastModified()))
-                        .orElse(null);
-            }
+            Path latest = latestGameLog(versionId);
             if (latest == null) return null;
             List<String> lines = Files.readAllLines(latest, StandardCharsets.UTF_8);
             String[] keys = {
@@ -3236,6 +3241,11 @@ public class HomeView {
                     "Error: Could not find or load main class",
                     "Invalid pc in LineNumberTable", "ZipException", "Corrupt PNG",
                     "Could not load image",
+                    // JVM 原生崩溃（访问越界）：日志里没有 Java 异常栈，只有这几行。
+                    // 抽出来才能让弹窗说实话——是原生崩了，不是「Mod 依赖缺失」。
+                    "A fatal error has been detected by the Java Runtime Environment",
+                    "EXCEPTION_ACCESS_VIOLATION", "Problematic frame",
+                    "SIGSEGV", "Internal Error (",
                     // Forge 在 ModDirTransformerDiscoverer 阶段挂载 jar 失败的两类特征：
                     // union 文件系统找不到包目录 / zip 结构读不出来。它们说明「jar 那一刻没读完」，
                     // 而不是 Java 版本或 Mod 冲突，必须能被抽出来单独提示。
@@ -3254,6 +3264,136 @@ public class HomeView {
         } catch (Exception ignored) {
         }
         return null;
+    }
+
+    /** 本次实例最近一次游戏日志（launcher 的 logs 目录下 game-&lt;版本&gt;-*.log）。 */
+    private static Path latestGameLog(String versionId) {
+        try {
+            Path dir = ConfigManager.configPath().getParent().resolve("logs");
+            if (!Files.isDirectory(dir)) return null;
+            try (var stream = Files.list(dir)) {
+                return stream
+                        .filter(p -> {
+                            String n = p.getFileName().toString();
+                            return n.startsWith("game-" + versionId + "-") && n.endsWith(".log");
+                        })
+                        .filter(Files::isRegularFile)
+                        .max(java.util.Comparator.comparingLong(p -> p.toFile().lastModified()))
+                        .orElse(null);
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * JVM 崩溃报告（hs_err_pid*.log）：原生崩溃时由 JVM 自己写在「工作目录 / 版本目录」下。
+     * 两处都找，取最新的一份——玩家把启动器装在别的盘也能定位到。
+     */
+    private Path latestCrashReport(String versionId) {
+        Path base = ConfigManager.configPath().getParent();
+        java.util.List<Path> dirs = new java.util.ArrayList<>();
+        String mc = app.config.minecraftDir;
+        if (versionId != null && !versionId.isBlank() && mc != null && !mc.isBlank()) {
+            dirs.add(Path.of(mc, "versions", versionId));
+            dirs.add(Path.of(mc));
+        }
+        dirs.add(base);
+        Path best = null;
+        long bestTs = Long.MIN_VALUE;
+        for (Path d : dirs) {
+            if (d == null || !Files.isDirectory(d)) continue;
+            try (var stream = Files.list(d)) {
+                for (Path p : stream.toList()) {
+                    String n = p.getFileName().toString();
+                    if (!n.startsWith("hs_err_pid") || !n.endsWith(".log")) continue;
+                    if (!Files.isRegularFile(p)) continue;
+                    long ts = p.toFile().lastModified();
+                    if (ts > bestTs) {
+                        bestTs = ts;
+                        best = p;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return best;
+    }
+
+    /** 用系统默认程序打开一个文件；失败退回打开所在目录。 */
+    private static void openFile(Path p) {
+        if (p == null || !Files.exists(p)) {
+            Ui.info("文件不存在", "这个文件还没生成（游戏可能没写出崩溃报告），换「打开游戏日志」看日志吧。");
+            return;
+        }
+        try {
+            if (java.awt.Desktop.isDesktopSupported()) {
+                java.awt.Desktop.getDesktop().open(p.toFile());
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            Path parent = p.getParent();
+            if (parent != null && java.awt.Desktop.isDesktopSupported()) {
+                java.awt.Desktop.getDesktop().open(parent.toFile());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 日志里的错误是否属于 JVM 原生崩溃（访问越界 / SIGSEGV），这类跟 Mod 依赖没有直接关系。 */
+    private static boolean isNativeCrash(String hint) {
+        if (hint == null || hint.isBlank()) return false;
+        String h = hint.toLowerCase(java.util.Locale.ROOT);
+        return h.contains("a fatal error has been detected by the java runtime environment")
+                || h.contains("exception_access_violation")
+                || h.contains("problematic frame")
+                || h.contains("sigsegv");
+    }
+
+    /**
+     * 原生崩溃专用弹窗：说清「不是依赖缺失」，并直接把游戏日志 / 崩溃报告的入口摆在按钮上。
+     * 以前这里只给一句「未检测到明显的 Mod 依赖问题」，玩家既看不到日志也不知道 hs_err 在哪。
+     */
+    private void showNativeCrashDialog(int code, String versionId, String hint) {
+        Path log = latestGameLog(versionId);
+        Path hs = latestCrashReport(versionId);
+        StringBuilder sb = new StringBuilder();
+        sb.append("游戏是「原生崩溃」退出的（访问越界，代码 ").append(code).append("）。\n\n")
+                .append("这不是 Mod 依赖缺失，文件也没有坏：崩在游戏内部的原生代码里，")
+                .append("Java 层根本没有异常可以抛，所以看不到常见的 Mod 报错。\n\n")
+                .append("常见诱因（按出现频率）：\n")
+                .append("· 内嵌浏览器 / 网页显示类 Mod（MCEF、WebDisplays 等，会拉起 Chromium 内核）；\n")
+                .append("· 光影 / 渲染类 Mod 与显卡驱动不匹配，或显卡驱动本身过旧；\n")
+                .append("· 内存 XMP / EXPO 或显卡超频不稳；\n")
+                .append("· 游戏或 Mod 的原生库（.dll）被杀毒、加速器占用或损坏。\n\n")
+                .append("建议按顺序排查：\n")
+                .append("1. 「实例管理 → Mod 模组」先禁用最近新加的内嵌浏览器 / 渲染类 Mod，再启动；\n")
+                .append("2. 更新显卡驱动，内存和显卡先恢复默认频率；\n")
+                .append("3. 仍崩溃就把崩溃报告发给我们。\n\n");
+        if (hint != null) sb.append("日志里的关键行：\n").append(hint).append("\n\n");
+        sb.append("游戏日志：").append(log == null ? "未找到" : log.toString()).append("\n")
+                .append("崩溃报告：").append(hs == null ? "未生成" : hs.toString());
+
+        javafx.scene.control.Label body = new javafx.scene.control.Label(sb.toString());
+        body.setWrapText(true);
+        body.setMaxWidth(460);
+        body.setStyle("-fx-font-size:13px;");
+        showCrashDialog("游戏异常退出（原生崩溃）", body, versionId);
+    }
+
+    /** 退出弹窗统一外壳：带「打开游戏日志 / 打开崩溃报告」入口，玩家自己能取证据。 */
+    private void showCrashDialog(String title, javafx.scene.control.Label body, String versionId) {
+        Path log = latestGameLog(versionId);
+        Path hs = latestCrashReport(versionId);
+        java.util.List<JwhDialog.ButtonDef<String>> btns = new java.util.ArrayList<>();
+        btns.add(new JwhDialog.ButtonDef<>("打开游戏日志", "log", false));
+        if (hs != null) btns.add(new JwhDialog.ButtonDef<>("打开崩溃报告", "hs", false));
+        btns.add(new JwhDialog.ButtonDef<>("关闭", "close", true));
+        String act = new JwhDialog<String>(title, body, btns).showAndWait();
+        if ("log".equals(act)) openFile(log);
+        else if ("hs".equals(act)) openFile(hs);
     }
 
     /** 日志里的错误是否属于「文件内容坏了」这一类 —— 这类都能靠重新下载修好。 */

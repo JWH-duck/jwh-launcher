@@ -56,7 +56,6 @@ public class MoreView {
     private static final String CARD_BG_HOVER = "rgba(62,44,74,0.66)";
     private static final String CARD_BORDER = "rgba(255,255,255,0.13)";
     private static final String CARD_BORDER_HOVER = "rgba(216,130,194,0.42)";
-    private static final String EMPTY_BORDER = "rgba(255,255,255,0.12)";
     private static final String TITLE_COLOR = "#a395ab";
     private static final String VALUE_COLOR = "#f5eff8";
     private static final String DETAIL_COLOR = "#827588";
@@ -65,7 +64,6 @@ public class MoreView {
     private static final double STAT_H = 95;
     private static final double SECOND_ROW_H = 108;
     private static final double ACTION_H = 195;
-    private static final double EMPTY_H = 172;
 
     private final LauncherApp app;
     private final ScrollPane scroll;
@@ -169,10 +167,6 @@ public class MoreView {
         add(actions, actionCard("command", "自动指令", this::openAutoCommands), 1, 0);
         add(actions, actionCard("thanks", "团队鸣谢", () -> app.showThanksFromMore()), 2, 0);
         add(actions, actionCard("skinedit", "皮肤编辑器", this::openSkinEditor), 3, 0);
-        add(actions, emptyCard(EMPTY_H), 0, 1);
-        add(actions, emptyCard(EMPTY_H), 1, 1);
-        add(actions, emptyCard(EMPTY_H), 2, 1);
-        add(actions, emptyCard(EMPTY_H), 3, 1);
 
         content.getChildren().addAll(stats, actions);
 
@@ -264,22 +258,6 @@ public class MoreView {
         card.setOnMouseExited(e -> card.setStyle(actionStyle(false)));
         card.setOnMouseClicked(e -> action.run());
         return card;
-    }
-
-    private static Node emptyCard() {
-        return emptyCard(ACTION_H);
-    }
-
-    private static Node emptyCard(double height) {
-        Region empty = new Region();
-        empty.setMinHeight(height);
-        empty.setPrefHeight(height);
-        empty.setMaxHeight(height);
-        empty.setMaxWidth(Double.MAX_VALUE);
-        empty.setStyle("-fx-background-color:transparent;"
-                + "-fx-border-color:" + EMPTY_BORDER + "; -fx-border-width:1;"
-                + "-fx-border-radius:12; -fx-background-radius:12; -fx-border-style:dashed;");
-        return empty;
     }
 
     private VBox baseCard() {

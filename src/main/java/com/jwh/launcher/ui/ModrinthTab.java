@@ -311,7 +311,7 @@ public class ModrinthTab {
         titleLabel.setMaxWidth(Double.MAX_VALUE);
         titleLabel.setMinHeight(20);
         titleLabel.setPrefHeight(20); // 标题恒单行，高度锁死
-        Label metaLabel = new Label("下载量 " + h.downloads()
+        Label metaLabel = new Label(formatDownloads(h.downloads()) + " 下载"
                 + "    [" + categoriesZh(h) + "]");
         metaLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
         metaLabel.setMaxWidth(Double.MAX_VALUE);
@@ -970,7 +970,7 @@ public class ModrinthTab {
         Label title = new Label(ModNames.title(hit.slug(), hit.title(), kindZh()));
         bindTitle(title, hit.slug(), hit.title(), kindZh());
         title.setStyle("-fx-font-size:19px; -fx-font-weight:bold; -fx-text-fill:" + Ui.TEXT + ";");
-        Label dlLabel = new Label("下载量 " + hit.downloads());
+        Label dlLabel = new Label(formatDownloads(hit.downloads()) + " 下载");
         dlLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
         VBox titleBox = new VBox(2);
         titleBox.setAlignment(Pos.CENTER_LEFT);

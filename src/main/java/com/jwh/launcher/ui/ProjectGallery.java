@@ -111,8 +111,25 @@ public final class ProjectGallery {
         int n = items.size();
 
         // ---------- 大图 ----------
+        // 底板：同一张图放大裁切 + 高斯模糊，铺满整个框，专门补两侧/上下的空档，
+        // 这样既不会出现「黑框」，正图也不必为了填满而裁掉一半。
+        ImageView backdrop = new ImageView();
+        backdrop.setPreserveRatio(false);
+        backdrop.setSmooth(true);
+        backdrop.setFitWidth(1);
+        backdrop.setFitHeight(MAIN_H);
+        backdrop.setOpacity(0.42);
+        backdrop.setMouseTransparent(true);
+        javafx.scene.effect.GaussianBlur blur = new javafx.scene.effect.GaussianBlur(26);
+        backdrop.setEffect(blur);
+        Rectangle bgClip = new Rectangle(1, MAIN_H);
+        bgClip.setArcWidth(14);
+        bgClip.setArcHeight(14);
+        backdrop.setClip(bgClip);
+
+        // 正图：等比缩放到框内完整显示（不裁切、不放大到虚），清晰度交给官网原图
         ImageView main = new ImageView();
-        main.setPreserveRatio(false);
+        main.setPreserveRatio(true);
         main.setSmooth(true);
         main.setFitWidth(1);
         main.setFitHeight(MAIN_H);
@@ -121,7 +138,7 @@ public final class ProjectGallery {
         mainClip.setArcHeight(14);
         main.setClip(mainClip);
 
-        StackPane frame = new StackPane(main);
+        StackPane frame = new StackPane(backdrop, main);
         frame.setMinHeight(MAIN_H);
         frame.setPrefHeight(MAIN_H);
         frame.setMaxHeight(MAIN_H);
@@ -143,6 +160,12 @@ public final class ProjectGallery {
         StackPane.setMargin(next, new Insets(0, 12, 0, 0));
 
         frame.getChildren().addAll(prev, next, counter);
+
+        // 加载占位：官网原图没落地前不再留一块黑，直接写字告诉玩家正在取图
+        Label loading = new Label("官网图片加载中…");
+        loading.setStyle("-fx-text-fill:rgba(255,255,255,0.72); -fx-font-size:13px;");
+        loading.setMouseTransparent(true);
+        frame.getChildren().add(loading);
 
         // ---------- 图注 ----------
         Label cap = new Label();
@@ -187,32 +210,43 @@ public final class ProjectGallery {
             // 先用手上的 350px 缩略图顶上（小图条里已经下载过，能立刻出画），
             // 官网原图（raw_url，常见 1080p png、几 MB）下载完再替换。
             // 之前只等原图，网慢的时候大图会黑着等几十秒——这就是「第一张图是黑的」。
+            // 先用手上的 260px 缩略图顶上（小图条里已经下载过，能立刻出画），
+            // 官网原图（raw_url，常见 1080p png、几 MB）下载完再替换。
+            // 之前只等原图，网慢的时候大图会黑着等几十秒——这就是「第一张图是黑的」。
             Image small = IconCache.cached(g.url(), 260);
+            boolean hasAny = small != null || IconCache.cached(g.bigUrl(), 1920) != null;
+            loading.setVisible(!hasAny);
             if (small != null) {
-                setCover(main, mainClip, curMain, wid, small, MAIN_H);
+                setGallery(main, mainClip, backdrop, bgClip, curMain, wid, small, MAIN_H);
+                loading.setVisible(false);
             } else {
                 IconCache.ensure(g.url(), 260, img -> {
-                    if (seq[0] == my) setCover(main, mainClip, curMain, wid, img, MAIN_H);
+                    if (seq[0] != my) return;
+                    setGallery(main, mainClip, backdrop, bgClip, curMain, wid, img, MAIN_H);
+                    loading.setVisible(false);
                 });
             }
             // 大图走官网原图（raw_url），350px 缩略图拉到近千像素会发虚
             String big = g.bigUrl();
             Image cached = IconCache.cached(big, 1920);
             if (cached != null) {
-                setCover(main, mainClip, curMain, wid, cached, MAIN_H);
+                setGallery(main, mainClip, backdrop, bgClip, curMain, wid, cached, MAIN_H);
+                loading.setVisible(false);
             } else {
                 IconCache.ensure(big, 1920, img -> {
-                    if (seq[0] == my) setCover(main, mainClip, curMain, wid, img, MAIN_H);
+                    if (seq[0] != my) return;
+                    setGallery(main, mainClip, backdrop, bgClip, curMain, wid, img, MAIN_H);
+                    loading.setVisible(false);
                 });
             }
             // 首图在布局之前就设进去时拿不到宽度，等这一帧布局完再按真实宽度铺一次，
             // 否则 ImageView 还停在 1px 宽、整块看着像「黑图」。
-            Platform.runLater(() -> applyCover(main, mainClip, curMain[0], wid[0], MAIN_H));
+            Platform.runLater(() -> applyGallery(main, mainClip, backdrop, bgClip, curMain[0], wid[0], MAIN_H));
         };
 
         frame.widthProperty().addListener((o, a, b) -> {
             wid[0] = b.doubleValue();
-            applyCover(main, mainClip, curMain[0], wid[0], MAIN_H);
+            applyGallery(main, mainClip, backdrop, bgClip, curMain[0], wid[0], MAIN_H);
         });
 
         Runnable goPrev = () -> {
@@ -316,24 +350,56 @@ public final class ProjectGallery {
 
     /** 取图（带磁盘缓存），进来就按目标框铺满裁切。 */
 
-    /**
-     * 记下图并铺满当前大图框。宽度还没布局出来（wid 为 0）时只记图，
-     * 等宽度监听拿到真实宽度后统一裁切——否则图片会按自身原始比例缩进框里，
-     * 两侧留出深色边（就是玩家看到的「黑框」）。
-     */
-    private static void setCover(ImageView iv, Rectangle clip, Image[] cur, double[] wid, Image img, double h) {
+    /** 记下图并按「完整显示 + 虚化底板」重排。宽度还没布局出来（wid 为 0）时只记图，等宽度监听再排。 */
+    private static void setGallery(ImageView iv, Rectangle clip, ImageView bg, Rectangle bgClip,
+                                   Image[] cur, double[] wid, Image img, double h) {
         if (img == null) return;
         cur[0] = img;
         iv.setImage(img);
+        bg.setImage(img);
         if (img.getWidth() > 0 && img.getHeight() > 0) {
-            applyCover(iv, clip, img, wid[0], h);
+            applyGallery(iv, clip, bg, bgClip, img, wid[0], h);
         } else {
             img.widthProperty().addListener((o, a, b) -> {
                 if (img.getWidth() > 0 && img.getHeight() > 0) {
-                    applyCover(iv, clip, img, wid[0], h);
+                    applyGallery(iv, clip, bg, bgClip, img, wid[0], h);
                 }
             });
         }
+    }
+
+    /**
+     * 正图等比完整显示（宽或高先贴到框就停，不裁切、不放大），
+     * 空出来的两侧/上下由同一张图的虚化铺满版补上——既没有黑框，也不会为填满把官网图裁掉一半。
+     */
+    private static void applyGallery(ImageView iv, Rectangle clip, ImageView bg, Rectangle bgClip,
+                                     Image img, double w, double h) {
+        if (img == null || w <= 1 || h <= 1) return;
+        double iw = img.getWidth();
+        double ih = img.getHeight();
+        if (iw <= 0 || ih <= 0) return;
+        iv.setPreserveRatio(true);
+        iv.setViewport(null);
+        iv.setFitWidth(w);
+        iv.setFitHeight(h);
+        clip.setWidth(w);
+        clip.setHeight(h);
+
+        // 底板：按框的比例裁掉多余部分再铺满（不变形，虚化后只作为背景纹理）
+        bg.setPreserveRatio(false);
+        double targetRatio = w / h;
+        double imgRatio = iw / ih;
+        if (imgRatio > targetRatio) {
+            double vw = ih * targetRatio;
+            bg.setViewport(new Rectangle2D((iw - vw) / 2, 0, vw, ih));
+        } else {
+            double vh = iw / targetRatio;
+            bg.setViewport(new Rectangle2D(0, (ih - vh) / 2, iw, vh));
+        }
+        bg.setFitWidth(w);
+        bg.setFitHeight(h);
+        bgClip.setWidth(w);
+        bgClip.setHeight(h);
     }
 
     /**

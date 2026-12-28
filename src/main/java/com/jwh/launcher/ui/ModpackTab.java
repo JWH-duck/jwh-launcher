@@ -155,7 +155,10 @@ public class ModpackTab {
         filterBar.getChildren().addAll(sourceBox, versionBox, searchWrap, sortBox);
         searchBox.setOnAction(e -> search());
         sortBox.setOnAction(e -> { applySort(); rebuildGrid(); });
-        box.getChildren().addAll(filterBar, scroll);
+        // 整合包页不再显示顶部过滤条：原来那条「1.21.1 · NeoForge 21.1.267」是本地实例筛选，
+        // 对 Modrinth 的整合包列表并不生效（列表本来就跨版本），留着只会误导玩家。
+        // 数据源固定 Modrinth，列表直接展示热门整合包；安装时在详情页选目标版本。
+        box.getChildren().add(scroll);
 
         Tab tab = new Tab("整合包", box);
         // 首次进入自动加载热门整合包
@@ -347,7 +350,9 @@ public class ModpackTab {
 
     private void search() {
         String q = searchBox.getText().trim();
-        String mc = selectedMc();
+        // 整合包列表按「全版本热门」取，不再用本机实例的游戏版本过滤（页面上已经没有那个筛选项，
+        // 过滤掉只会让玩家看到比实际少很多的整合包）；安装时再在详情页选目标版本。
+        String mc = null;
         items.clear();
         rebuildGrid();
         app.setStatus("正在搜索整合包…");
@@ -426,7 +431,7 @@ public class ModpackTab {
         Label title = new Label(ModNames.title(hit.slug(), hit.title(), "整合包"));
         ModrinthTab.bindTitle(title, hit.slug(), hit.title(), "整合包");
         title.setStyle("-fx-font-size:19px; -fx-font-weight:bold; -fx-text-fill:" + Ui.TEXT + ";");
-        Label dlLabel = new Label("下载量 " + hit.downloads());
+        Label dlLabel = new Label(formatDownloads(hit.downloads()) + " 下载");
         dlLabel.setStyle("-fx-text-fill:" + Ui.TEXT_DIM + "; -fx-font-size:12px;");
         VBox titleBox = new VBox(2);
         titleBox.setAlignment(Pos.CENTER_LEFT);

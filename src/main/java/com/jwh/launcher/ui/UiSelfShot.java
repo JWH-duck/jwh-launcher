@@ -163,6 +163,10 @@ public final class UiSelfShot {
             runEnvGateProbe(app, stage, out);
             return;
         }
+        if ("exitdlg".equalsIgnoreCase(scene)) {
+            runExitDialogProbe(app, stage, out);
+            return;
+        }
         // 启动完成后先留一点时间让主页动画与图标就位，再切到联机大厅（要等房间列表联网刷新）。
         after(1200, () -> {
             try {
@@ -569,7 +573,69 @@ public final class UiSelfShot {
         });
     }
 
-    /** 在场景图里找下载中心的第一张卡片：可点击、尺寸够大、内部有图标。 */    private static Node findCard(Node node) {
+    /**
+     * 游戏异常退出弹窗自检：直接调用主页的「原生崩溃」弹窗，核对文案、日志/崩溃报告按钮，
+     * 再核对底部状态位用的是 toast（几秒后自动收回，不再永久占住启动按钮下方那行）。
+     */
+    private static void runExitDialogProbe(Object app, Stage stage, File out) {
+        after(2400, () -> {
+            try {
+                java.lang.reflect.Field f = app.getClass().getDeclaredField("homeView");
+                f.setAccessible(true);
+                Object home = f.get(app);
+                var m = home.getClass().getDeclaredMethod("showNativeCrashDialog",
+                        int.class, String.class, String.class);
+                m.setAccessible(true);
+                String hint = "A fatal error has been detected by the Java Runtime Environment:\n"
+                        + "EXCEPTION_ACCESS_VIOLATION (0xc0000005) at pc=0x00000a0c003f4e60, pid=65500, tid=1234\n"
+                        + "Problematic frame:\n# C  0x00000a0c003f4e60";
+                javafx.application.Platform.runLater(() -> {
+                    try {
+                        m.invoke(home, 1, "neoforge-21.1.267", hint);
+                    } catch (Throwable t) {
+                        System.err.println("[uishot] 调用崩溃弹窗失败: " + t);
+                    }
+                });
+            } catch (Throwable t) {
+                System.err.println("[uishot] 反射取 homeView 失败: " + t);
+                javafx.application.Platform.exit();
+                return;
+            }
+            after(2200, () -> {
+                Stage dlg = null;
+                for (javafx.stage.Window w : javafx.stage.Window.getWindows()) {
+                    if (w != stage && w.isShowing() && w instanceof Stage s && s.getScene() != null) {
+                        dlg = s;
+                        break;
+                    }
+                }
+                if (dlg != null) {
+                    snap(dlg, new File(out, "01-crash-dialog.png"));
+                    dlg.hide();
+                } else {
+                    System.err.println("[uishot] 没找到崩溃弹窗");
+                }
+                // 状态位 toast：先截一张带文字，再等 4 秒确认自动收回
+                try {
+                    app.getClass().getMethod("showToast", String.class)
+                            .invoke(app, "游戏退出，退出码 1");
+                } catch (Throwable t) {
+                    System.err.println("[uishot] showToast 失败: " + t);
+                }
+                after(600, () -> {
+                    snap(stage, new File(out, "02-toast.png"));
+                    after(4200, () -> {
+                        snap(stage, new File(out, "03-toast-gone.png"));
+                        System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                        after(400, javafx.application.Platform::exit);
+                    });
+                });
+            });
+        });
+    }
+
+    /** 在场景图里找下载中心的第一张卡片：可点击、尺寸够大、内部有图标。 */
+    private static Node findCard(Node node) {
         List<Node> all = new ArrayList<>();
         collectCards(node, all, new java.util.HashSet<>());
         for (Node n : all) {
