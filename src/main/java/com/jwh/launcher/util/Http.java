@@ -26,6 +26,29 @@ public final class Http {
     public static final String UA = "JWH-Launcher/1.0";
 
     /**
+     * 短超时探活：拿到任何 HTTP 响应（含 404/403）都算「通」，只有连不上 / TLS 卡住 / 超时才算不通。
+     *
+     * <p>只探 TCP 端口不够用：部分域名在国内能完成 TCP 握手，但 TLS 或首个字节会一直挂到超时，
+     * 端口探测会误判为可用，导致每个文件都先白等一轮。</p>
+     */
+    public static boolean alive(String url, int timeoutSec) {
+        try {
+            HttpClient c = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(timeoutSec))
+                    .followRedirects(HttpClient.Redirect.NORMAL)
+                    .build();
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(timeoutSec))
+                    .header("User-Agent", UA)
+                    .GET().build();
+            c.send(req, HttpResponse.BodyHandlers.discarding());
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
      * JDK HttpClient 在 HTTP/1.1 下对同一主机的连接池默认只有 2 条并发连接；
      * 下载时 8 线程并行 + 大文件 4 段分段会全部排队在这 2 条连接上，慢速网络下
      * 进度肉眼可见地卡（实测国内镜像 bmclapi 不支持 HTTP/2，只能走 1.1）。

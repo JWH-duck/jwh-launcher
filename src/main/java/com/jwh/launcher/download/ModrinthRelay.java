@@ -81,6 +81,25 @@ public final class ModrinthRelay {
         t.start();
     }
 
+    /** 灰云直连中继的连通性缓存：连不上时不能排在第一位，否则每个文件都要先白等一轮超时。 */
+    private static volatile int hkState = -1;
+    private static volatile long hkAt;
+
+    public static boolean hkReachable() {
+        long now = System.currentTimeMillis();
+        int s = hkState;
+        if (s >= 0 && now - hkAt < PROBE_TTL_MS) return s == 1;
+        synchronized (ModrinthRelay.class) {
+            s = hkState;
+            now = System.currentTimeMillis();
+            if (s >= 0 && now - hkAt < PROBE_TTL_MS) return s == 1;
+            boolean ok = com.jwh.launcher.util.Http.alive(HK + "/", 4);
+            hkState = ok ? 1 : 0;
+            hkAt = now;
+        }
+        return hkState == 1;
+    }
+
     /**
      * 把单个候选 URL 展开为「灰云直连中继 → 旧直连中继 → Cloudflare 中继 → 官方」。
      * 非 Modrinth 链接原样返回，调用方无感。
@@ -92,8 +111,9 @@ public final class ModrinthRelay {
             out.add(url);
             return out;
         }
-        // 灰云直连排第一：不走 Cloudflare，福建这类 CF 不可达的地区才有可用中继
-        out.add(HK + path);
+        // 灰云直连排第一：不走 Cloudflare，福建这类 CF 不可达的地区才有可用中继。
+        // 但它本身也可能挂（实测有整段超时的时段），所以先探一次连通性，连不上就不白等。
+        if (hkReachable()) out.add(HK + path);
         if (directReachable()) out.add(DIRECT + path);
         out.add(CF + path);
         out.add(url);

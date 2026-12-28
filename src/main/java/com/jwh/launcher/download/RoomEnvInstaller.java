@@ -156,7 +156,7 @@ public final class RoomEnvInstaller {
             }
         }
 
-        // 2) 逐个对齐清单里的 Mod
+        // 2) 对齐清单里的 Mod
         // 房主只往房间后台传清单、不传 jar，所以「清单地址为空」时原来根本没有房主直传这条路。
         // 房主端的房间环境服务本来就在虚拟网 10.144.144.1 上开着，这里探一次拿到真实地址，
         // 只发在群里 / 自己改过的 Mod 才能像以前设计的那样直接从房主机器上拉。探不到就算了。
@@ -164,7 +164,7 @@ public final class RoomEnvInstaller {
         if (hostBase.isBlank()) hostBase = probeHostShare();
         int downloaded = 0;
         int skipped = 0;
-        List<RoomEnv.ModFile> pending = new ArrayList<>();
+        List<RoomEnv.ModFile> todo = new ArrayList<>();
         for (int i = 0; i < env.mods.size(); i++) {
             if (cancelled.getAsBoolean()) throw new Canceled();
             RoomEnv.ModFile m = env.mods.get(i);
@@ -190,13 +190,30 @@ public final class RoomEnvInstaller {
                     }
                 }
             }
-            if (p != null) p.step("下载 Mod " + (i + 1) + "/" + env.mods.size() + "：" + m.name());
-            if (fetchOne(m, dst, p, cancelled, env, hostBase)) {
-                downloaded++;
-            } else {
-                // 单个 Mod 这一轮没拿到：先记下来继续装别的，末尾自动重试一次
-                pending.add(m);
+            todo.add(m);
+        }
+
+        // 本地缓存先兜一遍：整合包安装早就按 SHA-1 存了一份 modfiles 缓存，房间环境以前完全没用上。
+        // 同一份 Mod 换个房间再装一次（或者删了实例重装），以前都要老老实实从内容站再下一遍。
+        ModFileCache cache = new ModFileCache(config.minecraftPath().resolve("jwh-cache"));
+        List<RoomEnv.ModFile> pending = new ArrayList<>();
+        for (RoomEnv.ModFile m : todo) {
+            if (cancelled.getAsBoolean()) throw new Canceled();
+            Path dst = modsDir.resolve(m.name());
+            Path hit = cache.lookup(m.sha1(), m.size());
+            if (hit != null && cache.materialize(hit, dst, m.sha1())) {
+                skipped++;
+                continue;
             }
+            pending.add(m);
+        }
+
+        // 并发下（默认 6 路）：以前是一个 for 循环挨个下，一个 40 个 Mod 的房间等于把 40 段
+        // 「DNS + 握手 + 测速 + 下载」全部串起来，家用带宽再快也只有一条连接在跑。
+        if (!pending.isEmpty()) {
+            List<RoomEnv.ModFile> fail = new ArrayList<>();
+            downloaded += fetchParallel(pending, modsDir, p, cancelled, env, hostBase, cache, fail);
+            pending = new ArrayList<>(fail);
         }
 
         // 房主共享服务刚起来、内容站刚好限流、CDN 回了个半截文件……这些「再点一次就好」的失败
@@ -210,13 +227,8 @@ public final class RoomEnvInstaller {
             String again = probeHostShare();
             if (!again.isBlank()) hostBase = again;
             List<RoomEnv.ModFile> still = new ArrayList<>();
-            for (RoomEnv.ModFile m : pending) {
-                if (cancelled.getAsBoolean()) throw new Canceled();
-                Path dst = modsDir.resolve(m.name());
-                if (fetchOne(m, dst, p, cancelled, env, hostBase)) downloaded++;
-                else still.add(m);
-            }
-            pending = still;
+            downloaded += fetchParallel(pending, modsDir, p, cancelled, env, hostBase, cache, still);
+            pending = new ArrayList<>(still);
         }
 
         // 3) 记录来源房间：下次进同一间房不必重新比对
@@ -229,18 +241,101 @@ public final class RoomEnvInstaller {
                 pending.stream().map(RoomEnv.ModFile::name).toList());
     }
 
-    /** 取一个 Mod：先删掉同名旧文件，再走「清单地址 → 哈希反查 → 内容站按名找 → 房主直传」，落地后校验哈希。 */
+    /** 并发上限：6 路足够摊平「握手 + 首字节」的固定开销，又不会把家用上行 / 内容站限流打满。 */
+    private static final int MOD_PARALLEL = 6;
+
+    /**
+     * 并发把一批 Mod 下下来，进度按「总字节」汇总成一条。
+     *
+     * @param missing 收未取到的文件名（并发写，调用方负责按清单顺序排回去）
+     * @return 成功拿到并落盘的数量
+     */
+    private static int fetchParallel(List<RoomEnv.ModFile> todo, Path modsDir, Progress p,
+                                     BooleanSupplier cancelled, RoomEnv env, String hostBase,
+                                     ModFileCache cache, List<RoomEnv.ModFile> missing) throws Exception {
+        int n = todo.size();
+        long grandTotal = 0;
+        for (RoomEnv.ModFile m : todo) grandTotal += Math.max(0, m.size());
+        java.util.concurrent.atomic.AtomicLong got = new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.atomic.AtomicInteger ok = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.ConcurrentLinkedQueue<RoomEnv.ModFile> miss =
+                new java.util.concurrent.ConcurrentLinkedQueue<>();
+        final long total = grandTotal;
+
+        int threads = Math.min(MOD_PARALLEL, Math.max(1, n));
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads, r -> {
+            Thread t = new Thread(r, "jwh-room-mod");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            java.util.List<java.util.concurrent.Future<?>> fs = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                final RoomEnv.ModFile m = todo.get(i);
+                final int seq = i + 1;
+                fs.add(pool.submit(() -> {
+                    if (cancelled.getAsBoolean()) return null;
+                    Path dst = modsDir.resolve(m.name());
+                    Progress view = new Progress() {
+                        private long last;
+
+                        @Override
+                        public void step(String text) {
+                            if (p == null) return;
+                            p.step("Mod " + seq + "/" + n + "：" + text);
+                        }
+
+                        @Override
+                        public void fraction(double v) {
+                        }
+
+                        @Override
+                        public void modBytes(long done, long totalBytes, String name) {
+                            long delta = done >= last ? done - last : done;
+                            last = done;
+                            long g = Math.min(total, got.addAndGet(delta));
+                            if (p != null && total > 0) p.modBytes(g, total, name);
+                        }
+                    };
+                    if (fetchOne(m, dst, view, cancelled, env, hostBase)) {
+                        ok.incrementAndGet();
+                        cache.store(dst, m.sha1());
+                    } else {
+                        miss.add(m);
+                    }
+                    return null;
+                }));
+            }
+            for (java.util.concurrent.Future<?> f : fs) {
+                try {
+                    f.get();
+                } catch (Exception ignored) {
+                    // 单个任务抛异常等同于「这一个没取到」，交给重试轮
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        if (cancelled.getAsBoolean()) throw new Canceled();
+        missing.addAll(miss);
+        return ok.get();
+    }
+
+    /** 取一个 Mod：先删掉同名旧文件，再走「房主直传 → 清单地址 → 哈希反查 → 内容站按名找」，落地后校验哈希。 */
     private static boolean fetchOne(RoomEnv.ModFile m, Path dst, Progress p, BooleanSupplier cancelled,
                                     RoomEnv env, String hostBase) {
         try {
             Files.deleteIfExists(dst);
         } catch (Exception ignored) {
         }
-        boolean done = fromSource(m, dst, p, cancelled, env.mcVersion, env.loader);
+        // 房主直传排第一：房客和房主在同一个联机隧道里，实测这条路不受「中继回源未命中」影响
+        // （中继对没缓存过的 Mod 只有 20-600KB/s 且并发时互相排队，一次装 40 个 Mod 能拖很久），
+        // 房主手里就是那份文件，直接拿最省时间。房主端没开共享 / 没有这个文件时 4 秒内失败，
+        // 立刻回落到公开内容源，不会比原来更慢。
+        boolean done = false;
+        if (!hostBase.isBlank()) done = fromHost(hostBase, m, dst, p);
         if (cancelled.getAsBoolean()) return false;
-        if (!done && !hostBase.isBlank()) {
-            done = fromHost(hostBase, m, dst, p);
-        }
+        if (!done) done = fromSource(m, dst, p, cancelled, env.mcVersion, env.loader);
         if (!done) return false;
         boolean ok = sha1Equals(dst, m.sha1()) && RoomEnvClient.sizeOk(dst, m);
         if (!ok) {
@@ -251,6 +346,26 @@ public final class RoomEnvInstaller {
             }
         }
         return ok;
+    }
+
+    /** api.modrinth.com 是否真的能用；结果缓存 10 分钟，避免每个 Mod 都去白撞一次超时。 */
+    private static volatile int mrProbe = -1;
+    private static volatile long mrProbeAt;
+
+    private static boolean modrinthApiReachable() {
+        long now = System.currentTimeMillis();
+        int p = mrProbe;
+        if (p >= 0 && now - mrProbeAt < 600_000L) return p == 1;
+        boolean ok;
+        synchronized (RoomEnvInstaller.class) {
+            p = mrProbe;
+            now = System.currentTimeMillis();
+            if (p >= 0 && now - mrProbeAt < 600_000L) return p == 1;
+            ok = com.jwh.launcher.util.Http.alive("https://api.modrinth.com/v2/tag/loader", 4);
+            mrProbe = ok ? 1 : 0;
+            mrProbeAt = System.currentTimeMillis();
+        }
+        return mrProbe == 1;
     }
 
     /** 递归删目录（尽力而为，失败不抛）：用于清理复制实例时留下的基础加载器空壳。 */
@@ -286,14 +401,17 @@ public final class RoomEnvInstaller {
             boolean webTried = false;
             if (m.hasUrl()) cands.add(m.url());
             else {
-                try {
-                    ModrinthApi.File f = new ModrinthApi().versionByHash(m.sha1()).primaryFile();
-                    if (f != null && f.url() != null && !f.url().isBlank()) {
-                        cands.add(f.url());
-                        if (f.size() > 0) declared = f.size();
+                // API 不可达时不做反查：Http.getText 会重试到超时，每多一个这样的 Mod 就多几十秒。
+                if (modrinthApiReachable()) {
+                    try {
+                        ModrinthApi.File f = new ModrinthApi().versionByHash(m.sha1()).primaryFile();
+                        if (f != null && f.url() != null && !f.url().isBlank()) {
+                            cands.add(f.url());
+                            if (f.size() > 0) declared = f.size();
+                        }
+                    } catch (Exception ignored) {
+                        // 哈希没收录（只发在 CurseForge / 被重新打包过）：往下走去内容站按文件名找
                     }
-                } catch (Exception ignored) {
-                    // 哈希没收录（只发在 CurseForge / 被重新打包过）：往下走去内容站按文件名找
                 }
                 if (cands.isEmpty()) {
                     webTried = true;
@@ -333,7 +451,17 @@ public final class RoomEnvInstaller {
     /** 逐个入口试着下；任意一个拿到哈希对得上的文件就落盘返回 true。 */
     private static boolean tryCandidates(RoomEnv.ModFile m, Path dst, Path part, Progress p,
                                          BooleanSupplier cancelled, List<String> cands, long total) {
-        for (String url : cands) {
+        // 清单里的地址几乎都是 cdn.modrinth.com：国内直连实测只有十几 KB/s（ModrinthRelay 里记的
+        // 实测值），一个 30MB 的 Mod 能拖半小时。下载页/整合包早就把这类链接换成了自有中继，
+        // 房间环境这条链路以前漏了展开，房客就在官方 CDN 上慢慢磨——这是「装房主同环境很慢」
+        // 最直接的一层。这里统一展开成「灰云中继 → CF 中继 → 官方」，非 Modrinth 链接原样保留。
+        List<String> expanded = new ArrayList<>(cands.size() * 3);
+        for (String u : cands) {
+            for (String e : ModrinthRelay.expand(u)) {
+                if (!expanded.contains(e)) expanded.add(e);
+            }
+        }
+        for (String url : expanded) {
             if (cancelled.getAsBoolean()) return false;
             if (p != null) p.step("下载 " + m.name() + (m.version().isBlank() ? "" : " " + m.version()));
             boolean ok = Http.download(url, part, new Http.DownloadControl() {
@@ -346,7 +474,7 @@ public final class RoomEnvInstaller {
                 public boolean isCancelled() {
                     return cancelled.getAsBoolean();
                 }
-            });
+            }, 150, total > 0 ? total : m.size());
             if (ok && !cancelled.getAsBoolean()
                     && sha1Equals(part, m.sha1()) && RoomEnvClient.sizeOk(part, m)) {
                 try {
