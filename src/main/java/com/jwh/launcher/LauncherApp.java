@@ -588,8 +588,8 @@ public class LauncherApp extends Application {
     private final StackPane contentHolder = new StackPane();
     private final StackPane content = new StackPane();
     {
-        // 固定左侧避让收起态导航（64px）；导航悬浮展开时浮盖内容左缘，内容不随之右移
-        content.setStyle("-fx-padding: 0 0 0 64;");
+        // 固定左侧避让：常规模式收起态留 64px；常驻留白模式恒留 190px，导航展开只盖这段留白
+        content.setStyle("-fx-padding: 0 0 0 " + (NAV_GUTTER ? 190 : 64) + ";");
     }
     /** 全页详情覆盖层：独立页面铺满整个窗口，盖住顶栏账号区、左侧导航与状态栏。 */
     private final StackPane pageLayer = new StackPane();
@@ -2550,6 +2550,15 @@ public class LauncherApp extends Application {
      */
     private void applyContentInset() {
         if (content == null) return;
+        if (NAV_OVERLAY) {
+            // 覆盖抽屉：内容区避让恒定 64，导航展开浮在页面上，不挤压页面布局
+            applyContentInsetTo(64.0);
+            return;
+        }
+        if (NAV_GUTTER) {
+            applyContentInsetTo(190.0);
+            return;
+        }
         if (navAnimating) return;
         applyContentInsetTo(Math.max(64.0, navWidth.get()));
     }
@@ -3038,42 +3047,159 @@ public class LauncherApp extends Application {
         return b;
     }
 
-    /** 导航展开/收起期间是否正在改布局：瞬切后恒为 false，仅保留给 applyContentInset 判断。 */
+    /** 导航展开/收起期间是否正在改布局：收尾那一帧之后才放开给 applyContentInset 用。 */
     private boolean navAnimating;
     /** 当前导航宽度动画：鼠标快速进出时先停旧的，避免两条时间线抢写 navWidth 造成抖动。 */
     private Timeline navTl;
+    /** 展开动画的第二段（让位重排之后把残缝滑平）。 */
+    private Timeline navTl2;
+    /** 导航动画总时长。 */
+    private static final int NAV_ANIM_MS = 160;
+    /** 展开动画在第几毫秒做唯一一次让位重排：放在中后段，掉帧被仍在运动的动画掩盖。 */
+    private static final int NAV_SETTLE_AT_MS = 132;
+    /** 让位重排瞬间夹带的右缘缝隙宽度（px），在剩下的一小段里滑平。 */
+    private static final double NAV_SETTLE_GAP = 21.0;
+    /**
+     * 导航形态（开发开关 -Djwh.nav.mode=overlay|gutter|slide，默认 overlay）：
+     * <ul>
+     *   <li><b>overlay（默认，覆盖抽屉）</b>：内容区左避让恒为 64，页面不做任何重排/平移，
+     *       导航悬停展开只是浮在页面上把左侧 126px 盖住。全程只有导航宽度一条时间线，
+     *       没有重排、没有右缝、没有裁切，也就没有"顿一下"。</li>
+     *   <li>gutter（常驻留白）：内容区恒 190，导航只盖留白，代价是收起态内容窄 126px。</li>
+     *   <li>slide（平移让位）：页面跟着导航平移、动画中段重排一次，实测无掉帧但会有一次宽度跳变。</li>
+     * </ul>
+     */
+    private static final String NAV_MODE = System.getProperty("jwh.nav.mode", "overlay");
+    private static final boolean NAV_OVERLAY = "overlay".equals(NAV_MODE);
+    private static final boolean NAV_GUTTER = "gutter".equals(NAV_MODE);
 
     /**
-     * 导航栏收起 / 悬停展开：一步到位，不播 160ms 动画。
+     * 导航栏收起 / 悬停展开：导航宽度播 160ms 过渡，内容区在动画中途让位一次。
      *
-     * <p>历史上试过两条路，都有硬伤：</p>
+     * <p>几何约束（窗口 1000 宽）：收起态 nav=64、内容区 64..1000（936 宽）；展开态 nav=190、
+     * 内容区 190..1000（810 宽）。展开必然少 126px，而"少掉这 126px"只有三种实现，都试过：</p>
      * <ul>
-     *   <li>逐帧改内容区左避让：内容区每帧都铺满窗口、没有空缝，但整页（尤其下载页的卡片网格）
-     *       每帧重排一次，玩家体感就是「悬停一下导航栏，下载页卡一下」。</li>
-     *   <li>一次性排版 + translateX 补偿：只重排一次，但整页被拖出窗口右缘，动画期间右边露出
-     *       126px 空缝，且页面内层与框架色不同，任何单色底衬都补不齐，表现为右缘反复开合。</li>
+     *   <li>逐帧改左避让：全程无缝隙，但整页每帧重排，悬停一下卡一下。</li>
+     *   <li>缩窄后再 translateX 补偿：右缘被拖出窗口露出 126px 空缝，表现为右侧抽搐。</li>
+     *   <li>本实现：动画期间页面保持原宽度、用 GPU 平移贴着导航右缘走（右缘超窗被自然裁掉），
+     *       在第 {@link #NAV_SETTLE_AT_MS}ms 那一刻做唯一一次让位重排，再在剩下一小段里把
+     *       {@link #NAV_SETTLE_GAP}px 的右缘缝隙滑平。重排落在动画还在动的区间，掉帧被运动掩盖；
+     *       峰值不会像"动画结束那一帧"那样明显。</li>
      * </ul>
-     * <p>窗口宽度和导航宽度都是定值，展开后内容区必须让出 126px 且右缘贴住窗口，
-     * 所以「平滑滑动」和「无空缝」在固定宽度下无法同时成立。这里选择一步到位：
-     * 导航宽度、内容左避让、标签显隐同一帧落位，全程不出现任何中间帧，
-     * 既不会露出空缝，也只有一次重排。</p>
+     * <p>收起方向不需要额外缝隙：同一帧把内容区扩回 936 并补 translateX，页面左缘仍贴在导航右缘，
+     * 右边多出来的部分越过窗口被裁掉，随导航收缩逐步收干净，看不到抽搐也看不到遮挡。</p>
      */
     private void setNavExpanded(boolean open) {
         double target = open ? 190 : 64;
         if (Math.abs(navWidth.get() - target) < 0.5 && open == navLabelsVisible) return;
+        stopNavAnim();
+        navAnimating = true;
+        navLabelsVisible = open;
+        if (NAV_OVERLAY || NAV_GUTTER) {
+            // 覆盖抽屉 / 常驻留白：页面宽度与位置全程不动，导航展开只动它自己的宽度。
+            // 覆盖模式下展开会把页面左侧 126px 盖住（悬停期间短暂遮挡，换来零重排零跳变）。
+            if (content != null) content.setTranslateX(0);
+            Timeline only = new Timeline(new KeyFrame(Duration.millis(NAV_ANIM_MS),
+                    new KeyValue(navWidth, target)));
+            if (open) {
+                only.setOnFinished(e -> {
+                    navAnimating = false;
+                    showNavLabels();
+                });
+                hideNavLabels();
+            } else {
+                hideNavLabels();
+                only.setOnFinished(e -> navAnimating = false);
+            }
+            navTl = only;
+            only.play();
+            return;
+        }
+        boolean padNarrow = content != null && content.getPadding().getLeft() > 100;
+        if (open) {
+            if (padNarrow) {
+                // 已经从让位态出发（少见）：直接收尾
+                content.setTranslateX(0);
+                showNavLabels();
+                Timeline tail = new Timeline(new KeyFrame(Duration.millis(NAV_ANIM_MS),
+                        new KeyValue(navWidth, target)));
+                tail.setOnFinished(e -> navAnimating = false);
+                navTl = tail;
+                tail.play();
+                return;
+            }
+            // 内容区左避让仍是 64，页面按原宽平移贴着导航；先滑到 190-GAP
+            int settleAt = Math.max(64, Math.min(NAV_ANIM_MS,
+                    Integer.getInteger("jwh.nav.settleAt", NAV_SETTLE_AT_MS)));
+            double gap = 126.0 * (1.0 - settleAt / (double) NAV_ANIM_MS);
+            Timeline head = new Timeline(new KeyFrame(Duration.millis(settleAt),
+                    new KeyValue(navWidth, 190.0 - gap),
+                    new KeyValue(content.translateXProperty(), 126.0 - gap)));
+            head.setOnFinished(e -> {
+                // 唯一一次让位重排：padLeft 64->190、translate 126-GAP -> -GAP，页面视觉左缘不变
+                applyContentInsetTo(190);
+                content.setTranslateX(-gap);
+                Timeline tail = new Timeline(new KeyFrame(
+                        Duration.millis(NAV_ANIM_MS - settleAt),
+                        new KeyValue(navWidth, 190.0),
+                        new KeyValue(content.translateXProperty(), 0.0)));
+                tail.setOnFinished(e2 -> {
+                    navAnimating = false;
+                    showNavLabels();
+                });
+                navTl2 = tail;
+                tail.play();
+            });
+            navTl = head;
+            head.play();
+        } else {
+            // 收起：同一帧扩回全宽 + 补 translate，页面左缘继续贴住导航右缘（右缘超窗被裁）
+            applyContentInsetTo(64);
+            if (content != null) content.setTranslateX(navWidth.get() - 64.0);
+            hideNavLabels();
+            Timeline tail = new Timeline(new KeyFrame(Duration.millis(NAV_ANIM_MS),
+                    new KeyValue(navWidth, 64.0),
+                    new KeyValue(content.translateXProperty(), 0.0)));
+            tail.setOnFinished(e -> {
+                navAnimating = false;
+                applyContentInset();
+            });
+            navTl = tail;
+            tail.play();
+        }
+    }
+
+    /** 停掉正在跑的导航动画（鼠标快速进出时避免两条时间线抢写 navWidth）。 */
+    private void stopNavAnim() {
         if (navTl != null) {
             navTl.stop();
             navTl = null;
         }
-        navAnimating = false;
-        navLabelsVisible = open;
-        if (content != null) content.setTranslateX(0);
-        // navWidth 的监听器会同步把内容区左避让设成同一个值，整页只重排这一次
-        navWidth.set(target);
-        applyContentInset();
+        if (navTl2 != null) {
+            navTl2.stop();
+            navTl2 = null;
+        }
+    }
+
+    /** 导航文字标签淡入（等导航滑到位再做，避免窄导航里标签溢出到内容区上）。 */
+    private void showNavLabels() {
         for (Label l : navItemLabels) {
-            l.setVisible(open);
-            l.setManaged(open);
+            l.setOpacity(0);
+            l.setVisible(true);
+            l.setManaged(true);
+            javafx.animation.FadeTransition ft =
+                    new javafx.animation.FadeTransition(Duration.millis(110), l);
+            ft.setToValue(1);
+            ft.play();
+        }
+    }
+
+    /** 导航文字标签立即隐藏。 */
+    private void hideNavLabels() {
+        for (Label l : navItemLabels) {
+            l.setOpacity(1);
+            l.setVisible(false);
+            l.setManaged(false);
         }
     }
 
