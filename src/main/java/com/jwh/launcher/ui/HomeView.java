@@ -2800,6 +2800,46 @@ public class HomeView {
         return v.mcBase();
     }
 
+    /**
+     * 「要下载 Java」之前的最后一次复查：把磁盘重新扫一遍（含其它盘 / 自定义目录 / 注册表）。
+     *
+     * <p>玩家反馈：系统里明明装了 Java 17 / 21 / 25，启动器还隔三差五自己下一份到
+     * {@code %APPDATA%\JWH-Launcher\runtime\jre-*} 里，每次都得手工去「Java 运行环境」删一次。
+     * 原因有两头：扫描只认 C 盘的 Program Files + 注册表（装在 D 盘 / 绿色目录就看不见），
+     * 以及提示弹窗的默认按钮就是「确定 = 下载」（回车一下就装了）。
+     * 这里在真正下载前再认一次：认出来就直接用并把路径记进配置，认不出才下载。</p>
+     */
+    private void installJavaUnlessFound(String versionId, int needMajor) {
+        app.setStatus("正在复查已安装的 Java…");
+        Thread t = new Thread(() -> {
+            LauncherApp.JavaChoice fresh = null;
+            try {
+                fresh = app.recheckJava(versionId);
+            } catch (Exception ignored) {
+            }
+            final LauncherApp.JavaChoice f = fresh;
+            Platform.runLater(() -> {
+                if (f != null && f.javaExe() != null && f.actualMajor() >= needMajor) {
+                    // 找到了：记进配置（下次直接命中，不再走扫描和提示），然后照常启动
+                    try {
+                        app.config.javaPath = f.javaExe().toString();
+                        com.jwh.launcher.config.ConfigManager.save(app.config);
+                    } catch (Exception ignored) {
+                    }
+                    app.gameLogSink.append("[JWH] 下载前复查：已找到 Java " + f.actualMajor()
+                            + "（" + f.javaExe() + "），直接使用，不重复下载");
+                    app.showToast("已找到 Java " + f.actualMajor() + "，无需下载");
+                    app.setStatus("已找到 Java " + f.actualMajor());
+                    launch();
+                    return;
+                }
+                app.installJava(needMajor);
+            });
+        }, "jwh-java-recheck");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private void launch() {
         LocalVersions.LocalVersion v = versionList.getSelectionModel().getSelectedItem();
         if (v == null) {
@@ -2839,9 +2879,11 @@ public class HomeView {
                     "该版本需要 Java " + jc.needMajor() + "，但电脑上没有检测到满足要求的 Java。\n\n"
                             + "点「确定」由启动器直接下载并安装 Java " + jc.needMajor()
                             + "（约 45 MB，解压即用、不需要管理员权限，装完自动识别）；\n"
-                            + "点「否」改用浏览器打开官网手动下载。");
+                            + "点「取消」改用浏览器打开官网手动下载。\n\n"
+                            + "（如果你已经把 Java 装在了别的盘或自定义目录，先用「设置 → Java 运行环境 → 手动导入」"
+                            + "指定一次 java.exe，之后就按它启动，不会再提示下载。）");
             if (go) {
-                app.installJava(jc.needMajor());
+                installJavaUnlessFound(v.id(), jc.needMajor());
                 return;
             }
             app.openUrl("https://jwhl.top/#java");
@@ -2851,9 +2893,9 @@ public class HomeView {
             boolean go = Ui.confirm("Java 版本不够",
                     "该版本需要 Java " + jc.needMajor() + "，当前可用的是 Java " + jc.actualMajor() + "，可能无法启动。\n\n"
                             + "点「确定」由启动器自动下载并安装 Java " + jc.needMajor() + "；\n"
-                            + "点「否」仍用当前 Java 启动（可能报错）。");
+                            + "点「取消」仍用当前 Java 启动（可能报错）。");
             if (go) {
-                app.installJava(jc.needMajor());
+                installJavaUnlessFound(v.id(), jc.needMajor());
                 return;
             }
         }
@@ -2863,13 +2905,15 @@ public class HomeView {
         boolean javaTooHigh = (jc.needMajor() < 17 && jc.actualMajor() >= 17)
                 || (jc.actualMajor() - jc.needMajor() >= 8);
         if (javaTooHigh) {
-            boolean go = Ui.confirm("Java 版本过高",
+            // 默认动作改成「继续用当前 Java 启动」：这个提示只是风险告知，
+            // 不该成为「点一下又下一份 Java」的入口（玩家删一次、下次启动又装回来就是这么来的）。
+            boolean install = !Ui.confirm("Java 版本过高",
                     "该版本官方推荐 Java " + jc.needMajor() + "，当前配置的是 Java " + jc.actualMajor()
                             + "（高出较多），可能出现兼容问题（例如游戏内语言列表加载失败、调不了语言）。\n\n"
-                            + "点「确定」由启动器自动下载并安装 Java " + jc.needMajor() + "；\n"
-                            + "点「否」仍用当前 Java 启动。");
-            if (go) {
-                app.installJava(jc.needMajor());
+                            + "点「确定」直接继续用当前 Java " + jc.actualMajor() + " 启动（多数情况能正常玩）；\n"
+                            + "点「取消」改为另装一个 Java " + jc.needMajor() + "。");
+            if (!install) {
+                installJavaUnlessFound(v.id(), jc.needMajor());
                 return;
             }
         }
@@ -3122,7 +3166,7 @@ public class HomeView {
                                             new JwhDialog.ButtonDef<>("关闭", Boolean.FALSE, true))
                                     : java.util.List.of(new JwhDialog.ButtonDef<>("关闭", Boolean.FALSE, true));
                             Boolean go = new JwhDialog<Boolean>("游戏异常退出（代码 " + code + "）", body, btns).showAndWait();
-                            if (canInstall && Boolean.TRUE.equals(go)) app.installJava(needJava);
+                            if (canInstall && Boolean.TRUE.equals(go)) installJavaUnlessFound(v.id(), needJava);
                         } else if (modIssuesNow.isEmpty() && looksLikeFileDamage(hint) && !repairedOnce) {
                             javafx.scene.control.Label body = new javafx.scene.control.Label(sb.toString());
                             body.setWrapText(true);

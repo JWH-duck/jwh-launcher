@@ -35,6 +35,7 @@ param(
     [switch]$SkipBuild,
     [string]$OutDir,
     [string]$Jpackage,
+    [string]$Jlink,
     [string]$RoomService,
     [string]$RoomCloudflare,
     [string]$RoomSkin
@@ -54,6 +55,7 @@ if (-not $RoomService)     { $RoomService     = Join-Path $OutDir "jwh-room-serv
 if (-not $RoomCloudflare)  { $RoomCloudflare  = Join-Path $OutDir "jwh-room-cloudflare" }
 if (-not $RoomSkin)        { $RoomSkin        = Join-Path $OutDir "jwh-room-skin" }
 if (-not $Jpackage)        { $Jpackage = "C:\Program Files\Microsoft\jdk-21.0.10.7-hotspot\bin\jpackage.exe" }
+if (-not $Jlink)           { $Jlink    = Join-Path (Split-Path -Parent $Jpackage) "jlink.exe" }
 
 # ---------- 版本号：单一来源 pom.xml ----------
 function Read-PomVersion([string]$projRoot) {
@@ -70,6 +72,7 @@ Write-Output "==> 交付版本 v$ver（来自 pom.xml）"
 $jar      = Join-Path $projDir "target\JWH-Launcher.jar"
 $icon     = Join-Path $projDir "src\main\resources\icon.ico"
 $resSrc   = Join-Path $projDir "src\main\resources"
+if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
 $appZip   = Join-Path $OutDir "JWH-Launcher-v$ver.zip"
 $srcZip   = Join-Path $OutDir "JWH-Launcher-src-v$ver.zip"
 $dist     = Join-Path $env:TEMP "jwh-pack-dist"
@@ -101,10 +104,52 @@ New-Item -ItemType Directory -Path $dist | Out-Null
 Copy-Item -LiteralPath $jar  -Destination $inputDir
 Copy-Item -LiteralPath $icon -Destination $inputDir
 
+# ---------- STEP2b 精简运行时（jlink 裁剪） ----------
+# jpackage 不带 --runtime-image 时会把整套 JDK（约 150 MB，modules 单文件 114 MB）原样打进 app-image。
+# 启动器只用得上 JavaFX + HTTP + TLS + zip 这几块，这里用 jlink 按白名单裁一遍（约 50 MB），
+# 再用 --runtime-image 交给 jpackage，安装体积省约 100 MB。
+# 模块清单来源：jdeps --print-module-deps 的结果 + 反射/服务加载补齐项 + 启动游戏侧常用模块
+#   jdk.crypto.ec / jdk.crypto.cryptoki   TLS 的 ECDHE 套件与密钥库（缺了所有 https 握手失败）
+#   jdk.charsets                           GBK/GB18030 文本（老配置、整合包清单里有）
+#   jdk.zipfs                              jar/zip 文件系统
+#   jdk.localedata                         中文/英文区域数据（--include-locales 只保留这两类）
+#   java.xml / java.sql / java.naming / java.scripting / java.prefs / java.rmi / java.security.*
+#                                          Minecraft 与常见 mod 运行时会用到的模块，成本合计不到 2 MB
+# 不打包的重模块：jdk.jshell / jdk.javadoc / jdk.jlink / jdk.jdeps / jdk.jartool / jdk.hotspot.agent
+#   等工具链与诊断模块（启动器与游戏都用不到），这一刀就是 100 MB 的来源。
+Write-Output "STEP2b jlink slim runtime"
+$rtSlim = Join-Path $projDir "build\runtime-slim"
+if (Test-Path -LiteralPath $rtSlim) { Remove-Item -LiteralPath $rtSlim -Recurse -Force }
+New-Item -ItemType Directory -Path (Split-Path -Parent $rtSlim) -Force | Out-Null
+$slimMods = @(
+    "java.base", "java.compiler", "java.datatransfer", "java.desktop", "java.instrument",
+    "java.logging", "java.management", "java.management.rmi", "java.naming", "java.net.http",
+    "java.prefs", "java.rmi", "java.scripting", "java.security.jgss", "java.security.sasl",
+    "java.sql", "java.sql.rowset", "java.transaction.xa", "java.xml", "java.xml.crypto",
+    "jdk.charsets", "jdk.crypto.ec", "jdk.crypto.cryptoki", "jdk.dynalink", "jdk.httpserver",
+    "jdk.jfr", "jdk.management", "jdk.management.agent", "jdk.net", "jdk.nio.mapmode",
+    "jdk.unsupported", "jdk.zipfs", "jdk.localedata"
+) -join ","
+$jlinkOut = Join-Path $env:TEMP "jwh-jlink-out.txt"
+$jlinkErr = Join-Path $env:TEMP "jwh-jlink-err.txt"
+$jlProc = Start-Process -FilePath $Jlink -NoNewWindow -Wait -PassThru `
+    -ArgumentList @("--add-modules", $slimMods, "--strip-debug", "--no-header-files", "--no-man-pages",
+        "--compress=2", "--include-locales=zh-CN,zh-Hans,en-US,en", "--output", $rtSlim) `
+    -RedirectStandardOutput $jlinkOut -RedirectStandardError $jlinkErr
+if ($jlProc.ExitCode -ne 0) {
+    Write-Output ("JLINK-FAILED=" + $jlProc.ExitCode)
+    if (Test-Path -LiteralPath $jlinkErr) { Write-Output ([IO.File]::ReadAllText($jlinkErr)) }
+    exit 1
+}
+$rtSlimBytes = (Get-ChildItem -LiteralPath $rtSlim -Recurse -File | Measure-Object -Property Length -Sum).Sum
+Write-Output ("RUNTIME-SLIM=" + [math]::Round($rtSlimBytes / 1MB, 1) + " MB")
+if ($rtSlimBytes -gt 80MB) { Write-Output "CHECK-FAIL slim runtime still larger than 80 MB"; exit 1 }
+
 # ---------- STEP3 jpackage app-image ----------
 Write-Output "STEP3 jpackage app-image"
 $exe = Join-Path $dist "JWH-Launcher\JWH-Launcher.exe"
 & $Jpackage --type app-image --input $inputDir --main-jar "JWH-Launcher.jar" --main-class "com.jwh.launcher.Main" `
+    --runtime-image $rtSlim `
     --dest $dist --app-version $ver --name "JWH-Launcher" --icon $icon --java-options "-Dfile.encoding=UTF-8"
 if ($LASTEXITCODE -ne 0) { Write-Output "JPACKAGE-FAILED=$LASTEXITCODE"; exit 1 }
 $appRoot = Join-Path $dist "JWH-Launcher"
@@ -137,6 +182,23 @@ if (Test-Path -LiteralPath $probeErr) { $probe += [IO.File]::ReadAllText($probeE
 if (Test-Path -LiteralPath $probeOut) { $probe += [IO.File]::ReadAllText($probeOut) }
 if ($probe -notmatch "21\.0\.10") { Write-Output ("RUNTIME-PROBE-FAILED: " + $probe.Trim()); exit 1 }
 Write-Output "RUNTIME-PROBE-OK"
+
+# 断言：打包后的 runtime 仍是裁剪版（modules 单文件 < 80 MB），且关键模块在位
+$rtModules = Join-Path $appRoot "runtime\lib\modules"
+if (Test-Path -LiteralPath $rtModules) {
+    $modMB = [math]::Round((Get-Item -LiteralPath $rtModules).Length / 1MB, 1)
+    Write-Output ("RUNTIME-MODULES=" + $modMB + " MB")
+    if ($modMB -gt 80) { Write-Output "CHECK-FAIL bundled runtime is not slim (modules > 80 MB)"; exit 1 }
+}
+$listOut = Join-Path $env:TEMP "jwh-rt-modules.txt"
+if (Test-Path -LiteralPath $listOut) { Remove-Item -LiteralPath $listOut -Force }
+Start-Process -FilePath (Join-Path $rtBin "java.exe") -ArgumentList "--list-modules" -NoNewWindow -Wait `
+    -RedirectStandardOutput $listOut -RedirectStandardError (Join-Path $env:TEMP "jwh-rt-modules-err.txt") | Out-Null
+$modList = if (Test-Path -LiteralPath $listOut) { [IO.File]::ReadAllText($listOut) } else { "" }
+foreach ($need in @("java.desktop", "jdk.crypto.ec", "jdk.charsets", "jdk.zipfs", "jdk.localedata")) {
+    if ($modList -notmatch [regex]::Escape($need)) { Write-Output ("CHECK-FAIL runtime module missing: " + $need); exit 1 }
+}
+Write-Output "RUNTIME-MODULES-OK"
 
 # ---------- STEP4 licenses ----------
 $appJar = Join-Path $appRoot "app\JWH-Launcher.jar"

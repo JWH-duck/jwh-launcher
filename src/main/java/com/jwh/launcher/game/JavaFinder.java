@@ -186,6 +186,63 @@ public class JavaFinder {
         collectRegistryJava(candidates);
         // 4) PATH 里的 java（scoop shims / chocolatey / 自定义安装）
         collectPathJava(candidates);
+        // 5) 其它盘与自定义目录：玩家常把 JDK 装在 D:\Java、D:\dev\jdk-21、F:\Program Files\…，
+        //    原来只认 C 盘的 Program Files + 注册表，这类机器上就表现为「明明装了 Java，
+        //    启动器却说没检测到」——接着就提示去下载，于是多出一份用不上的运行时。
+        collectOtherDriveJava(candidates);
+    }
+
+    /** 名字看起来像 Java 安装目录的文件夹（盘符根下、目录容器里用它做筛选，避免全盘乱翻）。 */
+    private static boolean looksLikeJavaDir(String name) {
+        String n = name.toLowerCase(java.util.Locale.ROOT);
+        return n.contains("java") || n.contains("jdk") || n.contains("jre") || n.contains("jvm")
+                || n.contains("jbr") || n.contains("zulu") || n.contains("corretto")
+                || n.contains("temurin") || n.contains("adoptium") || n.contains("openjdk")
+                || n.contains("graalvm") || n.contains("semeru") || n.contains("program files");
+    }
+
+    /** 本机可用盘符（跳过光驱 / 空卷 / 不可访问的网络盘）。 */
+    private static List<Path> driveRoots() {
+        List<Path> out = new ArrayList<>();
+        try {
+            for (java.io.File f : java.io.File.listRoots()) {
+                try {
+                    if (f.getTotalSpace() <= 0) continue;
+                    Path p = f.toPath();
+                    if (Files.isDirectory(p)) out.add(p);
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /**
+     * 其它盘上的 Java：盘符根下一层里名字像 Java 的目录（含 Program Files / dev / tools 容器），
+     * 每个往深处再找两层。只列目录、不开进程，几十毫秒级，不会拖慢启动。
+     */
+    private static void collectOtherDriveJava(List<Path> candidates) {
+        String sys = System.getenv("SystemDrive");   // "C:"
+        for (Path drive : driveRoots()) {
+            if (sys != null && drive.toString().toLowerCase(java.util.Locale.ROOT)
+                    .startsWith(sys.toLowerCase(java.util.Locale.ROOT))) {
+                continue;   // 系统盘上面的 collectWindowsCandidates 已经扫得更细
+            }
+            try (Stream<Path> s = Files.list(drive)) {
+                s.filter(Files::isDirectory).forEach(d -> {
+                    String n = d.getFileName() == null ? "" : d.getFileName().toString();
+                    if (!looksLikeJavaDir(n)) return;
+                    probeJdkRoot(d, candidates);
+                    collectDeep(d, candidates, 2);
+                });
+            } catch (Exception ignored) {
+            }
+            // 常见开发/绿色软件容器：X:\dev\jdk-21、X:\tools\java、X:\env\jbr
+            for (String sub : new String[]{"dev", "tools", "env", "soft", "software", "green", "ProgramData"}) {
+                collectDeep(drive.resolve(sub), candidates, 2);
+            }
+        }
     }
 
     private static String[] vendorContainers(String pf, String pfX86, String local, String userHome) {
@@ -198,9 +255,11 @@ public class JavaFinder {
                 {local, "JWHL\\runtime"},
                 {pf, "Java"}, {pf, "Eclipse Adoptium"}, {pf, "AdoptOpenJDK"},
                 {pf, "Zulu"}, {pf, "BellSoft"}, {pf, "Amazon Corretto"}, {pf, "Semeru"},
-                {pf, "Microsoft"}, {pf, "JetBrains"},
+                {pf, "Microsoft"}, {pf, "JetBrains"}, {pf, "OpenJDK"}, {pf, "JBR"},
                 {pfX86, "Java"}, {pfX86, "Eclipse Adoptium"}, {pfX86, "Zulu"},
                 {local == null ? null : local + "\\Programs", "Eclipse Adoptium"},
+                {local == null ? null : local + "\\Programs", "Microsoft"},
+                {local == null ? null : local + "\\Programs", "BellSoft"},
                 {local == null ? null : local + "\\Programs", "Java"},
                 {userHome, ".jdks"},
                 {userHome, "scoop\\apps"},

@@ -646,7 +646,7 @@ public class SettingsView {
             @Override
             protected void updateItem(JavaFinder.JavaRuntime j, boolean empty) {
                 super.updateItem(j, empty);
-                setText(empty || j == null ? "" : j.display());
+                setText(empty || j == null ? "" : withManagedTag(j));
                 setStyle("-fx-text-fill:" + Ui.TEXT + ";");
             }
         });
@@ -654,7 +654,7 @@ public class SettingsView {
             @Override
             protected void updateItem(JavaFinder.JavaRuntime j, boolean empty) {
                 super.updateItem(j, empty);
-                setText(empty || j == null ? "" : j.display());
+                setText(empty || j == null ? "" : withManagedTag(j));
                 setStyle("-fx-text-fill:" + Ui.TEXT + ";");
             }
         });
@@ -693,9 +693,14 @@ public class SettingsView {
                 + "-fx-background-radius:10; -fx-border-color:rgba(229,83,75,0.55); -fx-border-radius:10;"
                 + "-fx-padding:8 14; -fx-cursor:hand;");
         delJava.setOnAction(e -> deleteSelectedJava());
+        // 一键清空：把启动器自装的 runtime\jre-* 全删掉（玩家反馈「隔段时间就要挨个删一次」）
+        Button cleanJava = ghostBtn("清理自装 Java");
+        cleanJava.setOnAction(e -> cleanManagedJava());
         HBox rowJava = new HBox(10, javaBox, dlJava, rescanJava, pickJava, delJava);
         rowJava.setAlignment(Pos.CENTER_LEFT);
-        v.getChildren().add(rowJava);
+        HBox rowJava2 = new HBox(10, cleanJava);
+        rowJava2.setAlignment(Pos.CENTER_LEFT);
+        v.getChildren().addAll(rowJava, rowJava2);
 
         // JVM 参数
         v.getChildren().add(section("JVM 参数"));
@@ -1026,6 +1031,77 @@ public class SettingsView {
                 loading = false;
             }
         }, e -> Ui.error("搜索 Java 失败", e));
+    }
+
+    /** 下拉项文案：启动器自己下的（runtime\jre-*）加个来源标记，方便玩家区分哪份是能整目录删的。 */
+    private static String withManagedTag(JavaFinder.JavaRuntime j) {
+        String base = j.display();
+        try {
+            if (j.javaExe() != null && com.jwh.launcher.game.JavaDownload.isManaged(j.javaExe())) {
+                return base + "   · 启动器自带";
+            }
+        } catch (Exception ignored) {
+        }
+        return base;
+    }
+
+    /**
+     * 一键删掉启动器自己下载的所有运行时（{@code runtime\jre-*}）。
+     *
+     * <p>玩家反映「过一阵子就要进 Java 运行环境挨个删一次」：自装的 17/21/25 加起来近 450 MB。
+     * 这里给一个总入口，只清启动器自己下的那几个目录，系统 / 玩家自装的 Java 一律不碰。</p>
+     */
+    private void cleanManagedJava() {
+        Path root = com.jwh.launcher.game.JavaDownload.runtimeRoot();
+        List<Path> dirs = new ArrayList<>();
+        try (var s = Files.list(root)) {
+            s.filter(Files::isDirectory)
+                    .filter(d -> d.getFileName() != null && d.getFileName().toString().startsWith("jre-"))
+                    .forEach(dirs::add);
+        } catch (Exception ignored) {
+        }
+        if (dirs.isEmpty()) {
+            Ui.info("清理 Java", "启动器自己下载的 Java 已经没有了（runtime 目录里没有 jre-*）。\n\n"
+                    + "系统自带 / 你自己安装的 Java 不受影响，列表里的那些不会在这里被删。");
+            return;
+        }
+        long bytes = 0;
+        for (Path d : dirs) bytes += com.jwh.launcher.game.JavaDownload.sizeOf(d);
+        boolean go = Ui.confirm("清理启动器自装的 Java",
+                "将删除启动器自己下载的 Java（" + dirs.size() + " 份，共约 "
+                        + (bytes / 1024 / 1024) + " MB）：\n" + root + "\n\n"
+                        + "系统自带 / 玩家自己安装的 Java 不会动；以后某个版本确实需要时，"
+                        + "再点「下载 Java」就能装回来。\n\n是否继续？");
+        if (!go) return;
+        int removed = 0;
+        for (Path d : dirs) {
+            Path exe = d.resolve("bin").resolve(com.jwh.launcher.util.OSUtil.isWindows() ? "java.exe" : "java");
+            boolean ok;
+            if (Files.isRegularFile(exe)) {
+                ok = app.deleteManagedJava(exe);
+            } else {
+                // 目录不完整（上次删到一半 / 下载中断）也照样清掉
+                try (var s = Files.walk(d)) {
+                    s.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (Exception ignored) {
+                        }
+                    });
+                } catch (Exception ignored) {
+                }
+                ok = !Files.exists(d);
+            }
+            if (ok) removed++;
+        }
+        rescanJava();
+        if (removed == dirs.size()) {
+            Ui.info("已清理", "已删除启动器自装的 " + removed + " 份 Java，释放约 "
+                    + (bytes / 1024 / 1024) + " MB。\n列表已刷新；需要时随时可以再点「下载 Java」。");
+        } else {
+            Ui.error("部分没删掉", "删掉了 " + removed + "/" + dirs.size() + " 份。\n"
+                    + "剩下的可能正被游戏或其它程序占用（java.exe 还在跑），关掉之后再来一次。");
+        }
     }
 
     /**

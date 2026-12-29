@@ -166,8 +166,25 @@ public class LauncherApp extends Application {
         return new JavaChoice(null, need, -1, false);
     }
 
-    /** 列表里主版本正好等于 major 的那一项（没有返回 null）。 */
-    private JavaFinder.JavaRuntime javaByMajor(List<JavaFinder.JavaRuntime> list, int major) {
+    /**
+     * 「提示去下载 Java」之前的强制复查：无视扫描节流，当场再扫一遍磁盘和启动器自管目录。
+     *
+     * <p>玩家反馈的问题：系统里明明装了 Java（常常是装在 D 盘 / 自定义目录，或刚装完启动器
+     * 还没重扫），启动器却提示「没检测到 Java / 版本不够」并让他下载一份 —— 于是 runtime 下
+     * 多出用不上的 jre-17 / jre-21 / jre-25，还得手工删。这里在弹窗和下载之前再认一次，
+     * 认出来就直接用，认不出才真的去下载。</p>
+     *
+     * <p>会做一次完整扫描（含注册表查询），必须在后台线程调用。</p>
+     */
+    public JavaChoice recheckJava(String mcVersion) {
+        try {
+            refreshJavaRuntimes();
+        } catch (Exception ignored) {
+        }
+        return resolveJava(mcVersion, null);
+    }
+
+    /** 列表里主版本正好等于 major 的那一项（没有返回 null）。 */    private JavaFinder.JavaRuntime javaByMajor(List<JavaFinder.JavaRuntime> list, int major) {
         if (list == null) return null;
         for (JavaFinder.JavaRuntime r : list) {
             if (r != null && javaMajorOf(r) == major) return r;
