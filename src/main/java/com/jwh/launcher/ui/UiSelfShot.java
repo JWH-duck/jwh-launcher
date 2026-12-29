@@ -63,6 +63,10 @@ public final class UiSelfShot {
             runThanks(app, stage, out);
             return;
         }
+        if ("about".equalsIgnoreCase(scene)) {
+            runAbout(app, stage, out);
+            return;
+        }
         if ("navhistory".equalsIgnoreCase(scene)) {
             runNavProbe(app, stage, out);
             return;
@@ -1491,6 +1495,42 @@ public final class UiSelfShot {
                             System.out.println("[uishot] done -> " + out.getAbsolutePath());
                             after(300, Platform::exit);
                         });
+                    });
+                });
+            });
+        });
+    }
+
+    /**
+     * 「更多」→「关于」子页面：按目标稿窗口 1233×794 渲染，截首屏一张。
+     * 走真实调用链，顺带确认返回键能退回「更多」。
+     */
+    private static void runAbout(Object app, Stage stage, File out) {
+        after(1500, () -> {
+            stage.setWidth(1233);
+            stage.setHeight(794);
+            try {
+                app.getClass().getMethod("showMore").invoke(app);
+            } catch (Throwable t) {
+                System.err.println("[uishot] 打开更多页失败: " + t);
+            }
+            after(1200, () -> {
+                try {
+                    app.getClass().getMethod("showAboutFromMore").invoke(app);
+                } catch (Throwable t) {
+                    System.err.println("[uishot] 打开关于页失败: " + t);
+                }
+                after(1000, () -> {
+                    snap(stage, new File(out, "01-about.png"));
+                    try {
+                        app.getClass().getMethod("goBack").invoke(app);
+                    } catch (Throwable t) {
+                        System.err.println("[uishot] 返回失败: " + t);
+                    }
+                    after(900, () -> {
+                        snap(stage, new File(out, "02-back-more.png"));
+                        System.out.println("[uishot] done -> " + out.getAbsolutePath());
+                        after(300, Platform::exit);
                     });
                 });
             });
